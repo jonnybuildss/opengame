@@ -1,0 +1,8 @@
+add_executable(og-release og_release.c)
+target_link_libraries(og-release PRIVATE og_engine)
+og_harden(og-release)
+if(WIN32 AND NOT MSVC)
+  target_link_options(og-release PRIVATE -municode)
+endif()
+include(GNUInstallDirs)
+install(TARGETS og-release RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
