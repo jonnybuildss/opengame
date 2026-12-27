@@ -2,7 +2,15 @@
 
 typedef union {
     size_t size;
-    max_align_t align;
+    long double align_float;
+    long long align_int;
+    void *align_ptr;
+    void (*align_fn)(void);
+#if defined(_MSC_VER)
+    __declspec(align(16)) unsigned char alignment[16];
+#else
+    _Alignas(16) unsigned char alignment[16];
+#endif
 } Header;
 
 static OgAtomic64 current, peak, allocations, frees, failures;

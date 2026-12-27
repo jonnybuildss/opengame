@@ -125,7 +125,7 @@ typedef struct {
     double cpu_percent, dynamic_timer;
     OgHardware hardware;
     uint64_t last_allocations, allocations_per_second;
-    uint64_t config_fingerprints[2];
+    uint64_t config_fingerprints[3];
 
     OgUpdateStatus update;
     OgPersistenceStats persistence;

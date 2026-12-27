@@ -45,9 +45,12 @@ static void worker_main(void *arg) {
         og_mutex_unlock(ws->mutex);
 
         if (remote_job && cpu < 100) {
-            double pause = elapsed * (100.0 - cpu) / (double)cpu;
-            unsigned ms = (unsigned)ceil(pause * 1000.0);
-            if (ms) og_sleep_ms(ms);
+            unsigned share = cpu ? cpu : 1;
+            double pause_ms = elapsed * (100.0 - share) / (double)share * 1000.0;
+            if (pause_ms > 0) {
+                unsigned ms = pause_ms >= 1000.0 ? 1000u : (unsigned)ceil(pause_ms);
+                og_sleep_ms(ms);
+            }
         }
     }
 }
