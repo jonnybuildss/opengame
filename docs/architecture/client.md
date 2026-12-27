@@ -1,0 +1,215 @@
+# Native game client
+
+The client is written in C17 and uses only the platform, world, physics, session
+and update interfaces in `include/og/`. Single-player and multiplayer use the
+same session and simulation.
+
+## Building and running
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/opengame
+```
+
+The test rules are in `tests/client.cmake`; include that file from the combined
+test build. Benchmarks are defined in `benchmarks/CMakeLists.txt`.
+
+```sh
+./build/opengame --help
+./build/opengame --data-dir ./game-data --create Meadow --seed 42
+./build/opengame --data-dir ./game-data --load Meadow
+./build/opengame --data-dir ./game-data --headless --load Meadow --screenshot view.bmp
+./build/opengame --data-dir ./game-data --dedicated --load Meadow --port 27840 --print-invite
+./build/opengame --data-dir ./guest-data --join INVITATION
+./build/opengame --data-dir ./guest-data --join-public 192.168.1.20:27840
+./build/opengame --relay-server --port 27840 --relay-clients 64 --relay-bandwidth 8192
+```
+
+Arguments are parsed strictly. Unknown, duplicate, conflicting and out-of-range
+arguments exit with status 2. `--headless` runs without a window or audio;
+`--dedicated` also hosts the selected world. `--frames` and `--seconds` bound a
+run. Ctrl+C or SIGTERM requests a save and exit.
+
+Identity backup and restore read the passphrase from standard input:
+
+```sh
+opengame --data-dir ./game-data --identity-backup ./player.ogidentity
+opengame --data-dir ./restored-data --identity-restore ./player.ogidentity
+```
+
+Restoring over an existing identity requires `--force`.
+
+## Controls
+
+| Action | Default |
+| --- | --- |
+| Move | W, A, S, D |
+| Look | Mouse |
+| Jump / sprint | Space / Shift |
+| Dig, collect or remove | Left mouse or F |
+| Place selected material | Right mouse or G |
+| Pick targeted material | Middle mouse or C |
+| Select material | 1-9, mouse wheel, Q, R |
+| Inventory | E |
+| Chat | T or Enter |
+| Diagnostics | F3 |
+| Save | F5 |
+| Return to spawn | H |
+| Fullscreen | F11 |
+| Pause | Escape |
+
+Keyboard bindings can be changed in Settings > Controls. Menus support mouse,
+arrow keys, Tab, Enter and Escape. Multiplayer authority may reject a return to
+spawn; the local game remains subject to the session's movement validation.
+
+## Rendering and streaming
+
+The software renderer uses camera-relative coordinates, so large world
+coordinates retain floating-point precision. It clips triangles against the
+near, far and side planes, tests depth using reciprocal camera depth, and culls
+back faces and chunks outside the view frustum. Distance fog, directional
+lighting, generated textures and translucent water are applied in software.
+The 3D image is scaled to the presentation framebuffer before the UI is drawn
+at full presentation resolution.
+
+Chunks are requested nearest first through `og_session_terrain`. Nearby chunks
+fall back to local deterministic generation after 150 ms; other chunks fall back
+after 750 ms. Screenshot mode generates all required chunks immediately if the
+session has no result. Chunk meshes are cached and rebuilt only when relevant
+world edits or assets change. Chunks outside the render distance are unloaded.
+
+House walls, tree trunks, rocks and furniture use the collision boxes returned
+by `og_object_boxes`. Foliage, vegetation and decorative details do not add
+collision. The handcart near the starting settlement is scenery only.
+
+## Data directory
+
+The default data directory comes from `og_data_dir`; `--data-dir` overrides it.
+
+```text
+<data>/settings.cfg          persisted user settings
+<data>/identity.key          local player identity
+<data>/worlds/<id>/          local worlds
+<data>/replicas/<id>/        joined multiplayer replicas
+<data>/backups/              exported backups
+<data>/cache/assets-v1/      generated asset cache
+<data>/install/              default managed update installation
+<data>/live/                 user hot-reload overrides
+```
+
+## Hot reloading
+
+Every second, the client checks these sources, in increasing priority:
+
+1. Built-in procedural assets, loaded from the generated cache when available.
+2. The active managed release, as resolved by `og_update_active_release`:
+   - `<release>/assets/` for assets and localization;
+   - `<release>/config/client.cfg` for configuration.
+3. `<data>/live/` for user overrides:
+   - asset files listed below;
+   - `client.cfg`;
+   - `locale-en.txt`, `locale-es.txt`, or `locale-fr.txt`.
+
+`<data>/settings.cfg` is also watched. At startup, managed defaults are loaded
+first, then user settings, then live overrides. During play, a changed file is
+applied when detected. Removing an asset override restores the lower-priority
+asset. Removing a configuration file retains the current settings.
+
+Managed release content is enabled when the executable runs from a managed
+installation or when `--install-dir` is specified.
+
+Generate editable examples with:
+
+```sh
+opengame --data-dir ./game-data --export-assets ./game-data/live
+```
+
+Asset files:
+
+- `materials.ogmat`
+- `canopy.ogmesh`, `grass.ogmesh`, `flower.ogmesh`, `vehicle.ogmesh`
+- `step.ogsnd`, `jump.ogsnd`, `land.ogsnd`, `place.ogsnd`, `collect.ogsnd`,
+  `dig.ogsnd`, `click.ogsnd`, `ambient.ogsnd`, `error.ogsnd`
+
+An invalid override is rejected and the previous asset remains active. Only
+data is hot-reloaded; executable updates require a restart.
+
+Localization files contain `English text=translation` lines.
+
+## Asset format
+
+All fields are little-endian. The 52-byte header contains:
+
+| Offset | Size | Contents |
+| --- | --- | --- |
+| 0 | 4 | `OGCA` |
+| 4 | 2 | Format version, currently 1 |
+| 6 | 1 | Type: 1 mesh, 2 materials, 3 sound |
+| 7 | 1 | Flags: bit 0 indicates compression |
+| 8 | 4 | Content version |
+| 12 | 4 | Uncompressed payload length |
+| 16 | 4 | Stored payload length |
+| 20 | 32 | BLAKE2b-256 hash of uncompressed payload |
+
+The payload is limited to 4 MiB.
+
+- Mesh: uint32 vertex count, uint32 triangle count; vertices are three int16
+  coordinates in units of 1/64 meter; triangles are three uint16 indices followed
+  by material, shade, tint and flags bytes.
+- Materials: material count, texture size, then for each material a uint32 RGB
+  color, opacity byte and 16-by-16 RGB texture.
+- Sound: uint32 sample rate, uint32 sample count, then signed 16-bit mono samples.
+
+## Updates and managed launching
+
+The updater checks at startup when automatic checks are enabled. Each loop calls
+`og_update_poll`, which schedules periodic checks with the updater's jitter and
+backoff. The Updates menu provides manual checks. When a multiplayer session
+reports incompatibility, the client requests a forced update check. A subsequent
+connection attempt after an incompatibility also checks first.
+
+The trusted update key is the build-time `OG_UPDATE_PUBLIC_KEY`. Configuration
+files cannot replace this key.
+
+The managed installation defaults to `<data>/install` and can be changed with
+`--install-dir`. The client also inspects parent directories of its executable
+to recognize a custom managed installation.
+
+- If the executable is inside a managed installation and differs from the active
+  verified executable, it launches the active executable with the original
+  arguments and `--managed-child <install-dir>`.
+- A process launched with `--managed-child` never forwards again.
+- `--no-relaunch` disables forwarding.
+- Portable executables outside the managed installation run directly.
+- If forwarding fails, the current executable continues.
+- Restarting from the Updates menu saves and closes the world, then launches the
+  active version and reopens a local world.
+
+## Peer-to-peer updates
+
+`src/gameplay/peer_updates.c` connects each session to the updater through
+`include/og/session_updates.h`. Serving returns only chunks provided by
+`og_update_get_chunk`. Both peers must enable peer update sharing. The bridge is
+detached before the session or updater is destroyed. An alternative adapter can
+be registered with `cl_peer_bridge_register`.
+
+## Resource limits and diagnostics
+
+The RAM setting limits tracked engine allocations. Streaming pauses before
+memory is exhausted, preserving the last eighth of that budget. Disk usage is
+accounted across saved worlds, replicas, backups and asset cache when opening a
+world. Contribution settings are passed to the session, and computing, storage,
+relaying and peer updates are disabled by default.
+
+Diagnostics report GPU timing and VRAM as unavailable because rendering is
+performed in software.
+
+## Limitations
+
+- The renderer is single-threaded and has no occlusion culling or terrain
+  level-of-detail system.
+- Vegetation and other decorative geometry may differ from collision geometry.
+- The built-in bitmap font folds accented Latin characters to base letters;
+  other scripts are displayed as question marks.
+- Vehicles, NPCs and other milestone 6 features are not implemented.

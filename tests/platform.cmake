@@ -1,0 +1,7 @@
+add_executable(test_platform ${CMAKE_CURRENT_LIST_DIR}/test_platform.c)
+target_link_libraries(test_platform PRIVATE og_engine)
+if(COMMAND og_harden)
+  og_harden(test_platform)
+endif()
+add_test(NAME test_platform COMMAND test_platform)
+set_tests_properties(test_platform PROPERTIES TIMEOUT 120)

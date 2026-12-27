@@ -1,0 +1,1020 @@
+#include "app.h"
+#include "og/client_updates.h"
+#include "og/session_ext.h"
+#include <stdarg.h>
+
+void app_notice(App *a, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(a->notice, sizeof(a->notice), fmt, ap);
+    va_end(ap);
+    a->notice_until = a->now + 6;
+    if (a->opt.headless) fprintf(stderr, "%s\n", a->notice);
+}
+
+void app_screen(App *a, AppScreen screen) {
+    if (a->screen != screen) {
+        a->ui.focus = 0;
+        a->ui.scroll = 0;
+        a->ui.count = 0;
+        a->ui.follow_focus = false;
+        a->ui.selected_field = NULL;
+    }
+    a->screen = screen;
+    a->ui.binding = -1;
+    a->ui.keyboard_activate = false;
+    a->ui.in.mouse_pressed[0] = false;
+    a->ui.in.mouse_pressed[1] = false;
+    a->ui.in.mouse_pressed[2] = false;
+    a->ui.in.text_len = 0;
+    a->ui.in.text[0] = 0;
+    a->jump_queued = false;
+    if (screen == SCR_LOAD || screen == SCR_SAVES) app_refresh_worlds(a);
+    bool capture = screen == SCR_PLAY && a->window && a->ui.in.focused;
+    if (a->window && capture != a->captured) og_window_capture(a->window, capture);
+    a->captured = capture;
+}
+
+static bool world_path(App *a, const char *relative, char *out) {
+    return og_path(out, CL_PATH, a->data_dir, relative);
+}
+
+typedef struct {
+    App *a;
+    const char *parent;
+    uint64_t bytes;
+    int depth;
+} Scan;
+
+static uint64_t directory_size(const char *path, int depth);
+
+static bool size_entry(void *user, const char *name, bool is_dir) {
+    Scan *s = (Scan *)user;
+    char path[CL_PATH];
+    if (!og_path(path, sizeof(path), s->parent, name)) return true;
+    if (is_dir) s->bytes += directory_size(path, s->depth + 1);
+    else {
+        uint64_t size = 0;
+        if (og_file_size(path, &size)) s->bytes += size;
+    }
+    return true;
+}
+
+static uint64_t directory_size(const char *path, int depth) {
+    if (depth > 8) return 0;
+    Scan s = {NULL, path, 0, depth};
+    og_list_dir(path, size_entry, &s);
+    return s.bytes;
+}
+
+static bool has_entries(void *user, const char *name, bool is_dir) {
+    (void)name; (void)is_dir;
+    *(bool *)user = true;
+    return false;
+}
+
+static bool list_world(void *user, const char *name, bool is_dir) {
+    Scan *s = (Scan *)user;
+    App *a = s->a;
+    if (!is_dir || a->world_count >= (int)OG_ARRAY_LEN(a->worlds)) return true;
+    if (!og_text_valid(name, 64, false) || strchr(name, '/') || strchr(name, '\\')) return true;
+    SavedWorld *saved = &a->worlds[a->world_count];
+    memset(saved, 0, sizeof(*saved));
+    snprintf(saved->dir, sizeof(saved->dir), "%s/%s", s->parent, name);
+    char path[CL_PATH], meta[CL_PATH];
+    if (!world_path(a, saved->dir, path) || !og_path(meta, sizeof(meta), path, "client-world.txt")) return true;
+
+    /* Persistence deletion may leave an empty directory behind. */
+    bool nonempty = false;
+    og_list_dir(path, has_entries, &nonempty);
+    if (!nonempty) return true;
+
+    /* Metadata avoids opening every persistence store just to display a menu. */
+    uint8_t *data = NULL; size_t len = 0;
+    if (og_file_read(meta, &data, &len, 512)) {
+        char text[513];
+        memcpy(text, data, len); text[len] = 0;
+        char *nl = strchr(text, '\n');
+        if (nl) {
+            *nl = 0;
+            if (og_text_valid(text, sizeof(saved->name), false)) {
+                og_copy(saved->name, sizeof(saved->name), text);
+                saved->valid = true;
+                cl_parse_seed(nl + 1, &saved->seed);
+            }
+        }
+        og_free(data);
+    }
+    if (!saved->valid) og_copy(saved->name, sizeof(saved->name), name);
+    a->world_count++;
+    return true;
+}
+
+void app_refresh_worlds(App *a) {
+    a->world_count = 0;
+    static const char *parents[] = {"worlds", "replicas"};
+    for (int i = 0; i < 2; i++) {
+        char path[CL_PATH];
+        if (!world_path(a, parents[i], path)) continue;
+        Scan s = {a, parents[i], 0, 0};
+        og_list_dir(path, list_world, &s);
+    }
+    if (a->selected_world >= a->world_count) a->selected_world = 0;
+}
+
+static void write_world_metadata(App *a, const char *relative) {
+    OgWorld *w = a->session ? og_session_world(a->session) : NULL;
+    if (!w) return;
+    char path[CL_PATH], meta[CL_PATH], text[160];
+    if (!world_path(a, relative, path) || !og_path(meta, sizeof(meta), path, "client-world.txt")) return;
+    int n = snprintf(text, sizeof(text), "%s\n%llu\n", w->name, (unsigned long long)w->seed);
+    if (n > 0 && (size_t)n < sizeof(text)) og_file_write_atomic(meta, text, (size_t)n, false);
+}
+
+static uint64_t disk_allowance(App *a, const char *current) {
+    uint64_t total = (uint64_t)a->settings.disk_mb * 1024 * 1024;
+    uint64_t used = 0;
+    app_refresh_worlds(a);
+    for (int i = 0; i < a->world_count; i++) {
+        if (current && !strcmp(current, a->worlds[i].dir)) continue;
+        char path[CL_PATH];
+        if (world_path(a, a->worlds[i].dir, path)) used += directory_size(path, 0);
+    }
+    static const char *extra[] = {"backups", "cache"};
+    for (int i = 0; i < 2; i++) {
+        char path[CL_PATH];
+        if (world_path(a, extra[i], path)) used += directory_size(path, 0);
+    }
+    return used < total ? total - used : 1;
+}
+
+uint64_t app_disk_remaining(App *a) {
+    return disk_allowance(a, NULL);
+}
+
+static void session_config(App *a, OgSessionConfig *c, const char *relative) {
+    og_session_config_defaults(c);
+    c->port = (uint16_t)(a->opt.has_port ? a->opt.port : a->settings.port);
+    c->loopback_only = a->settings.loopback_only || a->opt.loopback;
+    c->discovery = a->settings.discovery != 0;
+    c->disk_limit = disk_allowance(a, relative);
+    c->tick_rate = (unsigned)a->settings.tick_rate;
+    c->use_relay = false;
+    const char *relay = a->opt.relay[0] ? a->opt.relay : a->settings.relay_address;
+    if (relay[0] && og_addr_parse(relay, OG_DEFAULT_PORT, &c->relay)) c->use_relay = true;
+}
+
+static OgContribution contribution(const ClSettings *s) {
+    OgContribution c;
+    memset(&c, 0, sizeof(c));
+    c.contribute_compute = s->contribute_compute != 0;
+    c.contribute_storage = s->contribute_storage != 0;
+    c.relay = s->relay != 0;
+    c.cpu_percent = (unsigned)s->cpu_percent;
+    c.memory_mb = (uint32_t)s->contribution_memory;
+    c.storage_mb = (uint32_t)s->contribution_storage;
+    c.upload_kbps = (uint32_t)s->upload_kbps;
+    c.download_kbps = (uint32_t)s->download_kbps;
+    c.worker_threads = (unsigned)s->worker_threads;
+    c.peer_updates = s->peer_updates != 0;
+    return c;
+}
+
+static void update_config(App *a, OgUpdateConfig *c) {
+    og_update_config_defaults(c, a->install_dir);
+    if (a->settings.update_source[0]) og_copy(c->source_url, sizeof(c->source_url), a->settings.update_source);
+    og_copy(c->mirror_url, sizeof(c->mirror_url), a->settings.update_mirror);
+    c->automatic = a->settings.auto_update && !a->opt.no_updates;
+    c->auto_download = a->settings.auto_download != 0;
+    c->peer_sharing = a->settings.peer_updates != 0;
+    c->poll_seconds = (unsigned)a->settings.update_poll;
+    c->download_kbps = (uint32_t)a->settings.download_kbps;
+    c->upload_kbps = (uint32_t)a->settings.upload_kbps;
+    /* Trust comes exclusively from the key compiled into this executable. */
+    c->has_key = false;
+    memset(c->public_key, 0, sizeof(c->public_key));
+#ifdef OG_UPDATE_PUBLIC_KEY
+    if (og_hex_decode(OG_UPDATE_PUBLIC_KEY, c->public_key, 32) && !og_is_zero(c->public_key, 32))
+        c->has_key = true;
+#endif
+}
+
+/* Shared initialization hook used by main.c. */
+void app_init_updater(App *a) {
+    if (a->opt.no_updates) {
+        a->update.state = OG_UPDATE_DISABLED;
+        og_copy(a->update.message, sizeof(a->update.message), "Updates disabled by command line");
+        return;
+    }
+    OgUpdateConfig c;
+    update_config(a, &c);
+    a->updater = og_update_create(&c);
+    if (!a->updater) {
+        a->update.state = OG_UPDATE_ERROR;
+        og_copy(a->update.message, sizeof(a->update.message), "Could not initialize updater");
+        return;
+    }
+    if (a->settings.auto_update) app_update_check(a, false);
+    a->last_update_check = og_time();
+}
+
+void app_apply_settings(App *a, bool persist) {
+    ClSettings *s = &a->settings;
+    if (!cl_settings_validate(s)) {
+        app_notice(a, "Settings are invalid; previous values were not saved.");
+        return;
+    }
+    og_mem_limit((size_t)s->ram_mb * 1024 * 1024);
+    a->audio.master = (float)s->volume / 100;
+    a->audio.ambient = (float)s->ambient_volume / 100;
+    a->renderer.textures = s->textures && !s->low_spec;
+    a->renderer.low_spec = s->low_spec != 0;
+    if (a->stream.low_spec != (s->low_spec != 0)) {
+        a->stream.low_spec = s->low_spec != 0;
+        cl_stream_invalidate(&a->stream);
+    }
+    if (a->window) og_window_fullscreen(a->window, s->fullscreen != 0);
+    if (a->session) {
+        OgContribution c = contribution(s);
+        og_session_set_contribution(a->session, &c);
+        if (a->persistence_handle)
+            og_persistence_set_limit(a->persistence_handle, disk_allowance(a, a->current_world));
+    }
+    if (a->updater) {
+        OgUpdateConfig c;
+        update_config(a, &c);
+        og_update_configure(a->updater, &c);
+    }
+    ui_load_locale(a);
+    if (persist) {
+        if (!cl_settings_save(s, a->settings_path)) app_notice(a, "Could not save settings.");
+        else app_config_saved(a);
+    }
+}
+
+static void free_world(OgWorld *w) {
+    if (!w) return;
+    og_world_free(w);
+    og_free(w);
+}
+
+static OgWorld *new_world(void) {
+    OgWorld *w = (OgWorld *)og_calloc(1, sizeof(OgWorld));
+    if (w && !og_world_alloc(w)) { og_free(w); return NULL; }
+    return w;
+}
+
+static void reset_player(App *a) {
+    a->player_ready = false;
+    a->accumulator = 0;
+    a->jump_queued = false;
+    memset(&a->target, 0, sizeof(a->target));
+    cl_entities_clear(&a->entities);
+    memset(a->chat, 0, sizeof(a->chat));
+    og_wipe(a->generated_invite, sizeof(a->generated_invite));
+}
+
+static void attach_session(App *a, OgSession *s, OgPersistence *p, const char *relative, bool joined) {
+    a->session = s;
+    a->persistence_handle = p;
+    a->hosting = false;
+    a->joined = joined;
+    a->incompatible_reported = false;
+    a->metadata_written = false;
+    og_copy(a->current_world, sizeof(a->current_world), relative);
+    reset_player(a);
+    OgContribution c = contribution(&a->settings);
+    og_session_set_contribution(s, &c);
+    cl_peer_bridge_attach(s, a->updater);
+    a->last_save = og_time();
+    a->selected = OG_MAT_WOOD;
+    if (!joined) {
+        write_world_metadata(a, relative);
+        a->metadata_written = true;
+    }
+    app_screen(a, SCR_PLAY);
+}
+
+static bool unique_world_name(App *a, const char *name) {
+    app_refresh_worlds(a);
+    for (int i = 0; i < a->world_count; i++)
+        if (!strcmp(a->worlds[i].name, name)) return false;
+    return true;
+}
+
+static bool store_new_world(App *a, OgWorld *w) {
+    char id[33], relative[96], path[CL_PATH];
+    og_hex_encode(w->id, 16, id);
+    snprintf(relative, sizeof(relative), "worlds/%s", id);
+    if (!world_path(a, relative, path)) return false;
+    if (og_file_exists(path)) {
+        /* Importing an existing world creates an independent copy. */
+        if (!og_random(w->id, sizeof(w->id))) return false;
+        og_hex_encode(w->id, 16, id);
+        snprintf(relative, sizeof(relative), "worlds/%s", id);
+        if (!world_path(a, relative, path) || og_file_exists(path)) return false;
+    }
+    OgSessionConfig c;
+    session_config(a, &c, relative);
+    OgPersistence *p = og_persistence_create(path, w, c.disk_limit);
+    if (!p) {
+        app_notice(a, "Could not create world storage; check the disk budget.");
+        return false;
+    }
+    OgSession *s = og_session_create(w, p, &a->identity, &c);
+    if (!s) {
+        og_persistence_close(p);
+        app_notice(a, "Could not start the world session.");
+        return false;
+    }
+    attach_session(a, s, p, relative, false);
+    return true;
+}
+
+bool app_create(App *a, const char *name, uint64_t seed) {
+    if (a->session) { app_notice(a, "Leave the current world first."); return false; }
+    if (!og_text_valid(name, 48, false)) { app_notice(a, "Enter a world name of 1 to 47 bytes."); return false; }
+    if (!unique_world_name(a, name)) { app_notice(a, "A world with that name already exists."); return false; }
+    OgWorld *w = (OgWorld *)og_calloc(1, sizeof(OgWorld));
+    if (!w) return false;
+    if (!og_world_init(w, name, seed, &a->identity)) { og_free(w); return false; }
+    w->access = (uint8_t)OG_CLAMP(a->create_access, 0, 3);
+    double start = og_time();
+    bool ok = store_new_world(a, w);
+    a->load_ms = (og_time() - start) * 1000;
+    free_world(w);
+    return ok;
+}
+
+bool app_load(App *a, const char *which) {
+    if (a->session) { app_notice(a, "Leave the current world first."); return false; }
+    app_refresh_worlds(a);
+    int found = -1;
+    for (int i = 0; i < a->world_count; i++) {
+        if (!strcmp(a->worlds[i].dir, which)) { found = i; break; }
+    }
+    if (found < 0) {
+        for (int i = 0; i < a->world_count; i++) {
+            const char *slash = strchr(a->worlds[i].dir, '/');
+            if (!strcmp(a->worlds[i].name, which) || (slash && !strcmp(slash + 1, which))) {
+                if (found >= 0) {
+                    app_notice(a, "Several worlds match; load using the saved directory.");
+                    return false;
+                }
+                found = i;
+            }
+        }
+    }
+    if (found < 0) { app_notice(a, "World not found: %.120s", which); return false; }
+    char relative[96], path[CL_PATH];
+    og_copy(relative, sizeof(relative), a->worlds[found].dir);
+    if (!world_path(a, relative, path)) return false;
+    OgSessionConfig c;
+    session_config(a, &c, relative);
+    OgWorld *w = new_world();
+    if (!w) return false;
+    double start = og_time();
+    OgPersistence *p = og_persistence_open(path, w, c.disk_limit);
+    if (!p) {
+        free_world(w);
+        app_notice(a, "Could not load world. The save may be damaged or inaccessible.");
+        return false;
+    }
+    OgPersistenceStats ps;
+    og_persistence_stats(p, &ps);
+    OgSession *s = og_session_create(w, p, &a->identity, &c);
+    free_world(w);
+    if (!s) {
+        og_persistence_close(p);
+        app_notice(a, "Could not open world with the current player identity.");
+        return false;
+    }
+    a->load_ms = (og_time() - start) * 1000;
+    attach_session(a, s, p, relative, false);
+    if (ps.recovered) app_notice(a, "World recovered from a backup or interrupted save.");
+    return true;
+}
+
+static bool join_common(App *a, const char *address, bool public_world) {
+    if (a->session) { app_notice(a, "Leave the current world first."); return false; }
+    if (!og_text_valid(address, 1024, false)) { app_notice(a, "Enter an invitation or address."); return false; }
+
+    /* If a previous connection reported incompatibility, check for an update
+     * before attempting another connection. */
+    if (a->incompatible_reported && !a->opt.no_updates) app_update_check(a, true);
+
+    uint8_t hash[32];
+    char hex[33], relative[96], path[CL_PATH];
+    og_hash(hash, address, strlen(address));
+    og_hex_encode(hash, 16, hex);
+    snprintf(relative, sizeof(relative), "replicas/%s", hex);
+    if (!world_path(a, relative, path)) return false;
+    OgSessionConfig c;
+    session_config(a, &c, relative);
+    /* Joining clients use an ephemeral local port unless explicitly requested. */
+    if (!a->opt.has_port) c.port = 0;
+    double start = og_time();
+    OgSession *s = public_world ? og_session_join_public(address, &a->identity, path, &c) :
+                                  og_session_join(address, &a->identity, path, &c);
+    a->load_ms = (og_time() - start) * 1000;
+    if (!s) {
+        app_update_check(a, false);
+        app_notice(a, "Could not join. Check the invitation or address; an update check was requested.");
+        return false;
+    }
+    attach_session(a, s, NULL, relative, true);
+    og_wipe(hash, sizeof(hash));
+    return true;
+}
+
+bool app_join(App *a, const char *invitation) { return join_common(a, invitation, false); }
+bool app_join_public(App *a, const char *address) { return join_common(a, address, true); }
+
+bool app_host(App *a) {
+    if (!a->session) return false;
+    if (a->hosting) return true;
+    uint16_t port = (uint16_t)(a->opt.has_port ? a->opt.port : a->settings.port);
+    if (!og_session_host(a->session, port)) {
+        app_notice(a, "Could not host world: %.140s", og_session_status(a->session));
+        return false;
+    }
+    a->hosting = true;
+    app_notice(a, "World is now hosting multiplayer.");
+    return true;
+}
+
+static void submit_position(App *a) {
+    if (a->session && a->player_ready && !a->opt.dedicated)
+        og_session_move(a->session, a->body.position, a->yaw, a->pitch);
+}
+
+bool app_save(App *a) {
+    if (!a->session) return true;
+    submit_position(a);
+    OgSessionStats stats;
+    memset(&stats, 0, sizeof(stats));
+    og_session_stats(a->session, &stats);
+    const OgContribution *c = og_session_contribution(a->session);
+    if (c && !c->contribute_storage && (!stats.coordinator || a->joined)) {
+        /* Respect the player's decision not to store another player's world. */
+        a->last_save = og_time();
+        return true;
+    }
+    double start = og_time();
+    bool ok = og_session_save(a->session);
+    a->save_ms = (og_time() - start) * 1000;
+    a->last_save = og_time();
+    if (a->persistence_handle) {
+        og_persistence_stats(a->persistence_handle, &a->persistence);
+        a->have_persistence = true;
+    }
+    if (!ok) app_notice(a, "Saving failed: %.150s", og_session_status(a->session));
+    return ok;
+}
+
+bool app_close_world(App *a) {
+    if (!a->session) return true;
+    OgSessionStats stats;
+    memset(&stats, 0, sizeof(stats));
+    og_session_stats(a->session, &stats);
+    bool saved = true;
+    if (stats.ready) saved = app_save(a);
+    if (!saved) return false;
+    const OgContribution *contribution = og_session_contribution(a->session);
+    if (a->joined && stats.coordinator && contribution && !contribution->contribute_storage && stats.replicas == 0)
+        app_notice(a, "Closed a world that was only in memory. No connected player had enabled storage contribution.");
+    app_sync_identity(a);
+    cl_stream_clear(&a->stream, a->session);
+    cl_peer_bridge_detach();
+    og_session_destroy(a->session);
+    a->session = NULL;
+    a->persistence_handle = NULL;
+    a->have_persistence = false;
+    a->hosting = a->joined = false;
+    a->current_world[0] = 0;
+    reset_player(a);
+    a->audio.ambient_enabled = false;
+    app_screen(a, SCR_MAIN);
+    app_refresh_worlds(a);
+    return true;
+}
+
+bool app_delete_world(App *a, int index) {
+    if (index < 0 || index >= a->world_count) return false;
+    char relative[96], path[CL_PATH], meta[CL_PATH];
+    og_copy(relative, sizeof(relative), a->worlds[index].dir);
+    if (a->session && !strcmp(a->current_world, relative)) {
+        app_notice(a, "Leave this world before deleting it.");
+        return false;
+    }
+    if (!world_path(a, relative, path) || !og_path(meta, sizeof(meta), path, "client-world.txt")) return false;
+    bool ok = og_persistence_delete(path);
+    if (ok && og_file_exists(meta)) ok = og_file_remove(meta);
+    app_refresh_worlds(a);
+    app_notice(a, ok ? "World deleted." : "Could not delete world.");
+    return ok;
+}
+
+bool app_export_world(App *a, const char *path) {
+    OgWorld *w = a->session ? og_session_world(a->session) : NULL;
+    if (!w || !path || !*path) { app_notice(a, "Open a world and enter an export path."); return false; }
+    bool ok = og_world_export(w, path);
+    app_notice(a, ok ? "World exported." : "World export failed.");
+    return ok;
+}
+
+bool app_import_world(App *a, const char *path) {
+    if (a->session) { app_notice(a, "Leave the current world before importing."); return false; }
+    OgWorld *w = new_world();
+    if (!w) return false;
+    bool ok = path && *path && og_world_import(w, path) && og_world_validate(w);
+    if (!ok) {
+        free_world(w);
+        app_notice(a, "Could not import world; the file is missing or invalid.");
+        return false;
+    }
+    if (og_world_member(w, a->identity.public_key) < 0) {
+        free_world(w);
+        app_notice(a, "The imported world does not include your player identity.");
+        return false;
+    }
+    if (!unique_world_name(a, w->name)) {
+        char base[48];
+        og_copy(base, sizeof(base), w->name);
+        /* Keep the imported name distinct and within the UTF-8-safe limit. */
+        size_t n = strlen(base);
+        if (n > 36) {
+            n = 36;
+            while (n && ((unsigned char)base[n] & 0xc0) == 0x80) n--;
+            base[n] = 0;
+        }
+        for (int i = 2; i < 1000; i++) {
+            snprintf(w->name, sizeof(w->name), "%s (%d)", base, i);
+            if (unique_world_name(a, w->name)) break;
+        }
+    }
+    ok = store_new_world(a, w);
+    free_world(w);
+    if (ok) app_notice(a, "World imported.");
+    return ok;
+}
+
+bool app_restore_backup(App *a) {
+    if (!a->session) { app_notice(a, "Open a world to restore its backup."); return false; }
+    if (!a->persistence_handle) {
+        app_notice(a, "Leave and reload this replica before restoring its backup.");
+        return false;
+    }
+    char relative[96];
+    og_copy(relative, sizeof(relative), a->current_world);
+    if (!app_close_world(a)) return false;
+    char path[CL_PATH];
+    if (!world_path(a, relative, path)) return false;
+    OgWorld *w = new_world();
+    if (!w) return false;
+    OgPersistence *p = og_persistence_open(path, w, disk_allowance(a, relative));
+    bool ok = p && og_persistence_restore_backup(p, w);
+    if (p) og_persistence_close(p);
+    free_world(w);
+    bool loaded = app_load(a, relative);
+    app_notice(a, ok ? "Previous checkpoint restored." : "No backup checkpoint could be restored.");
+    return ok && loaded;
+}
+
+static bool read_passphrase_valid(const char *p) {
+    return p && strlen(p) >= 8 && strlen(p) <= 1024;
+}
+
+bool app_identity_backup(App *a, const char *path, const char *passphrase) {
+    if (!path || !*path || !read_passphrase_valid(passphrase)) {
+        app_notice(a, "Enter a backup path and a passphrase of at least 8 characters.");
+        return false;
+    }
+    if (!strcmp(path, a->identity_path)) {
+        app_notice(a, "Choose a backup path different from the active identity file.");
+        return false;
+    }
+    bool ok = og_identity_backup(&a->identity, path, passphrase);
+    app_notice(a, ok ? "Encrypted identity backup written." : "Identity backup failed.");
+    return ok;
+}
+
+bool app_identity_restore(App *a, const char *path, const char *passphrase, bool force) {
+    if (a->session) { app_notice(a, "Leave the current world before restoring an identity."); return false; }
+    if (!force && og_file_exists(a->identity_path)) {
+        app_notice(a, "An identity already exists. Use --force to replace it.");
+        return false;
+    }
+    OgIdentity restored;
+    memset(&restored, 0, sizeof(restored));
+    bool ok = og_identity_restore(&restored, path, passphrase);
+    if (ok) ok = og_identity_save(&restored, a->identity_path);
+    if (ok) {
+        og_wipe(&a->identity, sizeof(a->identity));
+        a->identity = restored;
+        og_copy(a->player_name, sizeof(a->player_name), restored.name);
+    }
+    og_wipe(&restored, sizeof(restored));
+    app_notice(a, ok ? "Identity restored." : "Identity restoration failed.");
+    return ok;
+}
+
+bool app_rotate_identity(App *a) {
+    if (!a->session) { app_notice(a, "Open a world before rotating your identity key."); return false; }
+    if (a->rotation_pending) { app_notice(a, "A key rotation is already pending."); return false; }
+    OgIdentity replacement;
+    memset(&replacement, 0, sizeof(replacement));
+    char pending[CL_PATH];
+    bool ok = og_identity_generate(&replacement, a->identity.name) &&
+              og_path(pending, sizeof(pending), a->data_dir, "identity-rotation.key") &&
+              og_identity_save(&replacement, pending);
+    if (ok) ok = og_session_rotate_identity(a->session, &replacement);
+    if (ok) {
+        a->pending_identity = replacement;
+        a->rotation_pending = true;
+        app_sync_identity(a);
+        app_notice(a, "Identity key rotation requested.");
+    } else {
+        if (og_path(pending, sizeof(pending), a->data_dir, "identity-rotation.key"))
+            og_file_remove(pending);
+        app_notice(a, "Identity key rotation failed.");
+    }
+    og_wipe(&replacement, sizeof(replacement));
+    return ok;
+}
+
+void app_sync_identity(App *a) {
+    if (!a->session) return;
+    const OgIdentity *current = og_session_identity(a->session);
+    if (!current) return;
+    if (a->rotation_pending && og_equal(current->public_key, a->pending_identity.public_key, 32)) {
+        if (og_identity_save(&a->pending_identity, a->identity_path)) {
+            char pending[CL_PATH];
+            og_wipe(&a->identity, sizeof(a->identity));
+            a->identity = a->pending_identity;
+            og_wipe(&a->pending_identity, sizeof(a->pending_identity));
+            a->rotation_pending = false;
+            if (og_path(pending, sizeof(pending), a->data_dir, "identity-rotation.key"))
+                og_file_remove(pending);
+            app_notice(a, "Identity key rotated and saved.");
+        }
+    }
+}
+
+void app_update_check(App *a, bool force) {
+    if (!a->updater || a->opt.no_updates) return;
+    og_update_check(a->updater, force);
+    a->last_update_check = og_time();
+}
+
+static bool held(App *a, ClControl c) {
+    return a->ui.in.down[a->settings.keys[c]];
+}
+
+static OgMember *local_member(App *a) {
+    OgWorld *w = a->session ? og_session_world(a->session) : NULL;
+    if (!w) return NULL;
+    const OgIdentity *id = og_session_identity(a->session);
+    int i = og_world_member(w, id ? id->public_key : a->identity.public_key);
+    return i >= 0 ? &w->members[i] : NULL;
+}
+
+void app_respawn(App *a) {
+    OgWorld *w = a->session ? og_session_world(a->session) : NULL;
+    if (!w) return;
+    OgVec3 p = og_world_spawn(w);
+    /* Search nearby positions if the spawn point has been built over. */
+    if (og_body_blocked(w, p, .3, 1.75)) {
+        bool found = false;
+        for (int r = 1; r <= 4 && !found; r++)
+            for (int dz = -r; dz <= r && !found; dz++)
+                for (int dx = -r; dx <= r && !found; dx++) {
+                    OgVec3 q = {p.x + dx, 0, p.z + dz};
+                    q.y = og_world_height(w, q.x, q.z);
+                    if (!og_body_blocked(w, q, .3, 1.75)) { p = q; found = true; break; }
+                }
+    }
+    og_body_init(&a->body, p);
+    a->previous_position = p;
+}
+
+static void initialize_player(App *a) {
+    if (!a->session || a->player_ready) return;
+    OgSessionStats stats;
+    memset(&stats, 0, sizeof(stats));
+    og_session_stats(a->session, &stats);
+    if (!stats.ready) return;
+    OgWorld *w = og_session_world(a->session);
+    if (!w) return;
+    OgMember *m = local_member(a);
+    if (!m) return;
+    OgVec3 p = {m->x, m->y, m->z};
+    if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z) ||
+        og_body_blocked(w, p, .3, 1.75)) {
+        app_respawn(a);
+    } else {
+        double ground = og_world_height(w, p.x, p.z);
+        if (p.y < ground) p.y = ground;
+        og_body_init(&a->body, p);
+        a->previous_position = p;
+    }
+    a->yaw = m->yaw;
+    a->pitch = m->pitch;
+    if (w->tick == 0 && a->yaw == 0 && a->pitch == 0) {
+        a->yaw = .785398f;
+        a->pitch = -.06f;
+    }
+    if (a->opt.has_yaw) { a->yaw = a->opt.yaw; a->opt.has_yaw = false; }
+    if (a->opt.has_pitch) { a->pitch = a->opt.pitch; a->opt.has_pitch = false; }
+    a->player_ready = true;
+    if (!a->metadata_written) {
+        write_world_metadata(a, a->current_world);
+        a->metadata_written = true;
+    }
+}
+
+static uint64_t player_entity_id(const uint8_t key[32]) {
+    uint64_t id = 1469598103934665603ULL;
+    for (int i = 0; i < 32; i++) { id ^= key[i]; id *= 1099511628211ULL; }
+    return id ? id : 1;
+}
+
+static void sync_entities(App *a, double dt) {
+    OgPlayerView players[OG_MAX_MEMBERS];
+    size_t n = og_session_players(a->session, players, OG_MAX_MEMBERS);
+    if (n > OG_MAX_MEMBERS) n = OG_MAX_MEMBERS;
+    ClEntities *e = &a->entities;
+    for (uint32_t i = 0; i < e->count;) {
+        bool found = false;
+        for (size_t j = 0; j < n; j++)
+            if (players[j].online && !players[j].local && player_entity_id(players[j].key) == e->id[i])
+                found = true;
+        if (!found) cl_entity_destroy(e, e->id[i]);
+        else i++;
+    }
+    for (size_t j = 0; j < n; j++) {
+        OgPlayerView *p = &players[j];
+        if (!p->online || p->local) continue;
+        uint64_t id = player_entity_id(p->key);
+        int i = cl_entity_find(e, id);
+        if (i < 0) {
+            if (!cl_entity_create(e, id)) continue;
+            i = cl_entity_find(e, id);
+        }
+        cl_entity_set_transform(e, id, p->position, p->yaw);
+        e->mask[i] |= CL_COMP_CHARACTER | CL_COMP_OWNER;
+        memcpy(e->owner[i], p->key, 32);
+        og_copy(e->name[i], sizeof(e->name[i]), p->name);
+        OgVec3 *v = &e->position[i];
+        double dx = p->position.x - v->x, dy = p->position.y - v->y, dz = p->position.z - v->z;
+        double dist = sqrt(dx*dx + dy*dy + dz*dz);
+        if (dist > 12) *v = p->position;
+        else {
+            double t = 1 - exp(-12 * dt);
+            v->x += dx*t; v->y += dy*t; v->z += dz*t;
+        }
+        if (dist > .03) e->animation[i] += (float)(dt * 10);
+        else e->animation[i] = 0;
+    }
+}
+
+static OgVec3 eye_position(App *a) {
+    OgVec3 p = a->body.position;
+    p.y += 1.6;
+    return p;
+}
+
+static void update_target(App *a) {
+    OgWorld *w = a->session ? og_session_world(a->session) : NULL;
+    memset(&a->target, 0, sizeof(a->target));
+    if (!w || !a->player_ready) return;
+    OgVec3 eye = eye_position(a);
+    OgVec3 dir = cl_direction(a->yaw, a->pitch);
+    a->target = og_world_raycast(w, eye, dir, 6.0);
+
+    /* Small vegetation has no collision, but can still be collected by aiming
+     * at it. Test a small bounding volume around nearby plants. */
+    double limit = a->target.hit ? a->target.distance : 6.0;
+    int32_t cx = og_chunk_of(eye.x), cz = og_chunk_of(eye.z);
+    for (int dz = -1; dz <= 1; dz++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            ClChunk *c = cl_stream_find(&a->stream, cx + dx, cz + dz);
+            if (!c || !c->ready) continue;
+            for (int i = 0; i < c->terrain.object_count; i++) {
+                OgObject o = c->terrain.objects[i];
+                if (o.type != OG_OBJ_GRASS && o.type != OG_OBJ_FLOWER) continue;
+                if (og_world_edit(w, OG_EDIT_OBJECT, o.x, 0, o.z)) continue;
+                const OgEdit *terrain = og_world_edit(w, OG_EDIT_TERRAIN, o.x, 0, o.z);
+                if (terrain) o.y = terrain->height;
+                OgAABB b = {{o.x + .25, o.y, o.z + .25}, {o.x + .75, o.y + .55, o.z + .75}};
+                double d; int normal[3];
+                if (og_ray_aabb(eye, dir, b, limit, &d, normal)) {
+                    limit = d;
+                    memset(&a->target, 0, sizeof(a->target));
+                    a->target.hit = true;
+                    a->target.distance = d;
+                    a->target.x = o.x; a->target.z = o.z;
+                    a->target.kind = OG_EDIT_OBJECT;
+                    a->target.object = o;
+                    a->target.material = o.type == OG_OBJ_FLOWER ? OG_MAT_FLOWER : OG_MAT_LEAVES;
+                    a->target.point = (OgVec3){eye.x + dir.x*d, eye.y + dir.y*d, eye.z + dir.z*d};
+                }
+            }
+        }
+    }
+}
+
+void app_refresh_target(App *a) { update_target(a); }
+
+bool app_interact(App *a, bool place) {
+    if (!a->session || !a->player_ready) return false;
+    OgWorld *w = og_session_world(a->session);
+    if (!w) return false;
+    update_target(a);
+    OgHit *h = &a->target;
+    if (!h->hit) return false;
+    OgAction act;
+    memset(&act, 0, sizeof(act));
+    ClSoundId sound = CL_SND_COLLECT;
+    if (place) {
+        act.type = OG_ACT_PLACE;
+        act.material = (uint8_t)a->selected;
+        if (h->kind == OG_EDIT_TERRAIN) {
+            act.x = (int32_t)floor(h->point.x);
+            act.z = (int32_t)floor(h->point.z);
+            double ground = og_world_height(w, act.x + .5, act.z + .5);
+            act.y = (int32_t)floor(ground + .5);
+            if (act.y + 1 <= ground) act.y++;
+        } else {
+            act.x = h->x + h->nx;
+            act.y = h->y + h->ny;
+            act.z = h->z + h->nz;
+            if (h->kind == OG_EDIT_OBJECT) {
+                /* Use the actual surface point, since object hits store anchors. */
+                act.x = (int32_t)floor(h->point.x + h->nx * .51);
+                act.y = (int32_t)floor(h->point.y + h->ny * .51);
+                act.z = (int32_t)floor(h->point.z + h->nz * .51);
+                if (h->ny > 0) act.y = (int32_t)ceil(h->point.y - .001);
+                if (h->ny < 0) act.y = (int32_t)floor(h->point.y + .001) - 1;
+            }
+        }
+        if (act.material == OG_MAT_AIR || act.material >= OG_MAT_COUNT) return false;
+        OgMember *m = local_member(a);
+        if (m && !m->inventory[act.material]) {
+            app_notice(a, "No %s in inventory.", cl_material_name(act.material));
+            cl_audio_play(&a->audio, CL_SND_ERROR, .5f, 0);
+            return false;
+        }
+        if (act.material != OG_MAT_WATER) {
+            OgAABB b = {{act.x, act.y, act.z}, {act.x+1.0, act.y+1.0, act.z+1.0}};
+            OgVec3 p = a->body.position;
+            OgAABB body = {{p.x-.3, p.y, p.z-.3}, {p.x+.3, p.y+1.75, p.z+.3}};
+            if (og_aabb_intersect(b, body)) {
+                app_notice(a, "Cannot place a block inside yourself.");
+                return false;
+            }
+        }
+        sound = CL_SND_PLACE;
+    } else if (h->kind == OG_EDIT_BLOCK) {
+        act.type = OG_ACT_REMOVE;
+        act.x = h->x; act.y = h->y; act.z = h->z;
+    } else if (h->kind == OG_EDIT_OBJECT) {
+        act.type = OG_ACT_COLLECT;
+        act.x = h->object.x; act.z = h->object.z;
+        if (h->object.type == OG_OBJ_HOUSE) {
+            app_notice(a, "Houses cannot be collected.");
+            return false;
+        }
+    } else {
+        act.type = OG_ACT_DIG;
+        act.x = h->x; act.z = h->z;
+        sound = CL_SND_DIG;
+    }
+    submit_position(a);
+    bool ok = og_session_action(a->session, &act);
+    if (ok) cl_audio_play(&a->audio, sound, .7f, 0);
+    else {
+        const char *status = og_session_status(a->session);
+        app_notice(a, "Action failed%s%.140s", status && *status ? ": " : ".", status && *status ? status : "");
+        cl_audio_play(&a->audio, CL_SND_ERROR, .5f, 0);
+    }
+    return ok;
+}
+
+void app_tick(App *a, double dt) {
+    if (!a->session) return;
+    initialize_player(a);
+    if (a->player_ready && !a->opt.dedicated) {
+        OgWorld *w = og_session_world(a->session);
+        double forward = 0, side = 0;
+        bool jump = false;
+        if (a->screen == SCR_PLAY && (a->ui.in.focused || !a->window)) {
+            forward = (held(a, CL_ACT_FORWARD) ? 1 : 0) - (held(a, CL_ACT_BACK) ? 1 : 0);
+            side = (held(a, CL_ACT_RIGHT) ? 1 : 0) - (held(a, CL_ACT_LEFT) ? 1 : 0);
+            jump = held(a, CL_ACT_JUMP) || a->jump_queued;
+        }
+        a->jump_queued = false;
+        double len = sqrt(forward*forward + side*side);
+        if (len > 0) { forward /= len; side /= len; }
+        double speed = held(a, CL_ACT_SPRINT) ? 7.0 : 4.2;
+        bool swimming = a->body.position.y < -.3;
+        if (swimming) speed *= .65;
+        double fx = sin(a->yaw), fz = cos(a->yaw);
+        double rx = -cos(a->yaw), rz = sin(a->yaw);
+        double mx = (fx*forward + rx*side) * speed;
+        double mz = (fz*forward + rz*side) * speed;
+        a->previous_position = a->body.position;
+        bool was_grounded = a->body.grounded;
+        double fall = a->body.velocity.y;
+        if (w) og_body_step(w, &a->body, mx, mz, jump, dt);
+        if (swimming && jump && a->body.position.y < .1) {
+            a->body.velocity.y = OG_MAX(a->body.velocity.y, 4.0);
+        }
+        if (jump && was_grounded && !a->body.grounded)
+            cl_audio_play(&a->audio, CL_SND_JUMP, .55f, 0);
+        if (!was_grounded && a->body.grounded && fall < -5)
+            cl_audio_play(&a->audio, CL_SND_LAND, .55f, 0);
+        double dx = a->body.position.x - a->previous_position.x;
+        double dz = a->body.position.z - a->previous_position.z;
+        if (a->body.grounded) {
+            a->step_distance += sqrt(dx*dx + dz*dz);
+            if (a->step_distance > 1.8) {
+                a->step_distance = 0;
+                cl_audio_play(&a->audio, CL_SND_STEP, .4f, 0);
+            }
+        }
+        submit_position(a);
+    }
+    sync_entities(a, dt);
+    a->ticks++;
+}
+
+void app_render(App *a, double alpha) {
+    ClRenderer *r = &a->renderer;
+    if (!r->pixels) return;
+    OgWorld *w = a->session ? og_session_world(a->session) : NULL;
+    if (w && a->player_ready) {
+        alpha = OG_CLAMP(alpha, 0, 1);
+        ClCamera cam;
+        cam.position.x = a->previous_position.x + (a->body.position.x-a->previous_position.x)*alpha;
+        cam.position.y = a->previous_position.y + (a->body.position.y-a->previous_position.y)*alpha;
+        cam.position.z = a->previous_position.z + (a->body.position.z-a->previous_position.z)*alpha;
+        cam.position.y += 1.6;
+        if (a->settings.head_bob && a->body.grounded) {
+            double vx = a->body.velocity.x, vz = a->body.velocity.z;
+            if (vx*vx + vz*vz > .1)
+                cam.position.y += sin(a->step_distance / 1.8 * 3.141592653589793) * .025;
+        }
+        cam.yaw = a->yaw; cam.pitch = a->pitch;
+        cam.fov = (float)a->settings.fov;
+        float distance = (float)(a->settings.render_distance * 16 + 8);
+        cl_renderer_begin(r, &cam, distance, a->now);
+        if (cam.position.y < 0) {
+            r->fog_color = 0x286f80;
+            for (size_t i = 0; i < (size_t)r->scene_width * (size_t)r->scene_height; i++)
+                r->scene[i] = r->fog_color;
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            if (a->stream.chunks) {
+                for (int i = 0; i < CL_MAX_CHUNKS; i++) {
+                    ClChunk *c = &a->stream.chunks[i];
+                    if (!c->used || !c->ready) continue;
+                    OgVec3 offset = {(double)c->cx * 16, 0, (double)c->cz * 16};
+                    cl_renderer_mesh(r, &c->mesh, offset, 0, &a->assets.materials, pass == 1);
+                }
+            }
+            if (pass == 0) {
+                ClEntities *e = &a->entities;
+                uint64_t visible[CL_MAX_ENTITIES];
+                size_t n = cl_entities_query(e, cam.position, distance, CL_COMP_CHARACTER,
+                                             visible, CL_MAX_ENTITIES);
+                for (size_t j = 0; j < n; j++) {
+                    int i = cl_entity_find(e, visible[j]);
+                    if (i < 0) continue;
+                    cl_build_character(&a->character, (uint32_t)e->id[i], e->animation[i]);
+                    cl_renderer_mesh(r, &a->character, e->position[i], e->yaw[i], &a->assets.materials, false);
+                }
+            }
+        }
+        cl_renderer_end(r);
+    } else {
+        /* Menu backdrop: a stylized landscape drawn with layered silhouettes. */
+        for (int y = 0; y < r->height; y++) {
+            float t = (float)y / (float)r->height;
+            for (int x = 0; x < r->width; x++) {
+                float u = (float)x / (float)r->width;
+                uint32_t color;
+                int rr = (int)(112 + 85*t), gg = (int)(166 + 55*t), bb = (int)(190 + 32*t);
+                color = ((uint32_t)rr << 16) | ((uint32_t)gg << 8) | (uint32_t)bb;
+                float h1 = .43f + .10f*sinf(u*7.0f + .5f) + .06f*sinf(u*15.0f);
+                float h2 = .57f + .08f*sinf(u*5.0f + 2.0f) + .04f*cosf(u*12.0f);
+                float h3 = .72f + .07f*cosf(u*6.0f + .3f) + .03f*sinf(u*17.0f);
+                if (t > h1) color = 0x8eafa5;
+                if (t > h2) color = 0x648f79;
+                if (t > h3) color = 0x3e705b;
+                r->pixels[(size_t)y*(size_t)r->width + (size_t)x] = color;
+            }
+        }
+    }
+    ui_draw(a);
+}
