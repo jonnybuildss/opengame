@@ -38,7 +38,7 @@ static const struct { const char *en, *es, *fr; } translations[] = {
     {"Chat", "Chat", "Discussion"},
     {"Check for updates", "Buscar actualizaciones", "Rechercher des mises à jour"},
     {"Delete world", "Eliminar mundo", "Supprimer le monde"},
-    {"Explore. Gather. Build together.", "Explora. Recolecta. Construye en equipo.", "Explorez. Récoltez. Construisez ensemble."},
+    {"Live, explore and meet in the city.", "Vive, explora y conoce gente en la ciudad.", "Vivez, explorez et rencontrez des gens en ville."},
     {"Grass", "Hierba", "Herbe"}, {"Soil", "Tierra", "Terre"},
     {"Stone", "Piedra", "Pierre"}, {"Sand", "Arena", "Sable"},
     {"Wood", "Madera", "Bois"}, {"Leaves", "Hojas", "Feuilles"},
@@ -130,6 +130,46 @@ void ui_rect(AppUI *ui, int x, int y, int w, int h, uint32_t color, unsigned alp
     }
 }
 
+/* Rounded rectangle with antialiased corners. */
+void ui_round(AppUI *ui, int x, int y, int w, int h, int radius, uint32_t color, unsigned alpha) {
+    ClRenderer *r = ui->r;
+    if (!r || !r->pixels || w <= 0 || h <= 0) return;
+    int x0 = sx(ui, x), y0 = sx(ui, y), x1 = sx(ui, x + w), y1 = sx(ui, y + h);
+    float rad = (float)radius * ui->scale;
+    rad = OG_MIN(rad, (float)OG_MIN(x1 - x0, y1 - y0) * .5f);
+    int top = OG_MAX(0, y0), bottom = OG_MIN(r->height, y1);
+    if (ui->clip_bottom > ui->clip_top) {
+        top = OG_MAX(top, sx(ui, ui->clip_top));
+        bottom = OG_MIN(bottom, sx(ui, ui->clip_bottom));
+    }
+    int left = OG_MAX(0, x0), right = OG_MIN(r->width, x1);
+    for (int yy = top; yy < bottom; yy++) {
+        float py = (float)yy + .5f;
+        float cy = py < (float)y0 + rad ? (float)y0 + rad :
+                   py > (float)y1 - rad ? (float)y1 - rad : py;
+        for (int xx = left; xx < right; xx++) {
+            float px = (float)xx + .5f;
+            float cx = px < (float)x0 + rad ? (float)x0 + rad :
+                       px > (float)x1 - rad ? (float)x1 - rad : px;
+            float dx = px - cx, dy = py - cy;
+            unsigned a = alpha;
+            if (dx != 0 || dy != 0) {
+                float coverage = OG_CLAMP(rad + .5f - sqrtf(dx * dx + dy * dy), 0, 1);
+                a = (unsigned)((float)alpha * coverage);
+            }
+            if (!a) continue;
+            uint32_t *dst = &r->pixels[(size_t)yy * (size_t)r->width + (size_t)xx];
+            if (a >= 256) *dst = color;
+            else {
+                unsigned inv = 256 - a;
+                uint32_t p = *dst;
+                *dst = ((((p & 0xff00ff) * inv + (color & 0xff00ff) * a) >> 8) & 0xff00ff) |
+                       ((((p & 0x00ff00) * inv + (color & 0x00ff00) * a) >> 8) & 0x00ff00);
+            }
+        }
+    }
+}
+
 static unsigned next_char(const unsigned char **p) {
     unsigned c = **p;
     (*p)++;
@@ -158,6 +198,81 @@ int ui_text_width(AppUI *ui, const char *text, float size) {
     return (int)ceilf((float)max * 6 * size);
 }
 
+#include "vector_font.inc"
+
+#define FONT_CACHE 128
+#define FONT_GLYPH_BYTES 8192
+
+typedef struct {
+    unsigned ch;
+    int key;
+    int width, height;
+    uint8_t alpha[FONT_GLYPH_BYTES];
+} FontCache;
+
+/* Fixed storage avoids per-frame allocations and is shared by the UI thread. */
+static FontCache font_cache[FONT_CACHE];
+
+static int hex_digit(char c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
+
+static FontCache *smooth_glyph(unsigned c, float pixel) {
+    int key = (int)lroundf(pixel * 16);
+    if (key < 1) key = 1;
+    unsigned hash = (c * 31u + (unsigned)key * 131u) % FONT_CACHE;
+    FontCache *f = &font_cache[hash];
+    if (f->ch == c && f->key == key) return f;
+    f->ch = c; f->key = key;
+    pixel = (float)key / 16.0f;
+    f->width = (int)ceilf(pixel * 6) + 2;
+    f->height = (int)ceilf(pixel * 9.5f) + 2;
+    if (f->width * f->height > FONT_GLYPH_BYTES) {
+        f->width = f->height = 0;
+        return f;
+    }
+    memset(f->alpha, 0, (size_t)f->width * (size_t)f->height);
+
+    /* Fold accented characters in the same way as the legacy sign font. */
+    if (c >= 0xc0 && c <= 0xff) {
+        static const char folded[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuupy";
+        c = (unsigned char)folded[c - 0xc0];
+    }
+    if (c < 32 || c > 126) c = '?';
+    const char *s = vector_glyphs[c - 32];
+    float radius = OG_MAX(.48f, pixel * .34f);
+    int px = -1, py = -1;
+    while (*s) {
+        if (*s == '|') { px = py = -1; s++; continue; }
+        if (*s == ' ') { s++; continue; }
+        int x = hex_digit(s[0]), y = hex_digit(s[1]);
+        s += 2;
+        if (px >= 0) {
+            float ax = 1 + (float)px * pixel * .82f;
+            float ay = 1 + (float)py * pixel * .88f;
+            float bx = 1 + (float)x * pixel * .82f;
+            float by = 1 + (float)y * pixel * .88f;
+            float dx = bx - ax, dy = by - ay;
+            float len = dx * dx + dy * dy;
+            int x0 = OG_MAX(0, (int)floorf(OG_MIN(ax, bx) - radius - 1));
+            int x1 = OG_MIN(f->width - 1, (int)ceilf(OG_MAX(ax, bx) + radius + 1));
+            int y0 = OG_MAX(0, (int)floorf(OG_MIN(ay, by) - radius - 1));
+            int y1 = OG_MIN(f->height - 1, (int)ceilf(OG_MAX(ay, by) + radius + 1));
+            for (int yy = y0; yy <= y1; yy++) {
+                for (int xx = x0; xx <= x1; xx++) {
+                    float qx = (float)xx + .5f - ax, qy = (float)yy + .5f - ay;
+                    float t = len > 0 ? OG_CLAMP((qx * dx + qy * dy) / len, 0, 1) : 0;
+                    float ex = qx - dx * t, ey = qy - dy * t;
+                    float coverage = OG_CLAMP(radius + .5f - sqrtf(ex * ex + ey * ey), 0, 1);
+                    uint8_t value = (uint8_t)(coverage * 255 + .5f);
+                    uint8_t *dst = &f->alpha[yy * f->width + xx];
+                    if (value > *dst) *dst = value;
+                }
+            }
+        }
+        px = x; py = y;
+    }
+    return f;
+}
+
 void ui_text(AppUI *ui, int x, int y, const char *text, uint32_t color, float size) {
     ClRenderer *r = ui->r;
     if (!r || !r->pixels || !text) return;
@@ -173,20 +288,26 @@ void ui_text(AppUI *ui, int x, int y, const char *text, uint32_t color, float si
     while (*p) {
         unsigned c = next_char(&p);
         if (c == '\n') { cx = origin_x; cy += 10 * pixel; continue; }
-        const uint8_t *g = cl_font_glyph(c);
-        for (int row = 0; row < 7; row++) {
-            if (!g[row]) continue;
-            int y0 = (int)lroundf(cy + (float)row * pixel);
-            int y1 = (int)lroundf(cy + (float)(row+1) * pixel);
-            y0 = OG_MAX(y0, clip0); y1 = OG_MIN(y1, clip1);
-            for (int col = 0; col < 5; col++) {
-                if (!(g[row] & (1u << (4-col)))) continue;
-                int x0 = (int)lroundf(cx + (float)col * pixel);
-                int x1 = (int)lroundf(cx + (float)(col+1) * pixel);
-                x0 = OG_MAX(x0, 0); x1 = OG_MIN(x1, r->width);
-                for (int yy = y0; yy < y1; yy++)
-                    for (int xx = x0; xx < x1; xx++)
-                        r->pixels[(size_t)yy * (size_t)r->width + (size_t)xx] = color;
+        if (c != ' ') {
+            FontCache *g = smooth_glyph(c, pixel);
+            int ox = (int)lroundf(cx) - 1, oy = (int)lroundf(cy) - 1;
+            for (int yy = 0; yy < g->height; yy++) {
+                int y0 = oy + yy;
+                if (y0 < clip0 || y0 >= clip1) continue;
+                for (int xx = 0; xx < g->width; xx++) {
+                    int x0 = ox + xx;
+                    unsigned alpha = g->alpha[yy * g->width + xx];
+                    if (!alpha || x0 < 0 || x0 >= r->width) continue;
+                    uint32_t *dst = &r->pixels[(size_t)y0 * (size_t)r->width + (size_t)x0];
+                    if (alpha == 255) *dst = color;
+                    else {
+                        unsigned a = alpha + 1, inv = 256 - a;
+                        uint32_t p = *dst;
+                        uint32_t rb = (((p & 0xff00ff) * inv + (color & 0xff00ff) * a) >> 8) & 0xff00ff;
+                        uint32_t gg = (((p & 0x00ff00) * inv + (color & 0x00ff00) * a) >> 8) & 0x00ff00;
+                        *dst = rb | gg;
+                    }
+                }
             }
         }
         cx += 6 * pixel;
@@ -255,20 +376,27 @@ void ui_panel(App *a, const char *title) {
     int h = vh - 32;
     if (a->screen == SCR_MAIN) {
         w = OG_MIN(440, vw - 24);
-        h = OG_MIN(510, vh - 32);
+        h = OG_MIN(550, vh - 32);
     }
     u->panel_w = w; u->panel_h = h;
     u->panel_x = a->screen == SCR_MAIN ? OG_MAX(12, vw / 14) : (vw - w) / 2;
     u->panel_y = (vh - h) / 2;
-    ui_rect(u, u->panel_x + 5, u->panel_y + 6, w, h, 0x10221f, 90);
-    ui_rect(u, u->panel_x, u->panel_y, w, h, u->high_contrast ? 0x000000 : 0x18332f,
-            u->high_contrast ? 256 : 232);
-    ui_rect(u, u->panel_x, u->panel_y, w, 4, 0xe6bd70, 256);
+    if (a->screen == SCR_PHONE || a->screen == SCR_DIALOGUE) {
+        w = OG_MIN(440, vw - 24);
+        h = OG_MIN(vh - 32, a->screen == SCR_PHONE ? 620 : 480);
+        u->panel_w = w; u->panel_h = h;
+    }
+    u->panel_x = a->screen == SCR_MAIN ? OG_MAX(12, vw / 14) : (vw - w) / 2;
+    u->panel_y = (vh - h) / 2;
+    if (a->screen == SCR_PHONE) u->panel_x = OG_MAX(12, vw - w - 28);
+    ui_round(u, u->panel_x + 4, u->panel_y + 5, w, h, 12, 0x080e16, 90);
+    ui_round(u, u->panel_x, u->panel_y, w, h, 12, u->high_contrast ? 0x000000 : 0x142131,
+             u->high_contrast ? 256 : 238);
     u->x = u->panel_x + 20;
     u->width = w - 40;
     if (a->screen == SCR_MAIN) {
         ui_text(u, u->x, u->panel_y + 24, "OPENGAME", 0xfff1cc, 5);
-        ui_text(u, u->x, u->panel_y + 70, ui_tr(u, "Explore. Gather. Build together."), 0xc5d9c9, 1.5f);
+        ui_text(u, u->x, u->panel_y + 70, ui_tr(u, "Live, explore and meet in the city."), 0xc5d9c9, 1.5f);
         u->y = u->panel_y + 108;
     } else {
         ui_text(u, u->x, u->panel_y + 20, ui_tr(u, title), 0xfff1cc, 3);
@@ -338,10 +466,12 @@ static void frame(AppUI *u, Widget w, uint32_t color) {
 bool ui_button_enabled(App *a, const char *label, bool enabled) {
     AppUI *u = &a->ui;
     Widget w = widget(a, 34, enabled);
-    uint32_t bg = !enabled ? 0x263d38 : w.hover ? 0x477b69 : 0x2d5148;
-    if (enabled && w.focused) bg = u->high_contrast ? 0x174c78 : 0x3d6d5d;
-    ui_rect(u, w.x, w.y, w.w, w.h, bg, 256);
-    if (w.focused) frame(u, w, u->high_contrast ? 0xffffff : 0xe6bd70);
+    uint32_t bg = !enabled ? 0x253244 : w.hover ? 0x35658a : 0x243c55;
+    if (enabled && w.focused) bg = u->high_contrast ? 0x174c78 : 0x2d5275;
+    if (w.focused) {
+        ui_round(u, w.x, w.y, w.w, w.h, 7, u->high_contrast ? 0xffffff : 0x65c3df, 256);
+        ui_round(u, w.x + 1, w.y + 1, w.w - 2, w.h - 2, 6, bg, 256);
+    } else ui_round(u, w.x, w.y, w.w, w.h, 7, bg, 256);
     char text[256];
     fit_text(u, label, text, sizeof(text), w.w - 24, 2);
     ui_text(u, w.x + 12, w.y + 10, text, enabled ? 0xfff8e8 : 0x81948b, 2);
@@ -429,8 +559,8 @@ bool ui_field(App *a, const char *label, char *value, size_t cap, bool secret) {
     Widget w = widget(a, 54, true);
     ui_text(u, w.x, w.y, ui_tr(u, label), 0xdce6d9, 1.5f);
     Widget box = w; box.y += 18; box.h = 34;
-    ui_rect(u, box.x, box.y, box.w, box.h, 0x0f211e, 256);
-    frame(u, box, w.focused ? 0xe6bd70 : 0x527066);
+    ui_round(u, box.x, box.y, box.w, box.h, 6, 0x0e1825, 256);
+    frame(u, box, w.focused ? 0x65c3df : 0x527066);
     bool changed = false;
     if (w.focused && u->binding < 0) {
         bool ctrl = u->in.down[OG_KEY_CTRL];
@@ -484,7 +614,7 @@ bool ui_field(App *a, const char *label, char *value, size_t cap, bool secret) {
     ui_text(u, box.x + 10, box.y + 10, display, 0xffffff, 2);
     if (w.focused) {
         int cursor = box.x + 10 + ui_text_width(u, display, 2);
-        ui_rect(u, cursor, box.y + 8, 2, 18, 0xe6bd70, 256);
+        ui_rect(u, cursor, box.y + 8, 2, 18, 0x65c3df, 256);
     }
     og_wipe(shown, sizeof(shown));
     return changed;
@@ -493,8 +623,10 @@ bool ui_field(App *a, const char *label, char *value, size_t cap, bool secret) {
 int ui_choice(App *a, const char *label, const char *value) {
     AppUI *u = &a->ui;
     Widget w = widget(a, 34, true);
-    ui_rect(u, w.x, w.y, w.w, w.h, w.hover ? 0x3b6558 : 0x29483f, 256);
-    if (w.focused) frame(u, w, u->high_contrast ? 0xffffff : 0xe6bd70);
+    if (w.focused) {
+        ui_round(u, w.x, w.y, w.w, w.h, 7, u->high_contrast ? 0xffffff : 0x65c3df, 256);
+        ui_round(u, w.x + 1, w.y + 1, w.w - 2, w.h - 2, 6, 0x243c55, 256);
+    } else ui_round(u, w.x, w.y, w.w, w.h, 7, w.hover ? 0x35658a : 0x243c55, 256);
     char left[160], right[160];
     fit_text(u, label, left, sizeof(left), w.w / 2 - 12, 1.5f);
     const char *translated = ui_tr(u, value);

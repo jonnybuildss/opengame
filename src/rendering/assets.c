@@ -81,6 +81,39 @@ void cl_mesh_triangle(ClMesh *m, const float a[3], const float b[3], const float
     t->flags = flags;
 }
 
+void cl_mesh_quad(ClMesh *m, const float a[3], const float b[3], const float c[3], const float d[3],
+                  const float normal[3], uint8_t material, uint8_t tint, uint8_t flags) {
+    const float *p[4] = {a, b, c, d};
+    float ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+    float vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+    float nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx;
+    if (nx*nx + ny*ny + nz*nz < 1e-12f) {
+        ux = c[0]-a[0]; uy = c[1]-a[1]; uz = c[2]-a[2];
+        vx = d[0]-a[0]; vy = d[1]-a[1]; vz = d[2]-a[2];
+        nx = uy*vz-uz*vy; ny = uz*vx-ux*vz; nz = ux*vy-uy*vx;
+    }
+    bool flip = normal && nx*normal[0] + ny*normal[1] + nz*normal[2] < 0;
+    if (flip) { const float *t = p[1]; p[1] = p[3]; p[3] = t; }
+    if (!reserve_mesh(m, m->vertex_count + 4, m->tri_count + 2)) return;
+    uint16_t base = (uint16_t)m->vertex_count;
+    for (int i = 0; i < 4; i++) {
+        ClVertex *v = &m->vertices[m->vertex_count++];
+        v->x = quantize(p[i][0]); v->y = quantize(p[i][1]); v->z = quantize(p[i][2]);
+    }
+    uint8_t shade = lighting(p[0], p[1], p[2]);
+    if (fabsf(nx) + fabsf(ny) + fabsf(nz) > 0 && shade == 180) {
+        /* Use the other triangle if the first corner is degenerate. */
+        float e1[3] = {p[1][0]-p[0][0], p[1][1]-p[0][1], p[1][2]-p[0][2]};
+        float e2[3] = {p[2][0]-p[0][0], p[2][1]-p[0][1], p[2][2]-p[0][2]};
+        float cx = e1[1]*e2[2]-e1[2]*e2[1], cy = e1[2]*e2[0]-e1[0]*e2[2], cz = e1[0]*e2[1]-e1[1]*e2[0];
+        if (cx*cx+cy*cy+cz*cz < 1e-12f) shade = lighting(p[0], p[2], p[3]);
+    }
+    ClTri t = {{base, (uint16_t)(base+1), (uint16_t)(base+2)}, material, shade, tint, flags};
+    m->tris[m->tri_count++] = t;
+    t.v[1] = (uint16_t)(base+2); t.v[2] = (uint16_t)(base+3);
+    m->tris[m->tri_count++] = t;
+}
+
 /* Face mask bits: +X, -X, +Y, -Y, +Z, -Z. */
 void cl_mesh_box(ClMesh *m, float x0, float y0, float z0, float x1, float y1, float z1,
                  uint8_t material, uint8_t tint, unsigned mask) {
@@ -248,8 +281,8 @@ static bool mesh_valid(const ClMesh *m) {
     if (m->failed || m->vertex_count > 65535 || m->tri_count > 131072) return false;
     for (uint32_t i = 0; i < m->tri_count; i++) {
         const ClTri *t = &m->tris[i];
-        if (t->material == 0 || t->material >= OG_MAT_COUNT ||
-            (t->flags & ~(CL_TRI_DOUBLE | CL_TRI_WATER | CL_TRI_DETAIL))) return false;
+        if (t->material == 0 || t->material >= CL_RENDER_MAT_COUNT ||
+            (t->flags & ~(CL_TRI_DOUBLE | CL_TRI_WATER | CL_TRI_DETAIL | CL_TRI_EMISSIVE | CL_TRI_NIGHT))) return false;
         for (int k = 0; k < 3; k++) if (t->v[k] >= m->vertex_count) return false;
     }
     return true;
@@ -331,6 +364,7 @@ bool cl_materials_decode(ClMaterials *m, const uint8_t *data, size_t len) {
     ClMaterials *t = (ClMaterials *)og_alloc(sizeof(*t));
     bool ok = t != NULL;
     if (ok) {
+        *t = *m;
         ok = og_get_u8(&r) == OG_MAT_COUNT;
         ok = (og_get_u8(&r) == CL_TEX_SIZE) && ok;
         for (int i = 0; i < OG_MAT_COUNT && ok; i++) {
@@ -454,10 +488,44 @@ static void generate_materials(ClMaterials *m) {
                 case OG_MAT_CRYSTAL: v = 215 + ((x + y) % 8) * 4; break;
                 default: break;
                 }
+                /* Keep default surfaces subtle; the city uses smooth materials. */
+                v = 238 + (v - 224) / 4;
+                warm /= 2;
                 uint8_t *p = &a->texels[(y * CL_TEX_SIZE + x) * 3];
                 p[0] = (uint8_t)OG_CLAMP(v + warm, 0, 255);
                 p[1] = (uint8_t)OG_CLAMP(v, 0, 255);
                 p[2] = (uint8_t)OG_CLAMP(v - warm, 0, 255);
+            }
+        }
+    }
+    static const uint32_t city_colors[CL_RENDER_MAT_COUNT - OG_MAT_COUNT] = {
+        0x55585c, 0xb9b6ac, 0xe8e6dc, 0xe0b94e, 0x292c30, 0x777e83,
+        0x527f9e, 0x3e8589, 0x304b60, 0xd9b77d, 0xa9a69e, 0xd8ccb2,
+        0xb87559, 0xa83e38, 0x365f91, 0x47765a, 0x347d78, 0xd1843e,
+        0x79563d, 0xe0b594, 0xb78360, 0x79543e, 0x302823, 0x34465d,
+        0x75658d, 0xffe6ad, 0xff4438, 0x45e58a, 0xffc443, 0xc3c7c8,
+        0xb59a78
+    };
+    for (int mat = OG_MAT_COUNT; mat < CL_RENDER_MAT_COUNT; mat++) {
+        ClMaterial *a = &m->items[mat];
+        a->color = city_colors[mat - OG_MAT_COUNT];
+        a->opacity = 255;
+        for (int y = 0; y < CL_TEX_SIZE; y++) {
+            for (int x = 0; x < CL_TEX_SIZE; x++) {
+                uint64_t h = og_mix64((uint64_t)(mat * 1024 + y * 32 + x) + 4321);
+                int v = 244 + (int)(h % 9) - 4;
+                if (mat == CL_SIDEWALK) {
+                    if (x == 0 || y == 0) v = 222;
+                    else v = 242 + (int)(h % 5);
+                } else if (mat == CL_ASPHALT) {
+                    v = 238 + (int)(h % 15) - 7;
+                } else if (mat == CL_GLASS_BLUE || mat == CL_GLASS_TEAL || mat == CL_GLASS_DARK) {
+                    v = 218 + y * 2 + (x > 10 ? 4 : 0);
+                } else if (mat == CL_FLOOR) {
+                    v = (x == 0) ? 220 : 240 + (int)(h % 7);
+                }
+                uint8_t *p = &a->texels[(y * CL_TEX_SIZE + x) * 3];
+                p[0] = p[1] = p[2] = (uint8_t)OG_CLAMP(v, 0, 255);
             }
         }
     }
@@ -735,6 +803,7 @@ bool cl_assets_init(ClAssets *a, const char *data_dir, bool cache_enabled, uint6
         if (!og_path(a->cache_dir, sizeof(a->cache_dir), data_dir, "cache/assets-v1") ||
             !og_path(a->live_dir, sizeof(a->live_dir), data_dir, "live")) return false;
     }
+    generate_materials(&a->materials);
     uint64_t used = 0;
     for (int i = 0; i < ASSET_COUNT; i++) {
         if (!load_base(a, i, &used)) { cl_assets_free(a); return false; }

@@ -66,6 +66,26 @@ typedef struct {
     uint8_t owner; /* index into OgWorld.members */
 } OgEdit;
 
+#define OG_LIFE_ITEMS 4
+#define OG_START_CASH 150
+
+/* Persistent everyday-life state for one player. */
+typedef struct {
+    uint32_t cash;
+    uint16_t items[OG_LIFE_ITEMS];
+    uint8_t energy;
+    uint8_t delivery;
+    int32_t dest_x, dest_z;
+    uint8_t dest_slot;
+    uint16_t reward;
+    uint32_t deliveries;
+    uint8_t driving, has_car;
+    int32_t car_x, car_z; /* original parking block */
+    uint8_t car_slot;
+    double park_x, park_y, park_z;
+    float park_yaw;
+} OgLife;
+
 typedef struct {
     uint8_t key[32];
     char name[32];
@@ -73,6 +93,7 @@ typedef struct {
     bool banned;
     bool friend_;
     uint32_t inventory[OG_MAT_COUNT];
+    OgLife life;
     double x, y, z;
     float yaw, pitch;
     /* Last advertised direct endpoint, numeric IPv4. */

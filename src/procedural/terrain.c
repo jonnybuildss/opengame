@@ -1,4 +1,5 @@
 #include "og/world.h"
+#include "og/city.h"
 
 static uint64_t cell_hash(uint64_t seed, int32_t x, int32_t z, uint64_t salt) {
     uint64_t a = og_mix64(seed ^ salt);
@@ -23,25 +24,23 @@ static int noise(uint64_t seed, int32_t x, int32_t z, int32_t scale, uint64_t sa
     return ab + (cd - ab) * tz / 1024;
 }
 
-static int smooth_height(uint64_t seed, int32_t x, int32_t z) {
-    int n = noise(seed, x, z, 128, 1) * 5 +
-            noise(seed, x, z, 48, 2) * 2 +
-            noise(seed, x, z, 16, 3);
-    int h = (n / 8 - 300) * 48 / 724;
-    /* Keep the initial settlement area relatively level. */
+int og_base_height(uint64_t seed, int32_t x, int32_t z) {
     int64_t ax = x < 0 ? -(int64_t)x : x;
     int64_t az = z < 0 ? -(int64_t)z : z;
     int64_t d = OG_MAX(ax, az);
-    if (d < 40) {
-        int flat = 8;
-        if (d <= 20) return flat;
-        h = flat + (int)((h - flat) * (d - 20) / 20);
+    int edge = OG_CITY_EDGE + 14;
+    if (d <= edge) return OG_CITY_GROUND;
+    int n = noise(seed, x, z, 128, 1) * 5 + noise(seed, x, z, 48, 2) * 2;
+    int h = 4 + n * 18 / (7 * 1023);
+    /* Gentle countryside, with level ground along the two outgoing avenues. */
+    int64_t road = OG_MIN(ax, az);
+    if (road < 24) {
+        if (road <= 6) h = OG_CITY_GROUND;
+        else h = OG_CITY_GROUND + (int)((h - OG_CITY_GROUND) * (road - 6) / 18);
     }
+    if (d < edge + 64)
+        h = OG_CITY_GROUND + (int)((h - OG_CITY_GROUND) * (d - edge) / 64);
     return h;
-}
-
-int og_base_height(uint64_t seed, int32_t x, int32_t z) {
-    return smooth_height(seed, x, z);
 }
 
 static void add_object(OgTerrain *t, int32_t x, int32_t z, uint8_t type, uint8_t variant) {
@@ -64,25 +63,15 @@ void og_generate_terrain(OgTerrain *t, uint64_t seed, int32_t cx, int32_t cz) {
     for (int z = 0; z < OG_CHUNK_SIZE; z++) {
         for (int x = 0; x < OG_CHUNK_SIZE; x++) {
             int32_t wx = bx + x, wz = bz + z;
-            int h = t->heights[z * (OG_CHUNK_SIZE + 1) + x];
             uint8_t m = OG_MAT_GRASS;
-            if (h <= 0) m = OG_MAT_SAND;
-            else if (h >= 27) m = OG_MAT_SNOW;
-            else if (h >= 21) m = OG_MAT_STONE;
-            int rx = og_floor_mod(wx, 128), rz = og_floor_mod(wz, 128);
-            if (h > 0 && (rx <= 1 || rz <= 1)) m = OG_MAT_ROAD;
+            double px = wx + .5, pz = wz + .5;
+            if (og_city_contains(px, pz)) {
+                double rx = fabs(og_city_road_offset(px)), rz = fabs(og_city_road_offset(pz));
+                if (rx < OG_ROAD_HALF || rz < OG_ROAD_HALF) m = OG_MAT_ROAD;
+                else if (rx < OG_SIDEWALK_OUTER || rz < OG_SIDEWALK_OUTER) m = OG_MAT_STONE;
+                else if (!og_city_park(seed, og_floor_div(wx, 80), og_floor_div(wz, 80))) m = OG_MAT_STONE;
+            } else if (og_city_country_road(px, pz)) m = OG_MAT_ROAD;
             t->materials[z * OG_CHUNK_SIZE + x] = m;
-        }
-    }
-
-    /* Settlement plots occur on a regular regional grid. */
-    int32_t pcx = og_floor_mod(cx, 8), pcz = og_floor_mod(cz, 8);
-    if ((pcx == 0 && pcz == 0) || (pcx == 1 && pcz == 0) || (pcx == 0 && pcz == 1)) {
-        uint64_t h = cell_hash(seed, cx, cz, 77);
-        int32_t hx = bx + 10, hz = bz + 10;
-        if (og_base_height(seed, hx, hz) > 1) {
-            add_object(t, hx, hz, OG_OBJ_HOUSE, (uint8_t)(h & 3));
-            add_object(t, hx - 2, hz - 1, OG_OBJ_FURNITURE, (uint8_t)((h >> 3) & 3));
         }
     }
 
@@ -91,31 +80,25 @@ void og_generate_terrain(OgTerrain *t, uint64_t seed, int32_t cx, int32_t cz) {
             uint64_t h = cell_hash(seed, bx + gx * 4, bz + gz * 4, 99);
             int32_t x = bx + gx * 4 + (int32_t)(h % 4);
             int32_t z = bz + gz * 4 + (int32_t)((h >> 4) % 4);
-            int height = og_base_height(seed, x, z);
-            if (height <= 0) continue;
-            int rx = og_floor_mod(x, 128), rz = og_floor_mod(z, 128);
-            if (rx <= 2 || rz <= 2 || rx >= 127 || rz >= 127) continue;
-            bool settlement = (pcx == 0 && pcz == 0) || (pcx == 1 && pcz == 0) || (pcx == 0 && pcz == 1);
-            int lx = x - bx, lz = z - bz;
-            if (settlement && lx >= 5 && lx <= 15 && lz >= 5 && lz <= 15) continue;
-            if (x >= -3 && x <= 3 && z >= -3 && z <= 3) continue;
+            double px = x + .5, pz = z + .5;
+            if (fabs(px) < OG_CITY_EDGE + 17 && fabs(pz) < OG_CITY_EDGE + 17) continue;
+            if (fabs(px) < 6 || fabs(pz) < 6) continue;
             unsigned pick = (unsigned)((h >> 12) % 100);
             int forest = noise(seed, x, z, 64, 5);
             uint8_t variant = (uint8_t)((h >> 24) & 255);
-            if (pick < (unsigned)(12 + forest / 32))
+            if (pick < (unsigned)(10 + forest / 40))
                 add_object(t, x, z, OG_OBJ_TREE, variant);
-            else if (pick < 52)
+            else if (pick < 45)
                 add_object(t, x, z, OG_OBJ_GRASS, variant);
-            else if (pick < 65)
+            else if (pick < 53)
                 add_object(t, x, z, OG_OBJ_FLOWER, variant);
-            else if (pick < 73)
+            else if (pick < 56)
                 add_object(t, x, z, OG_OBJ_ROCK, variant);
         }
     }
 }
-
 static int vertex_height(const OgWorld *w, int32_t x, int32_t z) {
-    const OgEdit *e = og_world_edit(w, OG_EDIT_TERRAIN, x, 0, z);
+    const OgEdit *e = w->edit_count ? og_world_edit(w, OG_EDIT_TERRAIN, x, 0, z) : NULL;
     return e ? e->height : og_base_height(w->seed, x, z);
 }
 
@@ -135,7 +118,7 @@ double og_world_height(const OgWorld *w, double x, double z) {
 }
 
 OgVec3 og_world_spawn(const OgWorld *w) {
-    OgVec3 p = {0.5, 0, 0.5};
+    OgVec3 p = {12.4, 0, 18.0};
     p.y = og_world_height(w, p.x, p.z);
     return p;
 }

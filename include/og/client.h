@@ -21,7 +21,9 @@ typedef struct { int16_t x, y, z; } ClVertex;
 enum {
     CL_TRI_DOUBLE = 1,
     CL_TRI_WATER = 2,
-    CL_TRI_DETAIL = 4
+    CL_TRI_DETAIL = 4,
+    CL_TRI_EMISSIVE = 8,
+    CL_TRI_NIGHT = 16
 };
 
 typedef struct {
@@ -44,8 +46,44 @@ typedef struct {
     uint8_t texels[CL_TEX_SIZE * CL_TEX_SIZE * 3];
 } ClMaterial;
 
+/* Additional rendering-only palette; world inventory materials remain unchanged. */
+enum {
+    CL_ASPHALT = OG_MAT_COUNT,
+    CL_SIDEWALK,
+    CL_WHITE,
+    CL_YELLOW,
+    CL_DARK,
+    CL_METAL,
+    CL_GLASS_BLUE,
+    CL_GLASS_TEAL,
+    CL_GLASS_DARK,
+    CL_GLASS_LIT,
+    CL_CONCRETE,
+    CL_CREAM,
+    CL_TERRACOTTA,
+    CL_RED,
+    CL_BLUE,
+    CL_GREEN,
+    CL_TEAL,
+    CL_ORANGE,
+    CL_BROWN,
+    CL_SKIN_LIGHT,
+    CL_SKIN_MEDIUM,
+    CL_SKIN_DARK,
+    CL_HAIR,
+    CL_DENIM,
+    CL_PURPLE,
+    CL_LAMP,
+    CL_SIGNAL_RED,
+    CL_SIGNAL_GREEN,
+    CL_SIGNAL_AMBER,
+    CL_SILVER,
+    CL_FLOOR,
+    CL_RENDER_MAT_COUNT
+};
+
 typedef struct {
-    ClMaterial items[OG_MAT_COUNT];
+    ClMaterial items[CL_RENDER_MAT_COUNT];
 } ClMaterials;
 
 typedef enum {
@@ -86,6 +124,9 @@ void cl_mesh_bounds(ClMesh *m);
 bool cl_mesh_clone(ClMesh *dst, const ClMesh *src);
 void cl_mesh_triangle(ClMesh *m, const float a[3], const float b[3], const float c[3],
                       uint8_t material, uint8_t tint, uint8_t flags);
+/* Quad with shared vertices, oriented toward the supplied outward normal. */
+void cl_mesh_quad(ClMesh *m, const float a[3], const float b[3], const float c[3], const float d[3],
+                  const float normal[3], uint8_t material, uint8_t tint, uint8_t flags);
 void cl_mesh_box(ClMesh *m, float x0, float y0, float z0, float x1, float y1, float z1,
                  uint8_t material, uint8_t tint, unsigned face_mask);
 void cl_mesh_append(ClMesh *dst, const ClMesh *src, float x, float y, float z,
@@ -245,6 +286,7 @@ typedef struct {
     float focal, distance;
     uint32_t fog_color;
     bool textures, low_spec;
+    float night; /* 0 = daylight, 1 = night */
     float dynamic_scale;
     void *scratch;
     uint32_t scratch_cap;

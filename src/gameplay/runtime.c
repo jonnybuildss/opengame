@@ -210,11 +210,6 @@ static bool key_pressed(App *a, ClControl c) {
     return a->ui.in.pressed[a->settings.keys[c]];
 }
 
-static void cycle_material(App *a, int delta) {
-    int count = OG_MAT_COUNT-1;
-    a->selected = (a->selected-1 + delta + count) % count + 1;
-}
-
 void process_input(App *a) {
     OgInput *in = &a->ui.in;
     if (in->quit) { a->quit = true; return; }
@@ -226,7 +221,7 @@ void process_input(App *a) {
             if (cl_bind_key(&a->settings, c, k)) {
                 a->ui.binding = -1;
                 app_apply_settings(a, true);
-            } else app_notice(a, "This key cannot be assigned. Number keys 1-9 select materials.");
+            } else app_notice(a, "This key cannot be assigned.");
             in->pressed[k] = false;
             break;
         }
@@ -256,7 +251,7 @@ void process_input(App *a) {
             a->settings.diagnostics = !a->settings.diagnostics;
             app_apply_settings(a, true);
         }
-        if (key_pressed(a, CL_ACT_INVENTORY)) { app_screen(a, SCR_INVENTORY); return; }
+        if (city_input(a)) return;
         if (key_pressed(a, CL_ACT_CHAT) || in->pressed[OG_KEY_ENTER]) {
             a->chat_input[0] = 0;
             app_screen(a, SCR_CHAT);
@@ -273,17 +268,6 @@ void process_input(App *a) {
         if (key_pressed(a, CL_ACT_JUMP)) a->jump_queued = true;
         if (key_pressed(a, CL_ACT_RESPAWN)) app_respawn(a);
 
-        int first = a->selected <= 9 ? 1 : a->selected-8;
-        for (int i = 0; i < 9; i++)
-            if (in->pressed['1'+i]) a->selected = first+i;
-        if (in->wheel > 0 || key_pressed(a, CL_ACT_PREVIOUS)) cycle_material(a, -1);
-        if (in->wheel < 0 || key_pressed(a, CL_ACT_NEXT)) cycle_material(a, 1);
-        if (in->mouse_pressed[2] || key_pressed(a, CL_ACT_PICK)) {
-            if (a->target.hit && a->target.material > OG_MAT_AIR && a->target.material < OG_MAT_COUNT)
-                a->selected = a->target.material;
-        }
-        if (in->mouse_pressed[0] || key_pressed(a, CL_ACT_REMOVE)) app_interact(a, false);
-        else if (in->mouse_pressed[1] || key_pressed(a, CL_ACT_PLACE)) app_interact(a, true);
         if (in->pressed[OG_KEY_F5]) {
             if (app_save(a)) {
                 const OgContribution *c = og_session_contribution(a->session);
@@ -295,13 +279,15 @@ void process_input(App *a) {
         return;
     }
 
+    if (city_input(a)) return;
     if (in->pressed[OG_KEY_ESCAPE] || key_pressed(a, CL_ACT_PAUSE)) {
         in->pressed[OG_KEY_ESCAPE] = false;
         if (a->screen == SCR_CONTROLS) app_screen(a, SCR_SETTINGS);
         else if (a->screen == SCR_CONFIRM) {
             a->confirm = CONFIRM_NONE;
             app_screen(a, a->return_screen);
-        } else if (a->screen == SCR_PAUSE || a->screen == SCR_CHAT || a->screen == SCR_INVENTORY)
+        } else if (a->screen == SCR_PAUSE || a->screen == SCR_CHAT || a->screen == SCR_INVENTORY ||
+                 a->screen == SCR_MAP || a->screen == SCR_PHONE || a->screen == SCR_DIALOGUE)
             app_screen(a, a->session ? SCR_PLAY : SCR_MAIN);
         else if (a->screen != SCR_MAIN)
             app_screen(a, a->session ? SCR_PAUSE : SCR_MAIN);

@@ -28,13 +28,31 @@ Single-player and multiplayer use the same session implementation. The coordinat
 | Generated terrain and objects | Deterministic generation from the world seed |
 | Local character movement | Local prediction, validated by the coordinator |
 | Blocks, terrain edits, collected resources | Regional coordinator validation followed by global coordinator validation |
-| Inventory and transfers | Global coordinator |
+| Inventory, cash, purchases, deliveries, vehicles and transfers | Global coordinator |
 | Membership, roles, bans, access rules | World owner or authorized administrator, committed by the coordinator |
 | Official software releases | Offline release-signing key pinned into the build |
 
 See [distributed simulation](distributed.md) for replication, elections, and partitions.
 
+## City simulation
+
+`src/procedural/city.c` derives the city layout from the world seed. Buildings,
+street furniture and parking spaces are generated on demand, and collision
+geometry is cached per block. Chunk meshes are cached by the streaming system.
+Rendering uses an additional palette that does not change the inventory material
+format.
+
+The coordinator grants vehicle movement speeds only to players who entered a car
+through a validated action. It checks vehicle speed, turning and collisions.
+Purchases and deliveries are also validated by the coordinator and stored in the
+world state.
+
 ## Compatibility
+
+The city uses protocol version 2, content version 2 and world encoding version 3.
+World encodings 1 and 2 and legacy journal deltas remain readable. When a session
+opens a world, players inside solid geometry, below the ground or unsupported by
+the new terrain are moved to a nearby safe position.
 
 Network messages, world states, save containers, assets, and release manifests carry explicit versions. Peers negotiate a mutually supported protocol version and reject incompatible content versions. The save reader accepts the previous world encoding and writes the current version. Unknown newer save versions are rejected.
 
@@ -51,7 +69,7 @@ The caller generally owns objects returned by creation functions and releases th
 - A coordinator is trusted by participants. The system does not provide Byzantine fault tolerance.
 - Software rendering uses the CPU and is intended for stylized graphics at moderate resolutions.
 - The project has not undergone an independent security audit.
-- Vehicles as controllable gameplay, NPCs, expanded social systems, payments, and large-scale optimization are reserved for community milestones 6–8.
+- Payments and large-scale optimization are reserved for community milestones 7–8. The city includes basic vehicles, ambient pedestrians and traffic, and everyday social activities.
 
 ## Decisions
 

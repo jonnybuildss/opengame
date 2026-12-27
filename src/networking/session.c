@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "og/city.h"
 #include "og/session_ext.h"
 
 bool same_key(const uint8_t *a, const uint8_t *b) {
@@ -157,6 +158,24 @@ OgSession *og_session_create(const OgWorld *world, OgPersistence *persistence,
     if (!s) return NULL;
     og_world_copy(s->world, world);
     og_world_copy(s->replicated, world);
+    for (int i = 0; i < s->world->member_count; i++) {
+        OgMember *m = &s->world->members[i];
+        OgVec3 p = {m->x, m->y, m->z};
+        OgVec3 safe = og_city_safe_position(s->world, p);
+        if (m->life.driving && og_car_blocked(s->world, p, m->yaw, i)) {
+            OgVec3 out;
+            if (!og_car_exit(s->world, p, m->yaw, &out)) out = safe;
+            m->life.driving = 0;
+            m->life.has_car = 0; /* return an obstructed car to its original parking space */
+            safe = out;
+        }
+        if (safe.x != p.x || safe.y != p.y || safe.z != p.z ||
+            m->life.driving != s->replicated->members[i].life.driving) {
+            m->x = safe.x; m->y = safe.y; m->z = safe.z;
+            s->replicated->members[i] = *m;
+            s->movement_dirty = true;
+        }
+    }
     s->persistence = persistence;
     s->coordinator = true;
     s->ready = true;

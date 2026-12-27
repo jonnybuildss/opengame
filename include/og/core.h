@@ -11,10 +11,10 @@
 #include <limits.h>
 
 #define OG_VERSION "0.1.0"
-#define OG_PROTOCOL_MIN 1
-#define OG_PROTOCOL_MAX 1
-#define OG_CONTENT_VERSION 1
-#define OG_SAVE_VERSION 2
+#define OG_PROTOCOL_MIN 2
+#define OG_PROTOCOL_MAX 2
+#define OG_CONTENT_VERSION 2
+#define OG_SAVE_VERSION 3
 
 #define OG_ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 #define OG_MIN(a, b) ((a) < (b) ? (a) : (b))

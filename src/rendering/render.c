@@ -76,7 +76,8 @@ void cl_renderer_begin(ClRenderer *r, const ClCamera *cam, float distance, doubl
     float fov = OG_CLAMP(cam->fov, 40.0f, 120.0f);
     r->focal = (float)r->scene_height * .5f / tanf(fov * PI_F / 360.0f);
     r->distance = OG_MAX(distance, 8.0f);
-    r->fog_color = 0xc5dfdf;
+    float night = OG_CLAMP(r->night, 0, 1);
+    r->fog_color = mix_color(0xc5dce5, 0x18243b, (unsigned)(night * 256));
     memset(&r->stats, 0, sizeof(r->stats));
 
     int w = r->scene_width, h = r->scene_height;
@@ -106,9 +107,10 @@ void cl_renderer_begin(ClRenderer *r, const ClCamera *cam, float distance, doubl
             else {
                 float t = elevation * 1.65f;
                 if (t > 1) t = 1;
-                color = mix_color(r->fog_color, 0x5b9fc9, (unsigned)(t * 256));
+                uint32_t zenith = mix_color(0x5b9fc9, 0x080f24, (unsigned)(night * 256));
+                color = mix_color(r->fog_color, zenith, (unsigned)(t * 256));
             }
-            if (!r->low_spec && sz > .01f) {
+            if (!r->low_spec && night < .5f && sz > .01f) {
                 float dx = (float)x - sunx, dy = (float)y - suny;
                 float dd = dx * dx + dy * dy;
                 if (dd < radius * radius * 9) {
@@ -325,7 +327,7 @@ static void draw_triangle(ClRenderer *r, const ClipVertex *a, const ClipVertex *
         if (facing < 0) return;
     }
 
-    uint8_t mat = tri->material < OG_MAT_COUNT ? tri->material : OG_MAT_STONE;
+    uint8_t mat = tri->material < CL_RENDER_MAT_COUNT ? tri->material : OG_MAT_STONE;
     const ClMaterial *material = &materials->items[mat];
     Shade sh;
     sh.color = material->color;
@@ -339,6 +341,23 @@ static void draw_triangle(ClRenderer *r, const ClipVertex *a, const ClipVertex *
     sh.texture = r->textures ? material->texels : NULL;
     sh.water = (tri->flags & CL_TRI_WATER) != 0;
     sh.alpha = material->opacity;
+    if (tri->flags & CL_TRI_EMISSIVE) {
+        sh.light = 275;
+        sh.texture = NULL;
+    } else if ((tri->flags & CL_TRI_NIGHT) && r->night > .35f) {
+        sh.light = 250;
+        sh.texture = NULL;
+    } else {
+        if (tri->flags & CL_TRI_NIGHT) sh.color = 0x52788c;
+        if (r->night > 0) {
+            float n = OG_CLAMP(r->night, 0, 1);
+            unsigned rr = (sh.color >> 16) & 255, gg = (sh.color >> 8) & 255, bb = sh.color & 255;
+            rr = (unsigned)((float)rr * (1 - .68f * n));
+            gg = (unsigned)((float)gg * (1 - .62f * n));
+            bb = (unsigned)((float)bb * (1 - .43f * n));
+            sh.color = (rr << 16) | (gg << 8) | bb;
+        }
+    }
 
     if (!(codes[0] | codes[1] | codes[2])) {
         raster(r, a, b, c, &sh, two);
@@ -467,16 +486,24 @@ void cl_renderer_end(ClRenderer *r) {
         memcpy(r->pixels, r->scene, (size_t)r->width * (size_t)r->height * sizeof(uint32_t));
         return;
     }
+    /* Bilinear filtering keeps the scaled 3D image smooth. */
     for (int y = 0; y < r->height; y++) {
-        int sy = y * r->scene_height / r->height;
-        const uint32_t *src = r->scene + (size_t)sy * (size_t)r->scene_width;
+        float fy = ((float)y + .5f) * (float)r->scene_height / (float)r->height - .5f;
+        fy = OG_CLAMP(fy, 0, (float)(r->scene_height - 1));
+        int sy = (int)fy, sy1 = OG_MIN(sy + 1, r->scene_height - 1);
+        unsigned ty = (unsigned)((fy - (float)sy) * 256);
+        const uint32_t *row0 = r->scene + (size_t)sy * (size_t)r->scene_width;
+        const uint32_t *row1 = r->scene + (size_t)sy1 * (size_t)r->scene_width;
         uint32_t *dst = r->pixels + (size_t)y * (size_t)r->width;
-        uint32_t step = ((uint32_t)r->scene_width << 16) / (uint32_t)r->width;
-        uint32_t pos = 0;
-        for (int x = 0; x < r->width; x++, pos += step) {
-            uint32_t sx = pos >> 16;
-            if (sx >= (uint32_t)r->scene_width) sx = (uint32_t)r->scene_width - 1;
-            dst[x] = src[sx];
+        float step = (float)r->scene_width / (float)r->width;
+        for (int x = 0; x < r->width; x++) {
+            float fx = ((float)x + .5f) * step - .5f;
+            fx = OG_CLAMP(fx, 0, (float)(r->scene_width - 1));
+            int sx = (int)fx, sx1 = OG_MIN(sx + 1, r->scene_width - 1);
+            unsigned tx = (unsigned)((fx - (float)sx) * 256);
+            uint32_t a = mix_color(row0[sx], row0[sx1], tx);
+            uint32_t b = mix_color(row1[sx], row1[sx1], tx);
+            dst[x] = mix_color(a, b, ty);
         }
     }
 }

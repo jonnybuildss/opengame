@@ -343,7 +343,6 @@ static int game_main(int argc, char **argv) {
                 if (a->session && a->player_ready) {
                     cl_stream_update(&a->stream, a->session, &a->assets, a->body.position,
                                      a->settings.render_distance, 6.0, final_screenshot);
-                    app_refresh_target(a);
                 }
                 if (!resize_renderer(a)) {
                     report_error("Could not allocate rendering buffers within the memory budget.\n");
@@ -427,6 +426,7 @@ cleanup:
     cl_stream_free(&a->stream, NULL);
     cl_renderer_free(&a->renderer);
     cl_mesh_free(&a->character);
+    city_free(a);
     cl_assets_free(&a->assets);
 
     if (a->restart_requested && result == 0) {

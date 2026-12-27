@@ -8,7 +8,7 @@
 | 3 | Bounded distributed procedural generation and verification | Initial development |
 | 4 | Replicated persistence, regional authority, host migration | Initial development |
 | 5 | Signed updates, background downloads, rollback, asset hot-reloading | Initial development |
-| 6 | Vehicles, expanded buildings, NPCs, construction, larger environments, social systems, community worlds | Community |
+| 6 | Vehicles, buildings, NPCs and social systems implemented for the city; further expansion and community worlds | Implemented foundation; further community work |
 | 7 | Optional noncustodial wallet integration on test networks | Community |
 | 8 | Large-scale testing, optimization, security review, hardware compatibility | Community |
 
