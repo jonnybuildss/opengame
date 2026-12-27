@@ -1,0 +1,3 @@
+add_executable(og_client_bench client_bench.c)
+target_link_libraries(og_client_bench PRIVATE og_engine)
+og_harden(og_client_bench)
