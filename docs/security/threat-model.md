@@ -1,0 +1,64 @@
+# Security threat model
+
+## Assets
+
+The system protects player identity keys, world contents, inventories,
+ownership, access rules, and the integrity of official updates.
+
+## Adversaries
+
+An adversary may modify a game client, send malformed or replayed packets,
+return incorrect computation results, disconnect deliberately, flood a node
+with traffic, or modify saved files.
+
+## Protections
+
+| Threat | Protection |
+| --- | --- |
+| Eavesdropping and packet modification | Ephemeral X25519 key exchange, Ed25519 authentication, and XChaCha20-Poly1305 encryption |
+| Replay | Per-packet counters and a sliding replay window |
+| Unauthorized joining | Pinned host keys, access modes, invitation tokens, bans |
+| Reflected handshake traffic | Address-verification cookies and rate limits |
+| Excessive resource use | Bounded messages, queues, caches, worker counts, and bandwidth |
+| Invalid gameplay | Coordinator validation of permissions, reach, movement, collisions, and inventories |
+| Incorrect distributed results | Redundant computation and local recomputation |
+| Corrupted saves | Checksums, journal chains, and backup checkpoints |
+| Malicious updates | Hash verification; the updater must verify official signed manifests |
+
+## Trust assumptions
+
+Players trust the current coordinator to apply world rules. A malicious
+coordinator can alter world state or inventories. Regional validation and
+replicated history detect some errors, but neither provides Byzantine consensus.
+
+In quorum mode, a majority of eligible members must remain available. Quorums
+reduce the chance of conflicting coordinators; they do not prevent colluding
+players from cheating.
+
+Private, friends-only, and invite-only worlds are not announced on the LAN.
+Every admitted player can nevertheless copy the world data sent to them.
+
+## Identity and bans
+
+Game identities are independent Ed25519 keys. A player can back up an identity
+with an encrypted backup. There is no central recovery service: losing both the
+identity and its backups loses that identity.
+
+A ban applies to one public key. A banned player can create another identity.
+Restricting access with invitations or friends lists limits this possibility.
+
+## Storage
+
+Local save checksums detect corruption but do not encrypt saves. Use operating
+system protections for save directories. Replicated data can be lost if all
+replicas fail or if a coordinator fails before replication completes.
+
+## Remaining risks
+
+- A direct numeric address without a pinned key trusts the first responding host.
+- A malicious coordinator can disclose private-world data.
+- Redundant verification can accept an incorrect result if independent workers
+  collude, unless a local audit detects it.
+- Network denial of service remains possible.
+- The relay forwards traffic for any registered endpoint and therefore depends
+  on its own rate and bandwidth limits.
