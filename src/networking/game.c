@@ -1,0 +1,547 @@
+#include "internal.h"
+
+void put_vec(OgWriter *w, OgVec3 v) {
+    og_put_f64(w, v.x); og_put_f64(w, v.y); og_put_f64(w, v.z);
+}
+OgVec3 get_vec(OgReader *r) {
+    OgVec3 v;
+    v.x = og_get_f64(r); v.y = og_get_f64(r); v.z = og_get_f64(r);
+    return v;
+}
+
+void action_encode(OgWriter *w, const OgAction *a) {
+    og_put_u8(w, a->type);
+    og_put_i32(w, a->x); og_put_i32(w, a->y); og_put_i32(w, a->z);
+    og_put_u8(w, a->material);
+    og_put(w, a->target, 32);
+    og_put_u32(w, a->amount);
+    og_put_str(w, a->text);
+}
+
+void action_decode(OgReader *r, OgAction *a) {
+    memset(a, 0, sizeof(*a));
+    a->type = og_get_u8(r);
+    a->x = og_get_i32(r); a->y = og_get_i32(r); a->z = og_get_i32(r);
+    a->material = og_get_u8(r);
+    og_get(r, a->target, 32);
+    a->amount = og_get_u32(r);
+    og_get_str(r, a->text, sizeof(a->text));
+}
+
+static bool kicked(OgSession *s, const uint8_t key[32]) {
+    double now = og_time();
+    for (int i = 0; i < OG_MAX_MEMBERS; i++)
+        if (s->kicks[i].until > now && same_key(s->kicks[i].key, key)) return true;
+    return false;
+}
+
+bool game_access(OgSession *s, const uint8_t key[32], const uint8_t *token, uint8_t *role, int *invite) {
+    OgWorld *w = s->world;
+    *invite = -1;
+    int m = og_world_member(w, key);
+    if (m >= 0 && w->members[m].banned) return false;
+
+    int valid_invite = -1;
+    if (token && !og_is_zero(token, 32)) {
+        uint8_t h[32];
+        og_hash(h, token, 32);
+        uint64_t now = og_unix_time();
+        for (int i = 0; i < w->invite_count; i++) {
+            OgInvite *v = &w->invites[i];
+            if (og_equal(v->token_hash, h, 32) && !v->revoked && v->expires > now &&
+                v->uses < v->max_uses &&
+                (og_is_zero(v->bound_key, 32) || same_key(v->bound_key, key))) {
+                valid_invite = i;
+                break;
+            }
+        }
+    }
+
+    if (same_key(key, w->owner)) {
+        *role = OG_ROLE_OWNER;
+        return true;
+    }
+
+    bool was_kicked = kicked(s, key);
+    if (was_kicked && valid_invite < 0) return false;
+
+    if (m >= 0 && w->members[m].role != OG_ROLE_NONE) {
+        const OgMember *p = &w->members[m];
+        switch (w->access) {
+        case OG_ACCESS_PUBLIC:
+        case OG_ACCESS_INVITE:
+            *role = p->role;
+            return true;
+        case OG_ACCESS_FRIENDS:
+            if (p->friend_ || p->role >= OG_ROLE_ADMIN) { *role = p->role; return true; }
+            return false;
+        case OG_ACCESS_PRIVATE:
+            if (p->role >= OG_ROLE_ADMIN) { *role = p->role; return true; }
+            return false;
+        default:
+            return false;
+        }
+    }
+
+    if (w->access == OG_ACCESS_PUBLIC) {
+        *role = OG_ROLE_MEMBER;
+        if (valid_invite >= 0) {
+            *role = w->invites[valid_invite].role;
+            *invite = valid_invite;
+        }
+        return true;
+    }
+    if (w->access == OG_ACCESS_INVITE && valid_invite >= 0) {
+        *role = w->invites[valid_invite].role;
+        *invite = valid_invite;
+        return true;
+    }
+    return false;
+}
+
+static bool permission(const OgWorld *w, int actor, unsigned perm) {
+    const OgMember *m = &w->members[actor];
+    if (m->banned || m->role == OG_ROLE_NONE) return false;
+    if (m->role >= OG_ROLE_MODERATOR) return true;
+    if (m->role == OG_ROLE_MEMBER) return (w->default_permissions & perm) != 0;
+    return false;
+}
+
+static double distance3(OgVec3 a, OgVec3 b) {
+    double x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+    return sqrt(x * x + y * y + z * z);
+}
+
+static bool in_reach(const OgMember *m, double x, double y, double z) {
+    OgVec3 eye = {m->x, m->y + 1.6, m->z};
+    OgVec3 p = {x, y, z};
+    return distance3(eye, p) <= 8.0;
+}
+
+static bool can_add(const OgMember *m, unsigned material, uint32_t amount) {
+    return material < OG_MAT_COUNT && amount <= 1000000 &&
+           m->inventory[material] <= 1000000 - amount;
+}
+
+static uint8_t terrain_material(const OgWorld *w, int32_t x, int32_t z, int height) {
+    (void)w; (void)x; (void)z;
+    if (height <= 0) return OG_MAT_SAND;
+    if (height >= 21) return OG_MAT_STONE;
+    return OG_MAT_SOIL;
+}
+
+static bool object_reward(uint8_t type, uint8_t *material, uint32_t *amount) {
+    switch (type) {
+    case OG_OBJ_TREE: *material = OG_MAT_WOOD; *amount = 4; return true;
+    case OG_OBJ_ROCK: *material = OG_MAT_STONE; *amount = 3; return true;
+    case OG_OBJ_GRASS: *material = OG_MAT_LEAVES; *amount = 1; return true;
+    case OG_OBJ_FLOWER: *material = OG_MAT_FLOWER; *amount = 1; return true;
+    case OG_OBJ_FURNITURE: *material = OG_MAT_WOOD; *amount = 1; return true;
+    default: return false;
+    }
+}
+
+#define FAIL(msg) do { *reason = (msg); return false; } while (0)
+
+bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reason) {
+    const char *dummy;
+    if (!reason) reason = &dummy;
+    *reason = "";
+    if (!s || !a || !s->ready) FAIL("Session is not ready");
+    OgWorld *w = s->world;
+    if (actor < 0 || actor >= w->member_count) FAIL("Unknown player");
+    OgMember *m = &w->members[actor];
+    if (m->banned || m->role == OG_ROLE_NONE) FAIL("Player has no access");
+    if (a->type < OG_ACT_PLACE || a->type > OG_ACT_ROTATE_KEY) FAIL("Unknown action");
+    if (!og_text_valid(a->text, sizeof(a->text), true)) FAIL("Invalid text");
+
+    int target = og_world_member(w, a->target);
+    OgMember *t = target >= 0 ? &w->members[target] : NULL;
+
+    switch (a->type) {
+    case OG_ACT_PLACE: {
+        if (!permission(w, actor, OG_PERM_BUILD)) FAIL("Building is not permitted");
+        if (!og_coord_valid(a->x, a->z) || a->y < -512 || a->y > 1024) FAIL("Invalid block coordinates");
+        if (a->material == OG_MAT_AIR || a->material >= OG_MAT_COUNT) FAIL("Invalid material");
+        if (!in_reach(m, a->x + .5, a->y + .5, a->z + .5)) FAIL("Block is out of reach");
+        const OgEdit *e = og_world_edit(w, OG_EDIT_BLOCK, a->x, a->y, a->z);
+        if (e && e->value != OG_MAT_AIR) FAIL("Block position is occupied");
+        if (!e && w->edit_count >= OG_MAX_EDITS) FAIL("World modification limit reached");
+        if (!m->inventory[a->material]) FAIL("Not enough material");
+        double ground = og_world_height(w, a->x + .5, a->z + .5);
+        if (a->y + 1 <= ground) FAIL("Block is below the terrain");
+        OgAABB b = {{a->x, a->y, a->z}, {a->x + 1.0, a->y + 1.0, a->z + 1.0}};
+        if (a->material != OG_MAT_WATER) {
+            for (int i = 0; i < w->member_count; i++) {
+                if (!s->players[i].online) continue;
+                OgMember *p = &w->members[i];
+                OgAABB body = {{p->x - .3, p->y, p->z - .3}, {p->x + .3, p->y + 1.75, p->z + .3}};
+                if (og_aabb_intersect(b, body)) FAIL("Block would intersect a player");
+            }
+        }
+        return true;
+    }
+    case OG_ACT_REMOVE: {
+        if (!permission(w, actor, OG_PERM_BUILD)) FAIL("Building is not permitted");
+        if (!og_coord_valid(a->x, a->z) || a->y < -512 || a->y > 1024) FAIL("Invalid block coordinates");
+        if (!in_reach(m, a->x + .5, a->y + .5, a->z + .5)) FAIL("Block is out of reach");
+        const OgEdit *e = og_world_edit(w, OG_EDIT_BLOCK, a->x, a->y, a->z);
+        if (!e || e->value == OG_MAT_AIR) FAIL("There is no block to remove");
+        if (e->owner != actor && m->role < OG_ROLE_ADMIN) FAIL("Block belongs to another player");
+        if (!can_add(&w->members[e->owner], e->value, 1)) FAIL("Inventory is full");
+        return true;
+    }
+    case OG_ACT_DIG: {
+        if (!permission(w, actor, OG_PERM_BUILD)) FAIL("Digging is not permitted");
+        if (!og_coord_valid(a->x, a->z)) FAIL("Invalid terrain coordinates");
+        const OgEdit *e = og_world_edit(w, OG_EDIT_TERRAIN, a->x, 0, a->z);
+        int h = e ? e->height : og_base_height(w->seed, a->x, a->z);
+        if (!in_reach(m, a->x, h, a->z)) FAIL("Terrain is out of reach");
+        if (h <= -256) FAIL("Terrain cannot be dug deeper");
+        if (!e && w->edit_count >= OG_MAX_EDITS) FAIL("World modification limit reached");
+        uint8_t mat = terrain_material(w, a->x, a->z, h);
+        if (!can_add(m, mat, 1)) FAIL("Inventory is full");
+        return true;
+    }
+    case OG_ACT_COLLECT: {
+        if (!permission(w, actor, OG_PERM_COLLECT)) FAIL("Collecting is not permitted");
+        OgObject o;
+        if (!og_coord_valid(a->x, a->z) || !og_find_object(w, a->x, a->z, &o))
+            FAIL("Object is not available");
+        if (!in_reach(m, o.x + .5, o.y + .5, o.z + .5)) FAIL("Object is out of reach");
+        uint8_t mat; uint32_t amount;
+        if (!object_reward(o.type, &mat, &amount)) FAIL("This object cannot be collected");
+        if (!can_add(m, mat, amount)) FAIL("Inventory is full");
+        if (w->edit_count >= OG_MAX_EDITS) FAIL("World modification limit reached");
+        return true;
+    }
+    case OG_ACT_TRANSFER:
+        if (!permission(w, actor, OG_PERM_TRADE)) FAIL("Transfers are not permitted");
+        if (!t || target == actor || t->banned || t->role == OG_ROLE_NONE) FAIL("Invalid transfer recipient");
+        if (a->material == OG_MAT_AIR || a->material >= OG_MAT_COUNT || !a->amount)
+            FAIL("Invalid transfer amount");
+        if (m->inventory[a->material] < a->amount) FAIL("Not enough material");
+        if (!can_add(t, a->material, a->amount)) FAIL("Recipient inventory is full");
+        return true;
+    case OG_ACT_GIVE_OWNERSHIP: {
+        if (!og_coord_valid(a->x, a->z) || a->y < -512 || a->y > 1024) FAIL("Invalid block coordinates");
+        const OgEdit *e = og_world_edit(w, OG_EDIT_BLOCK, a->x, a->y, a->z);
+        if (!e || e->value == OG_MAT_AIR) FAIL("There is no block at this position");
+        if (e->owner != actor && m->role != OG_ROLE_OWNER) FAIL("Only the block owner can transfer ownership");
+        if (!t || t->banned || t->role < OG_ROLE_MEMBER) FAIL("Invalid new block owner");
+        return true;
+    }
+    case OG_ACT_SET_ROLE:
+        if (!t || target == actor) FAIL("Invalid role target");
+        if (a->amount > OG_ROLE_OWNER) FAIL("Invalid role");
+        if (t->role == OG_ROLE_OWNER) FAIL("World owner role cannot be changed");
+        if (m->role == OG_ROLE_OWNER) {
+            if (a->amount == OG_ROLE_OWNER && t->banned) FAIL("Cannot give ownership to a banned player");
+            return true;
+        }
+        if (m->role != OG_ROLE_ADMIN || t->role >= OG_ROLE_ADMIN || a->amount >= OG_ROLE_ADMIN)
+            FAIL("Insufficient permission to change role");
+        return true;
+    case OG_ACT_KICK:
+    case OG_ACT_BAN:
+    case OG_ACT_UNBAN:
+        if (!t || target == actor) FAIL("Invalid moderation target");
+        if (m->role < OG_ROLE_MODERATOR || t->role >= m->role)
+            FAIL("Insufficient moderation permission");
+        if (a->type == OG_ACT_UNBAN && !t->banned) FAIL("Player is not banned");
+        return true;
+    case OG_ACT_SET_ACCESS:
+        if (m->role < OG_ROLE_ADMIN) FAIL("Only administrators can change world access");
+        if (a->amount > OG_ACCESS_INVITE) FAIL("Invalid access mode");
+        return true;
+    case OG_ACT_SET_PERMISSIONS:
+        if (m->role < OG_ROLE_ADMIN) FAIL("Only administrators can change permissions");
+        if (a->amount & ~7u) FAIL("Invalid permissions");
+        return true;
+    case OG_ACT_FRIEND:
+        if (m->role < OG_ROLE_ADMIN) FAIL("Only administrators can manage friends");
+        if (a->amount > 1 || og_is_zero(a->target, 32)) FAIL("Invalid friend");
+        if (!t && (!a->amount || w->member_count >= OG_MAX_MEMBERS)) FAIL("Cannot add friend");
+        return true;
+    case OG_ACT_CHAT:
+        if (!og_text_valid(a->text, sizeof(a->text), false)) FAIL("Chat message is empty");
+        return true;
+    case OG_ACT_REVOKE_INVITES:
+        if (m->role < OG_ROLE_ADMIN) FAIL("Only administrators can revoke invitations");
+        return true;
+    case OG_ACT_ROTATE_KEY:
+        FAIL("Key rotation requires proof from both identities");
+    default:
+        FAIL("Unknown action");
+    }
+}
+
+static void disconnect_member(OgSession *s, int member, const char *reason) {
+    if (member < 0) return;
+    if (member == local_index(s)) return;
+    for (int i = 0; i < MAX_CONNS; i++) {
+        Conn *c = s->conns[i];
+        if (c && c->state == C_ESTABLISHED && same_key(c->key, s->world->members[member].key)) {
+            OgWriter w;
+            msg_init(&w, M_REJECT);
+            og_put_str(&w, reason);
+            net_send(s, c, &w, true);
+            og_writer_free(&w);
+            c->close_after_flush = true;
+            c->admitted = false;
+            c->synced = false;
+        }
+    }
+    s->players[member].online = false;
+}
+
+void session_enforce_access(OgSession *s) {
+    if (!s->coordinator) return;
+    for (int i = 0; i < MAX_CONNS; i++) {
+        Conn *c = s->conns[i];
+        if (!c || c->state != C_ESTABLISHED || (!c->admitted && c->purpose != PURPOSE_PEER)) continue;
+        int m = og_world_member(s->world, c->key);
+        uint8_t role; int inv;
+        if (m < 0 || !game_access(s, c->key, NULL, &role, &inv)) {
+            if (m >= 0) disconnect_member(s, m, "Access to this world was revoked");
+            else net_drop(s, c, true);
+        }
+    }
+}
+
+bool commit_world(OgSession *s, const uint8_t *event, size_t event_len) {
+    OgWorld *w = s->world;
+    w->sequence = s->replicated->sequence + 1;
+    crypto_blake2b_ctx h;
+    crypto_blake2b_init(&h, 32);
+    crypto_blake2b_update(&h, s->replicated->head, 32);
+    uint8_t seq[16];
+    for (int i = 0; i < 8; i++) {
+        seq[i] = (uint8_t)(w->sequence >> (8 * i));
+        seq[8 + i] = (uint8_t)(w->epoch >> (8 * i));
+    }
+    crypto_blake2b_update(&h, seq, 16);
+    if (event && event_len) crypto_blake2b_update(&h, event, event_len);
+    crypto_blake2b_final(&h, w->head);
+
+    bool ok = true;
+    if (s->persistence) ok = og_persistence_record(s->persistence, w);
+
+    OgWriter delta, msg;
+    og_writer_init(&delta, OG_DELTA_BYTES);
+    msg_init(&msg, M_DELTA);
+    bool changed = false;
+    if (ok) ok = og_delta_encode(s->replicated, w, &delta, &changed);
+    if (!ok) {
+        uint64_t rev = w->revision;
+        og_world_copy(w, s->replicated);
+        w->revision = rev + 1;
+        og_writer_free(&delta); og_writer_free(&msg);
+        session_status(s, "World change could not be saved");
+        return false;
+    }
+
+    og_put_u64(&msg, w->epoch);
+    og_put_u64(&msg, s->replicated->sequence);
+    og_put(&msg, s->replicated->head, 32);
+    og_put_u32(&msg, (uint32_t)delta.len);
+    og_put(&msg, delta.data, delta.len);
+    og_world_copy(s->replicated, w);
+    session_broadcast(s, &msg, true, false);
+    og_writer_free(&delta);
+    og_writer_free(&msg);
+    return true;
+}
+
+bool game_execute(OgSession *s, int actor, const OgAction *a) {
+    const char *reason = "";
+    if (!s->coordinator || !authority_can_write(s)) {
+        session_status(s, "World is temporarily read-only");
+        return false;
+    }
+    if (!game_validate(s, actor, a, &reason)) {
+        session_status(s, "%s", reason);
+        return false;
+    }
+    OgWorld *w = s->world;
+    OgMember *m = &w->members[actor];
+    int target = og_world_member(w, a->target);
+    OgEdit e;
+    memset(&e, 0, sizeof(e));
+    bool ok = true;
+
+    if (a->type == OG_ACT_CHAT) {
+        char line[192];
+        snprintf(line, sizeof(line), "%s: %s", m->name, a->text);
+        session_event(s, "%s", line);
+        OgWriter msg;
+        msg_init(&msg, M_CHAT);
+        og_put(&msg, m->key, 32);
+        og_put_str(&msg, a->text);
+        session_broadcast(s, &msg, true, false);
+        og_writer_free(&msg);
+        return true;
+    }
+
+    switch (a->type) {
+    case OG_ACT_PLACE:
+        e.x = a->x; e.y = a->y; e.z = a->z;
+        e.kind = OG_EDIT_BLOCK; e.value = a->material; e.owner = (uint8_t)actor;
+        ok = og_world_set_edit(w, &e);
+        if (ok) m->inventory[a->material]--;
+        break;
+    case OG_ACT_REMOVE: {
+        e = *og_world_edit(w, OG_EDIT_BLOCK, a->x, a->y, a->z);
+        uint8_t material = e.value;
+        e.value = OG_MAT_AIR;
+        ok = og_world_set_edit(w, &e);
+        if (ok) w->members[e.owner].inventory[material]++;
+        break;
+    }
+    case OG_ACT_DIG: {
+        const OgEdit *old = og_world_edit(w, OG_EDIT_TERRAIN, a->x, 0, a->z);
+        int h = old ? old->height : og_base_height(w->seed, a->x, a->z);
+        e.x = a->x; e.z = a->z; e.kind = OG_EDIT_TERRAIN;
+        e.height = (int16_t)(h - 1); e.owner = (uint8_t)actor;
+        ok = og_world_set_edit(w, &e);
+        if (ok) m->inventory[terrain_material(w, a->x, a->z, h)]++;
+        break;
+    }
+    case OG_ACT_COLLECT: {
+        OgObject o;
+        uint8_t mat = 0; uint32_t amount = 0;
+        ok = og_find_object(w, a->x, a->z, &o) && object_reward(o.type, &mat, &amount);
+        if (ok) {
+            e.x = a->x; e.z = a->z; e.kind = OG_EDIT_OBJECT; e.owner = (uint8_t)actor;
+            ok = og_world_set_edit(w, &e);
+        }
+        if (ok) m->inventory[mat] += amount;
+        break;
+    }
+    case OG_ACT_TRANSFER:
+        m->inventory[a->material] -= a->amount;
+        w->members[target].inventory[a->material] += a->amount;
+        break;
+    case OG_ACT_GIVE_OWNERSHIP:
+        e = *og_world_edit(w, OG_EDIT_BLOCK, a->x, a->y, a->z);
+        e.owner = (uint8_t)target;
+        ok = og_world_set_edit(w, &e);
+        break;
+    case OG_ACT_SET_ROLE:
+        if (a->amount == OG_ROLE_OWNER) {
+            m->role = OG_ROLE_ADMIN;
+            w->members[target].role = OG_ROLE_OWNER;
+            memcpy(w->owner, w->members[target].key, 32);
+        } else {
+            w->members[target].role = (uint8_t)a->amount;
+        }
+        break;
+    case OG_ACT_KICK: {
+        int slot = 0;
+        for (int i = 0; i < OG_MAX_MEMBERS; i++) {
+            if (s->kicks[i].until < og_time()) { slot = i; break; }
+            if (s->kicks[i].until < s->kicks[slot].until) slot = i;
+        }
+        memcpy(s->kicks[slot].key, w->members[target].key, 32);
+        s->kicks[slot].until = og_time() + 60.0;
+        break;
+    }
+    case OG_ACT_BAN:
+        w->members[target].banned = true;
+        break;
+    case OG_ACT_UNBAN:
+        w->members[target].banned = false;
+        break;
+    case OG_ACT_SET_ACCESS:
+        w->access = (uint8_t)a->amount;
+        break;
+    case OG_ACT_SET_PERMISSIONS:
+        w->default_permissions = (uint8_t)a->amount;
+        break;
+    case OG_ACT_FRIEND:
+        if (target < 0) {
+            const char *name = a->text[0] && strlen(a->text) < 32 ? a->text : "Friend";
+            target = og_world_add_member(w, a->target, name, OG_ROLE_MEMBER);
+            if (target < 0) ok = false;
+        }
+        if (ok) w->members[target].friend_ = a->amount != 0;
+        break;
+    case OG_ACT_REVOKE_INVITES:
+        for (int i = 0; i < w->invite_count; i++) w->invites[i].revoked = true;
+        break;
+    default:
+        ok = false;
+        break;
+    }
+
+    if (!ok) {
+        og_world_copy(w, s->replicated);
+        return false;
+    }
+
+    OgWriter event;
+    og_writer_init(&event, 512);
+    og_put(&event, m->key, 32);
+    action_encode(&event, a);
+    ok = event.ok && commit_world(s, event.data, event.len);
+    og_writer_free(&event);
+    if (!ok) return false;
+
+    if (a->type == OG_ACT_KICK)
+        disconnect_member(s, target, "You were kicked from the world");
+    else if (a->type == OG_ACT_BAN)
+        disconnect_member(s, target, "You were banned from the world");
+
+    if (a->type == OG_ACT_SET_ACCESS || a->type == OG_ACT_SET_ROLE ||
+        a->type == OG_ACT_FRIEND || a->type == OG_ACT_BAN)
+        session_enforce_access(s);
+    return true;
+}
+
+bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch) {
+    OgWorld *w = s->world;
+    if (actor < 0 || actor >= w->member_count) return false;
+    OgMember *m = &w->members[actor];
+    PlayerRuntime *p = &s->players[actor];
+    if (m->banned || m->role == OG_ROLE_NONE) return false;
+    if (!isfinite(pos.x) || !isfinite(pos.y) || !isfinite(pos.z) ||
+        !isfinite(yaw) || !isfinite(pitch)) return false;
+    if (fabs(pos.x) >= OG_WORLD_LIMIT - 2 || fabs(pos.z) >= OG_WORLD_LIMIT - 2 ||
+        pos.y < -500 || pos.y > 2048 || fabs(pitch) > 3.2f) return false;
+
+    double now = og_time();
+    double elapsed = p->last_move > 0 ? now - p->last_move : 0.1;
+    if (elapsed < 0) elapsed = 0;
+    p->last_move = now;
+    p->move_budget = OG_MIN(12.0, p->move_budget + elapsed * 12.0);
+
+    OgVec3 old = {m->x, m->y, m->z};
+    double dx = pos.x - old.x, dz = pos.z - old.z, dy = pos.y - old.y;
+    double horizontal = sqrt(dx * dx + dz * dz);
+    double cost = horizontal + (dy > 0 ? dy * 0.5 : 0);
+    if (cost > p->move_budget + 0.05) return false;
+    if (dy < 0 && -dy > 4.0 + elapsed * 60.0) return false;
+
+    double dist = distance3(old, pos);
+    int steps = (int)ceil(dist / 0.2);
+    if (steps > 200) return false;
+    for (int i = 1; i <= steps; i++) {
+        double t = (double)i / steps;
+        OgVec3 q = {old.x + dx * t, old.y + dy * t, old.z + dz * t};
+        if (og_body_blocked(w, q, .3, 1.75)) return false;
+        if (q.y + 0.35 < og_world_height(w, q.x, q.z)) return false;
+    }
+
+    p->move_budget -= cost;
+    if (p->move_budget < 0) p->move_budget = 0;
+    m->x = pos.x; m->y = pos.y; m->z = pos.z;
+    m->yaw = yaw; m->pitch = pitch;
+
+    /* Movement is streamed separately and persisted periodically. Keep the
+     * replication baseline consistent so later world deltas remain applicable. */
+    OgMember *base = &s->replicated->members[actor];
+    base->x = pos.x; base->y = pos.y; base->z = pos.z;
+    base->yaw = yaw; base->pitch = pitch;
+    s->movement_dirty = true;
+    return true;
+}
