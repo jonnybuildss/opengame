@@ -328,7 +328,7 @@ void poll_messages(App *a) {
 }
 
 void sample_diagnostics(App *a) {
-    if (a->now - a->last_diag < 1) return;
+    if (a->last_diag > 0 && a->now - a->last_diag < 1) return;
     OgHardware hw;
     memset(&hw, 0, sizeof(hw));
     og_hardware(&hw);

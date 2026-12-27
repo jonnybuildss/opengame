@@ -56,8 +56,11 @@ static const struct { const char *name; bool value; const char *help; } options[
 
 void cli_help(FILE *out) {
     fprintf(out, "OpenGame %s\nUsage: opengame [options]\n\n", OG_VERSION);
-    for (int i = 0; i < O_MANAGED; i++)
-        fprintf(out, "  %-22s %s\n", options[i].name, options[i].help);
+    for (int i = 0; i < O_MANAGED; i++) {
+        char label[40];
+        snprintf(label, sizeof(label), "%s%s", options[i].name, options[i].value ? " VALUE" : "");
+        fprintf(out, "  %-28s %s\n", label, options[i].help);
+    }
 }
 
 static bool fail(char *error, size_t cap, const char *message, const char *arg) {

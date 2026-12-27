@@ -1,4 +1,4 @@
-#include "internal.h"
+#include "../updates/internal.h"
 
 /* Small filesystem operations not exposed by the platform interface. */
 #ifdef _WIN32
