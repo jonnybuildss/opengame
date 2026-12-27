@@ -1,0 +1,5 @@
+add_executable(test_updates "${CMAKE_CURRENT_LIST_DIR}/test_updates.c")
+target_link_libraries(test_updates PRIVATE og_engine)
+og_harden(test_updates)
+add_test(NAME updates COMMAND test_updates)
+set_tests_properties(updates PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
