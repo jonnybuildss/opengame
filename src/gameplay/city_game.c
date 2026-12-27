@@ -39,8 +39,8 @@ float city_hour(App *a) {
     if (a->city.hour_override >= 0 && a->city.has_hour_override) return a->city.hour_override;
     OgWorld *w = a->session ? og_session_world(a->session) : NULL;
     double seconds = w ? (double)w->tick / (double)OG_MAX(1, a->settings.tick_rate) : a->city.time;
-    /* A full day lasts twelve minutes, beginning at 10:00. */
-    return (float)fmod(10.0 + seconds / 30.0, 24.0);
+    /* A full day lasts 48 minutes, beginning at 10:00. */
+    return (float)fmod(10.0 + seconds / 120.0, 24.0);
 }
 
 /* 0 red, 1 amber, 2 green. */
@@ -1268,12 +1268,20 @@ static void dialogue(App *a) {
                 og_copy(c->dialogue,sizeof(c->dialogue),"These are lovely, thank you! You've made my day.");
             return;
         }
-        if (!m->life.delivery && ui_button(a,"Ask about work")) {
-            if (simple(a,OG_ACT_START_DELIVERY,0)) {
-                app_notice(a,"Delivery requested. Follow the yellow marker.");
-                app_screen(a,SCR_PLAY);
+        if (!m->life.delivery) {
+            const char *offer = "I need a package delivered across town. I'll pay you when it arrives. Want the job?";
+            if (!strcmp(c->dialogue, offer)) {
+                if (ui_button(a,"Accept delivery job")) {
+                    if (simple(a,OG_ACT_START_DELIVERY,0)) {
+                        app_notice(a,"Delivery accepted. Follow the yellow marker.");
+                        app_screen(a,SCR_PLAY);
+                    }
+                    return;
+                }
+            } else if (ui_button(a,"Ask about work")) {
+                og_copy(c->dialogue,sizeof(c->dialogue),offer);
+                return;
             }
-            return;
         }
     }
     if (ui_button(a,"Goodbye")) app_screen(a,SCR_PLAY);

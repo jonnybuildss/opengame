@@ -80,7 +80,7 @@ shopkeepers or pedestrians, then follow the yellow marker to the destination.
 Resting in an apartment lobby restores energy.
 
 The phone contains the map, contacts and chat, activities and belongings. Click
-the full map to set a waypoint. A full day and night cycle lasts twelve minutes.
+the full map to set a waypoint. A full day and night cycle lasts 48 minutes.
 
 Up to 32 pedestrians and 16 traffic cars are simulated near each client. These
 ambient characters are local to each client; player characters and player-driven

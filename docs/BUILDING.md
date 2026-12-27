@@ -1,8 +1,8 @@
-# OpenGame
+# OpenGame developer guide
 
-OpenGame is a native, open-source, decentralized open-world sandbox game written in C17. Players can explore a procedurally generated world, collect resources, build structures, and host multiplayer worlds directly from their own computers.
+OpenGame is a native, open-source, decentralized open-world city metaverse written in C17. Players can explore a modern city, drive cars, visit businesses, talk to residents, complete jobs, and host multiplayer worlds directly from their own computers.
 
-This release implements the foundation described by milestones 0–5 of the [roadmap](../ROADMAP.md). The engine, renderer, physics, audio mixer, interface, world generation, persistence, and networking are implemented by this project.
+This release implements the foundation described by milestones 0–5 of the [roadmap](../ROADMAP.md), along with initial city gameplay. The engine, renderer, physics, audio mixer, interface, world generation, persistence, and networking are implemented by this project.
 
 ## Build from source
 
@@ -42,20 +42,27 @@ ctest --test-dir build-sanitize --output-on-failure
 ./build/opengame
 ```
 
-Choose **Create world** from the main menu. Single-player works offline and does not require an account.
+Choose **Play** or **Continue** from the main menu. Single-player works offline and does not require an account.
 
 | Action | Default control |
 | --- | --- |
-| Move | W, A, S, D |
+| Walk / drive | W, A, S, D |
 | Look | Mouse |
 | Jump / sprint | Space / Shift |
-| Dig, collect, or remove | Left mouse button or F |
-| Place a block | Right mouse button or G |
-| Select material | 1–9 or mouse wheel |
-| Inventory / chat | E / T |
+| Talk, shop, or deliver | E |
+| Enter or exit a car | F |
+| Switch camera | V |
+| Map / phone | M / Tab |
+| Chat | T or Enter |
 | Diagnostics | F3 |
 | Save | F5 |
 | Pause menu | Escape |
+
+Create a downloadable desktop package with:
+
+```sh
+cmake --build build --config Release --target package-game
+```
 
 ## Multiplayer
 
