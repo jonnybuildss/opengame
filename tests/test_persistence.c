@@ -29,7 +29,7 @@ static int find_file(const char *dir, const char *prefix, char *out) {
     og_list_dir(dir, list_cb, &f);
     for (int i = 0; i < f.count; i++) {
         if (!strncmp(f.names[i], prefix, strlen(prefix))) {
-            snprintf(out, 1024, "%s/%s", dir, f.names[i]);
+            CHECK(og_path(out, 1024, dir, f.names[i]));
             return 1;
         }
     }
@@ -194,7 +194,7 @@ int main(void) {
     for (int i = 0; i < files.count; i++) {
         if (!strncmp(files.names[i], "og-j-", 5)) {
             uint64_t size = 0;
-            snprintf(file, sizeof(file), "%s/%s", dir, files.names[i]);
+            CHECK(og_path(file, sizeof(file), dir, files.names[i]));
             if (og_file_size(file, &size) && size > 78) {
                 OgFile *f = og_file_open(file, "ab");
                 CHECK(f != NULL);
@@ -224,7 +224,7 @@ int main(void) {
     uint64_t best = 0;
     char current[1024] = {0};
     for (int i = 0; i < 2; i++) {
-        snprintf(file, sizeof(file), "%s/og-manifest-%d", dir, i);
+        CHECK(og_path(file, sizeof(file), dir, i == 0 ? "og-manifest-0" : "og-manifest-1"));
         uint8_t *data = NULL; size_t len = 0;
         if (og_file_read(file, &data, &len, 1024)) {
             OgReader r = og_reader(data, len);
@@ -236,7 +236,9 @@ int main(void) {
                 best = generation;
                 char h[65];
                 og_hex_encode(hash, 32, h);
-                snprintf(current, sizeof(current), "%s/og-cp-%s.bin", dir, h);
+                char name[80];
+                snprintf(name, sizeof(name), "og-cp-%s.bin", h);
+                CHECK(og_path(current, sizeof(current), dir, name));
             }
             og_free(data);
         }
@@ -300,7 +302,7 @@ int main(void) {
     }
 
     /* Deleting a store leaves unrelated files untouched. */
-    snprintf(file, sizeof(file), "%s/unrelated.txt", dir);
+    CHECK(og_path(file, sizeof(file), dir, "unrelated.txt"));
     CHECK(og_file_write_atomic(file, "keep", 4, false));
     CHECK(og_persistence_delete(dir));
     CHECK(og_file_exists(file));
