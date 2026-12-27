@@ -285,7 +285,12 @@ void process_input(App *a) {
         if (in->mouse_pressed[0] || key_pressed(a, CL_ACT_REMOVE)) app_interact(a, false);
         else if (in->mouse_pressed[1] || key_pressed(a, CL_ACT_PLACE)) app_interact(a, true);
         if (in->pressed[OG_KEY_F5]) {
-            if (app_save(a)) app_notice(a, "World saved.");
+            if (app_save(a)) {
+                const OgContribution *c = og_session_contribution(a->session);
+                if (a->joined && c && !c->contribute_storage)
+                    app_notice(a, "Local storage is disabled for this joined world.");
+                else app_notice(a, "World saved.");
+            }
         }
         return;
     }

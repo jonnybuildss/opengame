@@ -58,6 +58,7 @@ typedef struct {
     double repeat_time;
     int repeat_key;
     bool repeat;
+    char *selected_field;
     struct {
         char key[64];
         char value[128];

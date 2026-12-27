@@ -276,6 +276,8 @@ void ui_panel(App *a, const char *title) {
     }
     u->clip_top = u->y;
     u->clip_bottom = u->panel_y + h - 12;
+    if (a->screen != SCR_PLAY && a->notice[0] && a->now < a->notice_until)
+        u->clip_bottom = OG_MIN(u->clip_bottom, vh - 48);
     if (u->in.wheel) {
         u->scroll -= u->in.wheel * 48;
         u->follow_focus = false;
@@ -322,7 +324,7 @@ static void fit_text(AppUI *u, const char *text, char *out, size_t cap, int widt
         out[n] = 0;
         if (ui_text_width(u, out, size) + (int)(18 * size) <= width) break;
     }
-    if (n + 3 < cap) strcat(out, "...");
+    if (n + 3 < cap) memcpy(out + n, "...", 4);
 }
 
 static void frame(AppUI *u, Widget w, uint32_t color) {
@@ -432,9 +434,17 @@ bool ui_field(App *a, const char *label, char *value, size_t cap, bool secret) {
     bool changed = false;
     if (w.focused && u->binding < 0) {
         bool ctrl = u->in.down[OG_KEY_CTRL];
+        if (ctrl && u->in.pressed['A']) u->selected_field = value;
+        else if (w.clicked || u->in.pressed[OG_KEY_LEFT] || u->in.pressed[OG_KEY_RIGHT] ||
+                 u->in.pressed[OG_KEY_HOME] || u->in.pressed[OG_KEY_END]) {
+            if (u->selected_field == value) u->selected_field = NULL;
+        }
+        bool selected = u->selected_field == value;
+        if (selected) ui_rect(u, box.x+4, box.y+4, box.w-8, box.h-8, 0x315f78, 256);
         if (ctrl && u->in.pressed['V']) {
             char paste[2048];
             if (og_clipboard_get(paste, sizeof(paste))) {
+                if (selected) { og_wipe(value, cap); u->selected_field = NULL; }
                 append_text(value, cap, paste, strlen(paste));
                 changed = true;
             }
@@ -442,14 +452,24 @@ bool ui_field(App *a, const char *label, char *value, size_t cap, bool secret) {
         } else if (ctrl && (u->in.pressed['C'] || u->in.pressed['X'])) {
             if (!secret) {
                 og_clipboard_set(value);
-                if (u->in.pressed['X']) { value[0] = 0; changed = true; }
+                if (u->in.pressed['X']) { value[0] = 0; changed = true; u->selected_field = NULL; }
             }
-        } else {
+        } else if (!ctrl) {
             size_t n = OG_MIN(u->in.text_len, sizeof(u->in.text));
-            if (n) { append_text(value, cap, u->in.text, n); changed = true; }
+            if (n) {
+                if (selected) { og_wipe(value, cap); u->selected_field = NULL; }
+                append_text(value, cap, u->in.text, n);
+                changed = true;
+            }
         }
-        if (nav(u, OG_KEY_BACKSPACE)) { erase_last(value); changed = true; }
-        if (u->in.pressed[OG_KEY_DELETE]) { memset(value, 0, cap); changed = true; }
+        if (nav(u, OG_KEY_BACKSPACE)) {
+            if (u->selected_field == value) { og_wipe(value, cap); u->selected_field = NULL; }
+            else erase_last(value);
+            changed = true;
+        }
+        if (u->in.pressed[OG_KEY_DELETE]) { memset(value, 0, cap); changed = true; u->selected_field = NULL; }
+    } else if (u->selected_field == value) {
+        u->selected_field = NULL;
     }
     char shown[2048];
     size_t n = OG_MIN(strlen(value), sizeof(shown)-1);

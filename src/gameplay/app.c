@@ -18,6 +18,7 @@ void app_screen(App *a, AppScreen screen) {
         a->ui.scroll = 0;
         a->ui.count = 0;
         a->ui.follow_focus = false;
+        a->ui.selected_field = NULL;
     }
     a->screen = screen;
     a->ui.binding = -1;
@@ -454,8 +455,8 @@ bool app_save(App *a) {
     memset(&stats, 0, sizeof(stats));
     og_session_stats(a->session, &stats);
     const OgContribution *c = og_session_contribution(a->session);
-    if (!stats.coordinator && c && !c->contribute_storage) {
-        /* The coordinator stores this world; this player declined local storage. */
+    if (c && !c->contribute_storage && (!stats.coordinator || a->joined)) {
+        /* Respect the player's decision not to store another player's world. */
         a->last_save = og_time();
         return true;
     }
@@ -479,6 +480,9 @@ bool app_close_world(App *a) {
     bool saved = true;
     if (stats.ready) saved = app_save(a);
     if (!saved) return false;
+    const OgContribution *contribution = og_session_contribution(a->session);
+    if (a->joined && stats.coordinator && contribution && !contribution->contribute_storage && stats.replicas == 0)
+        app_notice(a, "Closed a world that was only in memory. No connected player had enabled storage contribution.");
     app_sync_identity(a);
     cl_stream_clear(&a->stream, a->session);
     cl_peer_bridge_detach();

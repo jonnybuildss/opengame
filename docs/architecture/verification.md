@@ -1,0 +1,23 @@
+# Initial verification
+
+The initial implementation was built on Windows x86-64 with Clang 23.1.8 and CMake, with compiler warnings treated as errors. All eight CTest tests passed in the Release build. The complete game also cross-compiled and linked for Linux x86-64. Linux and macOS were not executed in this environment.
+
+A graphical Windows session verified creating a world, moving, jumping, collecting resources, placing and removing blocks, saving, loading, changing settings, hosting, and exiting. Two separate headless processes connected using an invitation, and the remaining player became coordinator after the host exited.
+
+## Benchmark
+
+Run with `og_client_bench --iterations 30` from a Release build.
+
+| Measurement | Result |
+| --- | --- |
+| Operating system | Windows 10.0.20348, x86-64 |
+| CPU | Intel Xeon Platinum 8488C, 4 logical CPUs |
+| Framebuffer | 1280 × 720, 3D rendering at 75% resolution |
+| Render distance | 4 chunks, 69 chunks loaded |
+| Initial streaming | 11.16 ms |
+| Mean chunk generation and meshing | 0.147 ms |
+| Mean rendered frame | 11.15 ms |
+| Mean simulation tick | 0.0078 ms |
+| Peak tracked memory | 11,952,824 bytes |
+
+These measurements describe one local scene and do not establish performance for large multiplayer worlds.

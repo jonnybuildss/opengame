@@ -141,8 +141,12 @@ static void raw_input(OgWindow *w, LPARAM lp) {
     const RAWMOUSE *m = &ri.data.mouse;
     if (m->usFlags & MOUSE_MOVE_ABSOLUTE) {
         if (w->have_absolute) {
-            w->input.mouse_dx += (float)(m->lLastX - w->abs_x);
-            w->input.mouse_dy += (float)(m->lLastY - w->abs_y);
+            /* Absolute raw input uses normalized coordinates in the range 0..65535. */
+            bool virtual_desktop = (m->usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+            int sw = GetSystemMetrics(virtual_desktop ? SM_CXVIRTUALSCREEN : SM_CXSCREEN);
+            int sh = GetSystemMetrics(virtual_desktop ? SM_CYVIRTUALSCREEN : SM_CYSCREEN);
+            w->input.mouse_dx += (float)(m->lLastX - w->abs_x) * (float)sw / 65535.0f;
+            w->input.mouse_dy += (float)(m->lLastY - w->abs_y) * (float)sh / 65535.0f;
         }
         w->abs_x = m->lLastX;
         w->abs_y = m->lLastY;
@@ -334,6 +338,20 @@ OgWindow *og_window_create(const char *title, int width, int height) {
         if (AdjustWindowRectExForDpi(&adjusted, style, FALSE, 0, dpi))
             SetWindowPos(hwnd, NULL, 0, 0, adjusted.right - adjusted.left, adjusted.bottom - adjusted.top,
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    RECT wr;
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) && GetWindowRect(hwnd, &wr)) {
+        int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+        int aw = mi.rcWork.right - mi.rcWork.left, ah = mi.rcWork.bottom - mi.rcWork.top;
+        if (ww > aw || wh > ah) {
+            ww = OG_MIN(ww, aw);
+            wh = OG_MIN(wh, ah);
+            SetWindowPos(hwnd, NULL, mi.rcWork.left + (aw - ww) / 2, mi.rcWork.top + (ah - wh) / 2,
+                         ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
     w->next = windows;
     windows = w;

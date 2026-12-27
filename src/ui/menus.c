@@ -509,7 +509,12 @@ static void saves_menu(App *a) {
         OgWorld *w = og_session_world(a->session);
         if (w) ui_label(a, F("Current world: %s", w->name));
         if (ui_button(a, "Save now")) {
-            if (app_save(a)) app_notice(a, "World saved.");
+            if (app_save(a)) {
+                const OgContribution *c = og_session_contribution(a->session);
+                if (a->joined && c && !c->contribute_storage)
+                    app_notice(a, "Local storage is disabled for this joined world.");
+                else app_notice(a, "World saved.");
+            }
         }
         ui_field(a, "Import / export file", a->transfer_path, sizeof(a->transfer_path), false);
         if (ui_button(a, "Export current world")) app_export_world(a, a->transfer_path);
@@ -776,6 +781,12 @@ static void diagnostics(App *a) {
                      (double)a->persistence.disk_limit/1048576,
                      (unsigned long long)a->persistence.journal_records);
     }
+    if (a->session && n < (int)OG_ARRAY_LEN(lines)) {
+        OgWorld *world = og_session_world(a->session);
+        if (world)
+            snprintf(lines[n++], 192, "%s   %.0f, %.0f, %.0f", world->name,
+                     a->body.position.x, a->body.position.y, a->body.position.z);
+    }
     int width = 0;
     for (int i = 0; i < n; i++) width = OG_MAX(width, ui_text_width(u, lines[i], 1.25f));
     ui_rect(u, 8, 8, width + 16, n*15 + 12, 0x0d1d1b, u->high_contrast ? 256 : 210);
@@ -944,12 +955,14 @@ void ui_draw(App *a) {
         int vw = (int)((float)a->renderer.width/u->scale);
         int width = OG_MIN(vw-20, ui_text_width(u, a->notice, 1.5f)+20);
         int x = (vw-width)/2;
-        ui_rect(u, x, 4, width, 26, 0x3c3020, 240);
+        int vh = (int)((float)a->renderer.height/u->scale);
+        int y = a->screen == SCR_PLAY ? 4 : vh-46;
+        ui_rect(u, x, y, width, 26, 0x3c3020, 240);
         /* Long notices are wrapped by reducing the text size to fit. */
         float size = 1.5f;
         int natural = ui_text_width(u, a->notice, size);
         if (natural > width-12 && natural > 0) size *= (float)(width-12)/(float)natural;
-        ui_text(u, x+6, 11, a->notice, 0xfff1cc, size);
+        ui_text(u, x+6, y+7, a->notice, 0xfff1cc, size);
     }
     ui_end(a);
 }
