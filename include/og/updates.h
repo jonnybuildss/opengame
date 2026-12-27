@@ -61,6 +61,8 @@ bool og_update_check(OgUpdater *u, bool force);
 bool og_update_download(OgUpdater *u);
 void og_update_cancel(OgUpdater *u);
 void og_update_status(OgUpdater *u, OgUpdateStatus *out);
+/* True until the current operation has completely finished. */
+bool og_update_busy(OgUpdater *u);
 void og_update_configure(OgUpdater *u, const OgUpdateConfig *c);
 void og_update_set_peers(OgUpdater *u, const OgUpdatePeers *peers);
 
@@ -73,5 +75,84 @@ bool og_update_active_executable(const char *install_dir, char *out, size_t cap)
 
 /* Serve only chunks belonging to the currently verified official release. */
 bool og_update_get_chunk(OgUpdater *u, const uint8_t hash[32], uint8_t *out, size_t cap, size_t *len);
+
+/* Additive interfaces for managed installations and release tooling.
+ * Bandwidth values in OgUpdateConfig are KiB/s (1024 bytes/s); zero means
+ * unlimited. Peer sharing is disabled by default. */
+#define OG_UPDATE_OFFICIAL_URL "https://api.github.com/repos/jonnybuildss/opengame/releases/latest"
+#define OG_UPDATE_MANIFEST_MAX (256 * 1024)
+#define OG_UPDATE_PATH_MAX 160
+
+typedef enum {
+    OG_RELEASE_RUNTIME = 1, /* executable or native library; restart required */
+    OG_RELEASE_ASSET = 2,   /* hot-reloadable asset or shader */
+    OG_RELEASE_CONFIG = 3,  /* hot-reloadable default configuration */
+    OG_RELEASE_DATA = 4     /* compatible gameplay data */
+} OgReleaseFileKind;
+
+enum {
+    OG_MIGRATION_NONE = 0,
+    OG_MIGRATION_BACKUP = 1 /* back up saves before the new release migrates them */
+};
+
+typedef struct {
+    char path[OG_UPDATE_PATH_MAX];
+    OgReleaseFileKind kind;
+    uint64_t size;
+    uint8_t hash[32];
+    uint32_t chunk_count;
+    uint8_t (*chunks)[32];
+} OgReleaseFile;
+
+typedef struct {
+    char version[32];
+    char platform[32];
+    char executable[OG_UPDATE_PATH_MAX];
+    uint16_t protocol_min, protocol_max;
+    /* Installed protocol ranges from which this release permits an upgrade. */
+    uint16_t upgrade_protocol_min, upgrade_protocol_max;
+    uint32_t content_version;
+    uint32_t save_read_min, save_read_max, save_write;
+    uint8_t migration;
+    bool security_update;
+    uint64_t expires; /* Unix time; zero means no expiration */
+    uint64_t total_size;
+    uint32_t file_count;
+    OgReleaseFile files[OG_UPDATE_MAX_FILES];
+} OgReleaseManifest;
+
+typedef struct {
+    char version[32];
+    char previous_version[32];
+    char directory[1024];  /* root of the active release payload */
+    char executable[1024];
+    char assets[1024];
+    char shaders[1024];
+    char config[1024];
+    uint16_t protocol_min, protocol_max;
+    uint32_t content_version;
+    uint32_t save_read_min, save_read_max, save_write;
+    uint8_t migration;
+    bool security_update;
+} OgUpdateRelease;
+
+/* Verify the signature first, then decode and validate. out must be freed with
+ * og_update_manifest_free after a successful call. */
+bool og_update_manifest_decode(const void *data, size_t len, const uint8_t public_key[32],
+                               OgReleaseManifest *out);
+void og_update_manifest_free(OgReleaseManifest *m);
+bool og_update_manifest_sign(const OgReleaseManifest *m, const OgIdentity *key,
+                             uint8_t **out, size_t *out_len);
+bool og_update_path_safe(const char *path);
+
+/* Resolve the active release. A NULL public_key uses OG_UPDATE_PUBLIC_KEY.
+ * Fails if no trusted key is available. */
+bool og_update_active_release(const char *install_dir, const uint8_t *public_key,
+                              OgUpdateRelease *out);
+
+/* Create a managed installation from a local payload directory. Refuses to
+ * replace an existing managed installation. */
+bool og_update_initialize(const char *install_dir, const char *source_dir,
+                          const void *manifest, size_t len, const uint8_t public_key[32]);
 
 #endif
