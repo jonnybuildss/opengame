@@ -1,7 +1,6 @@
 #include "internal.h"
 #include <errno.h>
 #include <poll.h>
-#include <locale.h>
 
 /* Minimal Xlib ABI declarations avoid a build dependency on X11 headers. */
 typedef struct _XDisplay Display;
@@ -227,6 +226,7 @@ enum {
  F(int, XFree, (void *)) \
  F(KeySym, XLookupKeysym, (XKeyEvent *, int)) \
  F(int, XWarpPointer, (Display *, Window, Window, int, int, unsigned, unsigned, int, int)) \
+ F(int, XQueryPointer, (Display *, Window, Window *, Window *, int *, int *, int *, int *, unsigned *)) \
  F(int, XGrabPointer, (Display *, Window, int, unsigned, int, int, Window, Cursor, Time)) \
  F(int, XUngrabPointer, (Display *, Time)) \
  F(Pixmap, XCreateBitmapFromData, (Display *, Drawable, const char *, unsigned, unsigned)) \
@@ -454,7 +454,13 @@ static void apply_capture(OgWindow *w, bool active) {
         w->captured = true;
         w->pending_warps = 0;
         if (w->hidden) X.XDefineCursor(display.dpy, w->win, w->hidden);
-        warp_center(w);
+        Window root = 0, child = 0;
+        int rx = 0, ry = 0, x = 0, y = 0;
+        unsigned buttons = 0;
+        X.XQueryPointer(display.dpy, w->win, &root, &child, &rx, &ry, &x, &y, &buttons);
+        w->last_x = w->width / 2;
+        w->last_y = w->height / 2;
+        if (x != w->last_x || y != w->last_y) warp_center(w);
     } else {
         w->captured = false;
         X.XUngrabPointer(display.dpy, 0);

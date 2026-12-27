@@ -2,9 +2,11 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include "internal.h"
 
-/* Manual reference counting keeps this file independent of ARC build flags. */
+/* Support both manual reference counting and ARC. */
 #if __has_feature(objc_arc)
-#error "Build macos_window.m without ARC"
+#define OG_RELEASE(object) ((void)0)
+#else
+#define OG_RELEASE(object) [(object) release]
 #endif
 
 @class OGView;
@@ -130,7 +132,7 @@ static int map_keycode(unsigned short code) {
         options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
         owner:self userInfo:nil];
     [self addTrackingArea:area];
-    [area release];
+    OG_RELEASE(area);
     [super updateTrackingAreas];
 }
 
@@ -353,9 +355,9 @@ void og_window_destroy(OgWindow *w) {
         w->delegate->owner = NULL;
         [w->window setDelegate:nil];
         [w->window close];
-        [w->window release];
-        [w->view release];
-        [w->delegate release];
+        OG_RELEASE(w->window);
+        OG_RELEASE(w->view);
+        OG_RELEASE(w->delegate);
         og_free(w->frame);
         og_free(w);
     }

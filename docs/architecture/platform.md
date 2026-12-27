@@ -1,0 +1,57 @@
+# Platform abstraction layer
+
+`include/og/platform.h` defines the operating-system interface used by the game.
+Implementations live in `src/platform/`:
+
+| Files | Purpose |
+| --- | --- |
+| `common.c` | Shared atomic operations, address parsing, input state, and URL validation |
+| `windows*.c` | Win32 files, threads, UDP, windows, waveOut audio, and WinHTTP |
+| `posix*.c` | Shared Linux and macOS system services and libcurl HTTP |
+| `linux*.c` | X11 windows and ALSA audio |
+| `macos_window.m`, `macos_audio.c` | Cocoa windows and Core Audio output through Audio Queue Services |
+
+## Decisions
+
+- **Runtime loading.** Linux loads X11, ALSA, and libcurl at runtime, and macOS
+  loads the system libcurl at runtime. Building therefore requires no additional
+  development packages. ALSA also works with PulseAudio and PipeWire through
+  their ALSA compatibility devices. If audio is unavailable, audio functions
+  report failure or return no writable frames, allowing the game to continue.
+- **Memory.** Platform allocations use the engine allocator. The caller owns
+  buffers returned by `og_file_read` and frees them with `og_free`.
+- **Files.** Atomic writes create an exclusive temporary file in the destination
+  directory, flush it, and replace the destination. Private files use mode 0600
+  on POSIX and a protected access-control list granting access only to the
+  current user on Windows. On POSIX, a non-private atomic write preserves the
+  permission bits of an existing file, including executable bits.
+- **Timing and atomics.** `og_time` returns monotonic seconds. Atomic additions
+  return the value after the addition. All atomic operations are sequentially
+  consistent.
+- **Threads.** Mutexes are non-recursive.
+- **Networking.** UDP sockets are nonblocking and allow broadcasts. Oversized
+  and empty datagrams are discarded. Address text has the form `a.b.c.d` or
+  `a.b.c.d:port`.
+- **Input.** Each window stores its own input state and copies it to the caller
+  during polling. Closing a window sets `quit`; the caller then destroys the
+  window. Mouse positions are mapped to the most recently presented framebuffer,
+  which is stretched across the entire client area. Losing focus releases held
+  keys and suspends mouse capture until focus returns.
+- **Audio.** Audio output uses a bounded queue of approximately 80 milliseconds.
+  The audio functions are intended to be called from one thread.
+- **HTTP.** Redirects are followed manually, up to ten times, and every destination
+  is validated. Plain HTTP is accepted only for `127.0.0.1`, `localhost`, and
+  `::1`; redirects from HTTPS to HTTP are rejected. The callback receives the
+  actual HTTP status, including error statuses. An empty response produces one
+  callback with zero bytes. `og_http_get` returns true when the transfer
+  completes, regardless of HTTP status, and false for transport errors,
+  rejected URLs, or callback cancellation. If a server ignores a Range request,
+  the callback receives status 200 and the caller must handle that response.
+- **Processes.** `og_spawn` passes `args` after the executable name and launches
+  the process directly. The child is detached and does not inherit standard
+  input or output on POSIX; on Windows it inherits no handles.
+
+## Building tests
+
+Include `tests/platform.cmake` from the project's test configuration. The
+fragment defines `test_platform`, which links against `og_engine`.

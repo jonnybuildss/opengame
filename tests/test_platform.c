@@ -174,6 +174,29 @@ static void test_files(void) {
 #ifndef _WIN32
     struct stat st;
     CHECK(stat(file, &st) == 0 && (st.st_mode & 0777) == 0600);
+#else
+    {
+        wchar_t wide[1200];
+        CHECK(MultiByteToWideChar(CP_UTF8, 0, file, -1, wide, 1200) > 0);
+        PSECURITY_DESCRIPTOR sd = NULL;
+        PACL dacl = NULL;
+        BOOL present = FALSE, defaulted = FALSE;
+        DWORD need = 0;
+        GetFileSecurityW(wide, DACL_SECURITY_INFORMATION, NULL, 0, &need);
+        if (need) sd = og_alloc(need);
+        bool restricted = false;
+        if (sd && GetFileSecurityW(wide, DACL_SECURITY_INFORMATION, sd, need, &need) &&
+            GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl) {
+            SECURITY_DESCRIPTOR_CONTROL control = 0;
+            DWORD revision = 0;
+            ACL_SIZE_INFORMATION info;
+            if (GetSecurityDescriptorControl(sd, &control, &revision) &&
+                GetAclInformation(dacl, &info, sizeof(info), AclSizeInformation))
+                restricted = (control & SE_DACL_PROTECTED) && info.AceCount == 1;
+        }
+        CHECK(restricted);
+        og_free(sd);
+    }
 #endif
 
     ListState list = {0};

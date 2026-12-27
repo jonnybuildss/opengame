@@ -704,26 +704,50 @@ static bool ensure_high(int *fd) {
     return true;
 }
 
+/* Resolve PATH before forking so the child only needs execve. */
+static char *resolve_executable(const char *executable) {
+    if (strchr(executable, '/')) return ogp_strdup(executable);
+    const char *path = getenv("PATH");
+    if (!path) path = "/usr/bin:/bin";
+    size_t elen = strlen(executable);
+    for (;;) {
+        const char *end = strchr(path, ':');
+        size_t n = end ? (size_t)(end - path) : strlen(path);
+        char *candidate = og_alloc(n + elen + 3);
+        if (!candidate) return NULL;
+        if (n == 0) snprintf(candidate, n + elen + 3, "./%s", executable);
+        else snprintf(candidate, n + elen + 3, "%.*s/%s", (int)n, path, executable);
+        struct stat st;
+        if (stat(candidate, &st) == 0 && S_ISREG(st.st_mode) && access(candidate, X_OK) == 0)
+            return candidate;
+        og_free(candidate);
+        if (!end) return NULL;
+        path = end + 1;
+    }
+}
+
 bool og_spawn(const char *executable, const char *const *args, size_t argc) {
     if (!executable || !*executable || (argc && !args) || argc > 65536) return false;
+    char *resolved = resolve_executable(executable);
+    if (!resolved) return false;
     char **argv = og_calloc(argc + 2, sizeof(*argv));
-    if (!argv) return false;
+    if (!argv) { og_free(resolved); return false; }
     argv[0] = (char *)executable;
     for (size_t i = 0; i < argc; i++) {
-        if (!args[i]) { og_free(argv); return false; }
+        if (!args[i]) { og_free(argv); og_free(resolved); return false; }
         argv[i + 1] = (char *)args[i];
     }
     argv[argc + 1] = NULL;
 
     int p[2];
-    if (!make_pipe(p)) { og_free(argv); return false; }
+    if (!make_pipe(p)) { og_free(argv); og_free(resolved); return false; }
     if (!ensure_high(&p[0]) || !ensure_high(&p[1])) {
-        close(p[0]); close(p[1]); og_free(argv); return false;
+        close(p[0]); close(p[1]); og_free(argv); og_free(resolved); return false;
     }
     int nullfd = open_retry("/dev/null", O_RDWR, 0);
     if (nullfd < 0 || !ensure_high(&nullfd)) {
         if (nullfd >= 0) close(nullfd);
-        close(p[0]); close(p[1]); og_free(argv); return false;
+        close(p[0]); close(p[1]); og_free(argv); og_free(resolved); return false;
     }
 
     long maxfd = sysconf(_SC_OPEN_MAX);
@@ -769,7 +793,7 @@ bool og_spawn(const char *executable, const char *const *args, size_t argc) {
                 if (fd != p[1]) close((int)fd);
         }
         fcntl(p[1], F_SETFD, FD_CLOEXEC);
-        execvp(executable, argv);
+        execve(resolved, argv, environ);
     child_fail: {
         int err = errno;
         ssize_t ignored = write(p[1], &err, sizeof(err));
@@ -780,7 +804,7 @@ bool og_spawn(const char *executable, const char *const *args, size_t argc) {
 
     close(p[1]);
     close(nullfd);
-    og_free(argv);
+    og_free(argv); og_free(resolved);
     if (child < 0) { close(p[0]); return false; }
 
     int err = 0;
