@@ -271,8 +271,6 @@ static bool ray_visit(void *user, OgAABB b, const OgObject *o, int32_t x, int32_
                               o->type == OG_OBJ_ROCK ? OG_MAT_STONE : OG_MAT_BRICK;
             } else {
                 h->kind = OG_EDIT_BLOCK;
-                const OgEdit *e = NULL;
-                (void)e;
                 h->material = OG_MAT_STONE;
             }
         }
