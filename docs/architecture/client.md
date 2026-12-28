@@ -198,9 +198,13 @@ instead if:
 - the release fails verification or cannot be installed
 - the player presses Escape, Enter or Space
 
-An unfinished download continues in the background. This step is skipped when
-automatic checks or downloads are turned off, and with `--no-updates`,
-`--no-relaunch`, `--headless`, `--screenshot` or `--managed-child`.
+An unfinished download continues in the background. The default download limit
+applies only there, to keep play smooth. A limit that the player changed always
+applies.
+
+This step is skipped when automatic checks or downloads are turned off, and with
+`--no-updates`, `--no-relaunch`, `--headless`, `--screenshot` or
+`--managed-child`.
 
 While the game runs, each loop calls `og_update_poll`, which schedules periodic
 checks with the updater's jitter and backoff. An update found this way is

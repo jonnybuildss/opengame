@@ -106,7 +106,12 @@ LaunchUpdate app_launch_update(App *a) {
     if (o->managed_child[0] || o->no_relaunch || o->headless || o->screenshot[0]) return LAUNCH_CONTINUE;
 
     LaunchUpdate result = LAUNCH_CONTINUE;
+    const int usual_limit = a->settings.download_kbps;
     load_preferences(a);
+    /* The default speed limit keeps downloads from disturbing play, but the player
+     * is waiting for this one. app_apply_settings restores the limit when the game
+     * starts. A limit that the player chose always applies. */
+    if (a->settings.download_kbps == usual_limit) a->settings.download_kbps = 0;
     if (a->settings.auto_update && a->settings.auto_download &&
         app_create_updater(a) && og_update_check(a->updater, true)) {
         OgUpdateStatus s;
