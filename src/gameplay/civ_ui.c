@@ -6,7 +6,7 @@
 enum {
     P_HOME, P_PROFILE, P_BANK, P_MARKET, P_WORK, P_BUSINESS, P_STOCKS, P_COUNTRIES,
     P_GOVERNMENT, P_WAR, P_SPORTS,     P_SOCIETY, P_PROPERTY, P_CRAFT, P_TRADE, P_NEWS,
-    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME, P_STATE, P_GOALS, P_BUILD,
+    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME, P_STATE, P_GOALS, P_BUILD, P_POLITICS, P_ROUTES, P_MEDIA, P_WORLD, P_PLAYERS,
     P_COUNT
 };
 
@@ -16,7 +16,8 @@ static const char *const pages[P_COUNT] = {
     "Society and culture", "Property and vehicles", "Gathering and manufacturing",
     "Player trading", "World news",
     "Careers", "Family", "Lifestyle", "Organizations", "Real estate", "Bonds and takeovers",
-    "Leisure and games", "Underworld", "National projects", "Milestones", "Construction"
+    "Leisure and games", "Underworld", "National projects", "Milestones", "Construction",
+    "Politics", "Trade routes", "Media", "International affairs", "Other players"
 };
 
 static const uint32_t colors[OG_COUNTRIES] = {
@@ -218,6 +219,11 @@ void civ_menu(App *a) {
         if (p->partner < OG_COUNTRIES) ui_label(a, F("Partner from %s", c->countries[p->partner].capital));
         if (p->wanted) ui_label_color(a, F("Wanted level %u", p->wanted), 0xff8080);
         for (int s = 0; s < CIV_SKILLS; s++) ui_label(a, F("%s: %u", og_civ_skill(s), p->skills[s]));
+        ui_label(a, F("Food %u%%, credit score %u, degree %s", p->hunger, p->credit, og_civ_degree(p->degree)));
+        if (act(a, "Eat a meal", CIV_OP_EAT, 0, 0, 0)) return;
+        if (p->degree < 4 && act(a, F("Earn a %s", og_civ_degree(p->degree + 1)), CIV_OP_DEGREE, 0, 0, 0)) return;
+        ui_label(a, F("Pension fund %u %s", (unsigned)p->pension_fund, home->code));
+        if (act(a, p->pension ? "Stop pension contributions" : "Start a pension", CIV_OP_PENSION, 0, 0, 0)) return;
         if (act(a, "Get medical treatment", CIV_OP_HEAL, 0, 0, 0)) return;
         if (p->wanted && act(a, "Pay off your fine", CIV_OP_PAY_FINE, 0, 0, 0)) return;
         break;
@@ -729,6 +735,98 @@ void civ_menu(App *a) {
         }
         break;
 
+    case P_POLITICS:
+        ui_label(a, F("Ruling party: %s", og_civ_party(home->ruling_party)));
+        for (int i = 0; i < 3; i++) ui_label(a, F("%s: %u support", og_civ_party(i + 1), home->parties[i]));
+        ui_label(a, F("Your party: %s. Office: %s", og_civ_party(p->party), og_civ_office(p->office)));
+        for (int i = 1; i <= 3; i++)
+            if (i != p->party && act(a, F("Join the %s", og_civ_party(i)), CIV_OP_JOIN_PARTY, i, 0, 0)) return;
+        if (p->party && act(a, "Campaign for your party", CIV_OP_VOTE, 0, 0, 0)) return;
+        if (p->office < 4 && act(a, F("Run for %s", og_civ_office(p->office + 1)), CIV_OP_OFFICE, 0, 0, 0)) return;
+        break;
+
+    case P_ROUTES: {
+        ui_label(a, "Trade routes automatically ship goods from here to another country each day.");
+        for (int i = 0; i < CIV_ROUTES; i++) {
+            CivRoute *r = &c->routes[i];
+            if (!r->active || r->owner != me) continue;
+            if (act(a, F("Close %s %s to %s (profit %u)", og_civ_good(r->good), c->countries[r->from].name,
+                         c->countries[r->to].name, (unsigned)r->profit), CIV_OP_ROUTE_CLOSE, i, 0, 0)) return;
+        }
+        u->country = OG_CLAMP(u->country, 0, OG_COUNTRIES - 1);
+        pick(a, "Destination", &u->country, OG_COUNTRIES, c->countries[u->country].name);
+        pick(a, "Goods", &u->good, CIV_GOODS, og_civ_good(u->good));
+        uint32_t q = quantity(a);
+        if (act(a, F("Open route for %u %s", (unsigned)cost_of(c, here, 2000), n->code), CIV_OP_ROUTE, u->country, u->good, q)) return;
+        break;
+    }
+
+    case P_MEDIA:
+        for (int i = 0; i < CIV_MEDIA; i++) {
+            CivMedia *md = &c->media[i];
+            ui_label_color(a, F("%s (%s), audience %u", md->name, c->countries[md->country].name, md->audience), 0xffffff);
+            if (md->owner == CIV_NONE) {
+                if (act(a, F("Buy for %u %s", (unsigned)cost_of(c, md->country, 15000), c->countries[md->country].code),
+                        CIV_OP_MEDIA_BUY, i, 0, 0)) return;
+            } else if (md->owner == me) {
+                int d = ui_choice(a, "Editorial stance", og_civ_party(md->stance));
+                if (d) { civ_send(a, CIV_OP_MEDIA_STANCE, i, (md->stance + d + 4) % 4, 0); return; }
+            } else ui_label(a, F("Owned by %.20s", w->members[md->owner].name));
+        }
+        break;
+
+    case P_WORLD:
+        ui_label(a, F("Global warming index %u", c->climate));
+        ui_label(a, F("%s: clean energy %u%%, space %u, navy %u, air force %u", home->name, home->energy_mix,
+                      home->space, home->navy, home->airforce));
+        ui_label(a, F("Stock index %u", home->index));
+        for (int i = 0; i < CIV_TREATIES; i++) {
+            CivTreaty *t = &c->treaties[i];
+            if (!t->active) continue;
+            int count = 0;
+            for (int k = 0; k < OG_COUNTRIES; k++) count += (t->members >> k) & 1;
+            ui_label(a, F("%s led by %s: %d members, %u days left", og_civ_treaty(t->kind),
+                          c->countries[t->proposer].name, count, t->days));
+            if (home->ruler == me) {
+                bool in = (t->members >> p->citizenship) & 1;
+                if (act(a, in ? "Leave this treaty" : "Join this treaty", in ? CIV_OP_TREATY_LEAVE : CIV_OP_TREATY_JOIN, i, 0, 0)) return;
+            }
+        }
+        if (home->ruler == me) {
+            u->choice = OG_CLAMP(u->choice, 0, 4);
+            pick(a, "New treaty", &u->choice, 5, og_civ_treaty(u->choice));
+            if (act(a, "Propose treaty", CIV_OP_TREATY, u->choice, 0, 0)) return;
+            if (act(a, "Invest in clean energy", CIV_OP_ENERGY, 0, 0, 0)) return;
+            if (act(a, "Fund the space program", CIV_OP_SPACE, 0, 0, 0)) return;
+            if (act(a, "Expand the navy", CIV_OP_NAVY, 0, 0, 0)) return;
+            if (act(a, "Expand the air force", CIV_OP_AIRFORCE, 0, 0, 0)) return;
+            for (int i = 0; i < OG_COUNTRIES; i++)
+                if (home->relation[i] == CIV_REL_WAR && act(a, F("Airstrike on %s", c->countries[i].name), CIV_OP_AIRSTRIKE, i, 0, 0)) return;
+        }
+        break;
+
+    case P_PLAYERS: {
+        if (w->member_count < 2) { ui_label(a, "Invite friends to play together."); break; }
+        if (p->proposal && act(a, F("Accept %.20s's marriage proposal", w->members[p->proposal - 1].name), CIV_OP_ACCEPT, 0, 0, 0)) return;
+        u->player = OG_CLAMP(u->player, 0, w->member_count - 1);
+        if (u->player == me) u->player = (me + 1) % w->member_count;
+        pick(a, "Player", &u->player, w->member_count, w->members[u->player].name);
+        CivPlayer *o = &c->players[u->player];
+        ui_label(a, F("%s from %s, reputation %u", og_civ_job(o->job), c->countries[o->citizenship].name, o->reputation));
+        if (ui_button(a, "Navigate to this player")) { waypoint(a, w->members[u->player].x, w->members[u->player].z, w->members[u->player].name); return; }
+        uint32_t q = quantity(a);
+        pick(a, "Goods", &u->good, CIV_GOODS, og_civ_good(u->good));
+        if (ui_button(a, "Give goods")) {
+            send_full(a, CIV_OP_GIFT_GOODS, u->good, 0, OG_MIN(q, (uint32_t)p->goods[u->good]), NULL, u->player); return;
+        }
+        if (!p->married && ui_button(a, "Propose marriage")) { send_full(a, CIV_OP_PROPOSE, 0, 0, 0, NULL, u->player); return; }
+        if (company_picker(a, c, -1, me, false)) {
+            if (ui_button(a, "Hire this player")) { send_full(a, CIV_OP_HIRE_PLAYER, u->company, 0, 0, NULL, u->player); return; }
+            if (ui_button(a, "Give this company to the player")) { send_full(a, CIV_OP_TRANSFER_COMPANY, u->company, 0, 0, NULL, u->player); return; }
+        }
+        break;
+    }
+
     case P_NEWS:
         for (int i = 0; i < c->news_count; i++) ui_label(a, F("Day %u: %s", (unsigned)c->news[i].day, c->news[i].text));
         break;
@@ -949,6 +1047,7 @@ void civ_hud(App *a) {
         ui_round(ui, x, y, 178, 40, 6, 0x111b26, 200);
         ui_text(ui, x + 12, y + 6, F("%u %s", (unsigned)p->wallet[here], n->code), 0x8de3a5, 1.3f);
         ui_text(ui, x + 12, y + 24, F("%s  HP %u", og_civ_job(p->job), p->health), 0xdce5ed, 1.1f);
+        if (p->hunger < 25) ui_text(ui, x + 12, y + 46, "You are hungry", 0xffa060, 1.2f);
     }
 }
 

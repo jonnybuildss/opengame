@@ -49,6 +49,9 @@ enum {
 #define CIV_BONDS 4
 #define CIV_BUILDS 64
 #define CIV_BUILD_KINDS 8
+#define CIV_TREATIES 12
+#define CIV_MEDIA 6
+#define CIV_ROUTES 16
 
 enum { CIV_SKILL_TRADE, CIV_SKILL_INDUSTRY, CIV_SKILL_COMBAT, CIV_SKILL_SPORT, CIV_SKILL_POLITICS, CIV_SKILLS };
 
@@ -104,6 +107,13 @@ typedef struct {
     uint16_t wonder_progress;
     uint16_t sanctions; /* bitmask of sanctioned countries */
     uint16_t price_history[CIV_HISTORY]; /* food price index */
+    uint8_t parties[3];   /* support for three political parties */
+    uint8_t ruling_party;
+    uint8_t energy_mix;
+    uint8_t space;
+    uint8_t navy;
+    uint8_t airforce;
+    uint16_t index;
 } CivCountry;
 
 typedef struct {
@@ -195,6 +205,17 @@ typedef struct {
     uint16_t art;
     uint16_t inventions;
     uint32_t bounty;
+    uint8_t degree;
+    uint8_t hunger;
+    uint8_t credit;
+    uint8_t party;
+    uint8_t office;
+    uint8_t medals;
+    uint8_t pension;
+    uint32_t pension_fund;
+    uint8_t spouse_player; /* member + 1 */
+    uint8_t proposal;      /* member + 1 who proposed */
+    uint16_t contracts;
 } CivPlayer;
 
 typedef struct {
@@ -216,6 +237,30 @@ typedef struct {
     int32_t x, z;
     uint8_t turn;
 } CivBuild;
+
+typedef struct {
+    uint8_t active;
+    uint8_t kind;
+    uint8_t proposer;
+    uint16_t members; /* bitmask of countries */
+    uint16_t days;
+} CivTreaty;
+
+typedef struct {
+    uint8_t owner;
+    uint8_t country;
+    uint8_t audience;
+    uint8_t stance;
+    char name[CIV_NAME];
+} CivMedia;
+
+typedef struct {
+    uint8_t active;
+    uint8_t owner;
+    uint8_t from, to, good;
+    uint16_t volume;
+    uint32_t profit;
+} CivRoute;
 
 typedef struct {
     uint8_t active;
@@ -245,6 +290,10 @@ struct OgCiv {
     CivNews news[CIV_NEWS];
     CivGuild guilds[CIV_GUILDS];
     CivBuild builds[CIV_BUILDS];
+    CivTreaty treaties[CIV_TREATIES];
+    CivMedia media[CIV_MEDIA];
+    CivRoute routes[CIV_ROUTES];
+    uint8_t climate;
     uint8_t cycle;      /* global economic cycle 0..100 */
     uint8_t olympics;
     uint16_t medals[OG_COUNTRIES];
@@ -285,6 +334,13 @@ typedef enum {
     CIV_OP_GO_HOME, CIV_OP_SPY, CIV_OP_FORTIFY, CIV_OP_ARREST, CIV_OP_ESCAPE,
     CIV_OP_BUILD, CIV_OP_DEMOLISH, CIV_OP_BUILD_UPGRADE, CIV_OP_CHOP,
     CIV_OP_ACTIVITY,
+    CIV_OP_EAT, CIV_OP_DEGREE, CIV_OP_JOIN_PARTY, CIV_OP_VOTE, CIV_OP_OFFICE,
+    CIV_OP_PENSION, CIV_OP_PROPOSE, CIV_OP_ACCEPT,
+    CIV_OP_TREATY, CIV_OP_TREATY_JOIN, CIV_OP_TREATY_LEAVE,
+    CIV_OP_MEDIA_BUY, CIV_OP_MEDIA_STANCE,
+    CIV_OP_ROUTE, CIV_OP_ROUTE_CLOSE,
+    CIV_OP_ENERGY, CIV_OP_SPACE, CIV_OP_NAVY, CIV_OP_AIRFORCE, CIV_OP_AIRSTRIKE,
+    CIV_OP_GIFT_GOODS, CIV_OP_TRANSFER_COMPANY, CIV_OP_HIRE_PLAYER,
     CIV_OP_COUNT
 } CivOp;
 
@@ -337,6 +393,10 @@ const char *og_civ_build(int k);
 void og_civ_build_cost(int k, int *timber, int *steel);
 float og_civ_build_half(int k);
 float og_civ_build_height(int k);
+const char *og_civ_party(int k);
+const char *og_civ_office(int k);
+const char *og_civ_degree(int k);
+const char *og_civ_treaty(int k);
 uint32_t og_civ_local(const OgCiv *c, int country, uint32_t base);
 
 #endif

@@ -76,6 +76,12 @@ static void more_day(OgWorld *w);
 static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **reason);
 static bool more_validate(const OgCiv *c, int members);
 static void more_serialize(Ser *s, OgCiv *c);
+static void extra_init(OgCiv *c, uint64_t seed);
+static void extra_player_init(CivPlayer *p);
+static void extra_day(OgWorld *w);
+static bool extra_apply(OgWorld *w, int actor, const CivAction *a, const char **reason);
+static bool extra_validate(const OgCiv *c, int members);
+static void extra_serialize(Ser *s, OgCiv *c);
 
 static uint32_t rnd(OgCiv *c, uint32_t n) {
     c->rng = og_mix64(c->rng + 0x9e3779b97f4a7c15ull);
@@ -270,6 +276,7 @@ void og_civ_init(OgCiv *c, uint64_t seed) {
         t->last_opponent = CIV_NONE;
     }
     more_init(c);
+    extra_init(c, seed);
     news(c, "A new age begins for nine nations.");
 }
 
@@ -287,6 +294,7 @@ static void init_player(CivPlayer *p) {
     p->wallet[0] = 500;
     for (int i = 0; i < CIV_HOLDINGS; i++) p->holding_company[i] = CIV_NONE;
     more_player_init(p);
+    extra_player_init(p);
 }
 
 void og_civ_ensure_players(OgWorld *w) {
@@ -606,6 +614,8 @@ static void simulate_diplomacy(OgCiv *c) {
                 y->war_days[a] = x->war_days[b];
                 uint32_t pa = x->army * (50 + x->tech) / 100 + x->stock[CIV_ARMS] / 10 + rnd(c, 1000);
                 uint32_t pb = y->army * (50 + y->tech) / 100 + y->stock[CIV_ARMS] / 10 + rnd(c, 1000);
+                pa += (uint32_t)(x->navy + x->airforce) * 20;
+                pb += (uint32_t)(y->navy + y->airforce) * 20;
                 uint32_t loss = OG_MIN(x->army, y->army) / 50 + 5;
                 x->army = subm(x->army, pa > pb ? loss / 2 : loss);
                 y->army = subm(y->army, pb > pa ? loss / 2 : loss);
@@ -773,6 +783,7 @@ void og_civ_day(OgWorld *w) {
     simulate_sports(c);
     for (int i = 0; i < w->member_count; i++) simulate_player(w, i);
     more_day(w);
+    extra_day(w);
 
     /* New independent companies replace failed ones. */
     if (rnd(c, 5) == 0) {
@@ -1045,7 +1056,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         earn(p, p->citizenship, amt);
         return true;
     case CIV_OP_BORROW: {
-        uint32_t limit = local(c, p->citizenship, 1000 + p->reputation * 100u);
+        uint32_t limit = local(c, p->citizenship, 1000 + p->reputation * 100u + p->credit * 50u);
         if (!amt || (uint64_t)p->loan + amt > limit) NO("The bank will not lend you that much");
         p->loan += amt;
         earn(p, p->citizenship, amt);
@@ -1068,6 +1079,8 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         if (home->candidate == actor) home->candidate = CIV_NONE;
         earn(p, p->citizenship, p->savings);
         p->savings = 0;
+        p->pension_fund = og_civ_convert(c, p->citizenship, here, p->pension_fund);
+        p->office = 0;
         p->citizenship = (uint8_t)here;
         if (p->job == CIV_JOB_SOLDIER) p->job = CIV_JOB_NONE;
         return true;
@@ -1445,7 +1458,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         case 2: p->quest_target = (uint8_t)((here + 1 + rnd(c, OG_COUNTRIES - 1)) % OG_COUNTRIES); p->quest_amount = 1; break;
         default: p->quest_target = 0; p->quest_amount = 3; break;
         }
-        p->quest_reward = 150 + rnd(c, 250);
+        p->quest_reward = 150 + rnd(c, 250) + OG_MIN(p->contracts, 50u) * 5u;
         return true;
     case CIV_OP_QUEST_DONE:
         if (!p->quest) NO("You have no contract");
@@ -1458,6 +1471,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         earn(p, here, local(c, here, p->quest_reward));
         p->reputation = adj(p->reputation, 3);
         if (p->achievements < 60000) p->achievements++;
+        p->contracts = p->achievements;
         p->quest = 0;
         return true;
     case CIV_OP_QUEST_DROP:
@@ -1529,7 +1543,7 @@ bool og_civ_validate(const OgCiv *c, int members) {
     }
     for (int i = 0; i < c->news_count; i++)
         if (!og_text_valid(c->news[i].text, sizeof(c->news[i].text), true)) return false;
-    return more_validate(c, members);
+    return more_validate(c, members) && extra_validate(c, members);
 }
 
 /* One field list drives both encoding and decoding. */
@@ -1542,9 +1556,9 @@ static void sstr(Ser *s, char *v, size_t cap) { if (s->w) og_put_str(s->w, v); e
 static void sbytes(Ser *s, void *v, size_t n) { if (s->w) og_put(s->w, v, n); else og_get(s->r, v, n); }
 
 static void serialize(Ser *s, OgCiv *c) {
-    uint8_t version = 2;
+    uint8_t version = 3;
     s8(s, &version);
-    if ((version < 1 || version > 2) && s->r) { s->r->ok = false; return; }
+    if ((version < 1 || version > 3) && s->r) { s->r->ok = false; return; }
     s32(s, &c->day); s64(s, &c->rng); s16(s, &c->season); s8(s, &c->champion); s8(s, &c->news_count);
     for (int i = 0; i < OG_COUNTRIES; i++) {
         CivCountry *n = &c->countries[i];
@@ -1611,6 +1625,11 @@ static void serialize(Ser *s, OgCiv *c) {
         more_init(c);
         for (int i = 0; i < OG_MAX_MEMBERS; i++) if (c->players[i].active) more_player_init(&c->players[i]);
     }
+    if (version >= 3) extra_serialize(s, c);
+    else if (s->r->ok) {
+        extra_init(c, c->rng);
+        for (int i = 0; i < OG_MAX_MEMBERS; i++) if (c->players[i].active) extra_player_init(&c->players[i]);
+    }
 }
 
 void og_civ_encode(const OgCiv *c, OgWriter *w) {
@@ -1626,3 +1645,4 @@ bool og_civ_decode(OgCiv *c, OgReader *r) {
 }
 
 #include "civ_more.inc"
+#include "civ_extra.inc"

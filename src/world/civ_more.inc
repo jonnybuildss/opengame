@@ -480,6 +480,11 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         return true;
     case CIV_OP_DIVORCE:
         if (!p->married) NO("You are not married");
+        if (p->spouse_player && p->spouse_player <= w->member_count) {
+            CivPlayer *q = &c->players[p->spouse_player - 1];
+            q->married = 0; q->spouse_player = 0; q->partner = CIV_NONE;
+        }
+        p->spouse_player = 0;
         p->married = 0;
         p->partner = CIV_NONE;
         p->happiness = adj(p->happiness, -20);
@@ -725,6 +730,7 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         SHIFT(15);
         if (p->skills[CIV_SKILL_SPORT] + p->fitness / 2 + (int)rnd(c, 60) > 80) {
             c->medals[p->citizenship]++;
+            if (p->medals < 255) p->medals++;
             p->fame = adj(p->fame, 5);
             news(c, "%.20s won a medal at the World Games.", m->name);
         }
@@ -854,7 +860,7 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         home->stability = adj(home->stability, 3);
         return true;
     default:
-        NO("Unknown action");
+        return extra_apply(w, actor, a, reason);
     }
 #undef SHIFT
 #undef PAY
