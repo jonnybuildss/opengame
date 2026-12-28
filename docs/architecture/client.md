@@ -139,6 +139,10 @@ first, then user settings, then live overrides. During play, a changed file is
 applied when detected. Removing an asset override restores the lower-priority
 asset. Removing a configuration file retains the current settings.
 
+An invalid `client.cfg` is rejected as a whole. In `settings.cfg`, only the lines
+that this version cannot use are skipped, because a newer version may have saved
+the file before a rollback.
+
 Managed release content is enabled when a managed installation is detected or
 when `--install-dir` is specified. Managed files are verified against their
 signed manifest before they are applied.

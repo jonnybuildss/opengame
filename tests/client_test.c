@@ -65,6 +65,22 @@ static void test_settings(void) {
         CHECK(!cl_settings_parse(&t, bad[i], strlen(bad[i]), error, sizeof(error)));
         CHECK(t.volume == 35);
     }
+
+    /* Whatever a newer version saved, every setting that is still usable counts. */
+    static const char newer[] =
+        "version=2\nvolume=20\nadded_later=1\nrender_distance=1000\nauto_update=0\n"
+        "key_forward=49\nfov=80\nfov=90\n";
+    CHECK(og_file_write_atomic(path, newer, sizeof(newer) - 1, false));
+    cl_settings_defaults(&s);
+    cl_settings_defaults(&t);
+    CHECK(!cl_settings_load(&t, path, error, sizeof(error)) && t.volume == s.volume);
+    CHECK(cl_settings_load_saved(&t, path, error, sizeof(error)) && error[0]);
+    CHECK(t.volume == 20 && !t.auto_update && t.fov == 80);
+    CHECK(t.render_distance == s.render_distance && t.keys[CL_ACT_FORWARD] == 'W');
+    CHECK(cl_settings_validate(&t) && cl_settings_save(&t, path));
+    CHECK(cl_settings_load_saved(&s, path, error, sizeof(error)) && !error[0]);
+    CHECK(!memcmp(&s, &t, sizeof(s)));
+
     uint64_t a = 0, b = 0;
     CHECK(cl_parse_seed("18446744073709551615", &a) && a == UINT64_MAX);
     CHECK(!cl_parse_seed("18446744073709551616", &a));

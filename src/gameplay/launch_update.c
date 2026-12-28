@@ -94,10 +94,12 @@ static bool wait_for_updater(App *a, OgUpdateStatus *s) {
 /* Settings are normally loaded once the version to run is known. */
 static void load_preferences(App *a) {
     static const char *const files[] = {"settings.cfg", "live/client.cfg"};
-    char path[CL_PATH], error[160];
+    char path[CL_PATH];
+    /* This copy stays the launcher after updates, so both files can contain
+     * settings that were added later. */
     for (size_t i = 0; i < OG_ARRAY_LEN(files); i++)
         if (og_path(path, sizeof(path), a->data_dir, files[i]) && og_file_exists(path))
-            (void)cl_settings_load(&a->settings, path, error, sizeof(error));
+            (void)cl_settings_load_saved(&a->settings, path, NULL, 0);
 }
 
 LaunchUpdate app_launch_update(App *a) {

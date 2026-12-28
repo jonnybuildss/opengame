@@ -197,7 +197,42 @@ static char *trim(char *s) {
     return s;
 }
 
-bool cl_settings_parse(ClSettings *s, const char *text, size_t len, char *error, size_t cap) {
+/* Apply one line of a settings file. The line is modified. */
+static bool parse_line(ClSettings *s, char *line, bool *seen, bool *version) {
+    char *p = trim(line);
+    if (!*p || *p == '#' || *p == ';') return true;
+    char *eq = strchr(p, '=');
+    if (!eq) return false;
+    *eq = 0;
+    const char *key = trim(p), *value = trim(eq + 1);
+    if (!strcmp(key, "version")) {
+        if (*version || strcmp(value, "1")) return false;
+        *version = true;
+        return true;
+    }
+    size_t i;
+    for (i = 0; i < OG_ARRAY_LEN(defs); i++)
+        if (!strcmp(defs[i].name, key)) break;
+    if (i == OG_ARRAY_LEN(defs) || seen[i]) return false;
+    const ClSettingDef *d = &defs[i];
+    char *dst = (char *)s + d->offset;
+    if (d->type == CL_SET_STRING) {
+        if (!og_text_valid(value, d->size, true) || !og_copy(dst, d->size, value)) return false;
+    } else {
+        long long v;
+        if (d->type == CL_SET_BOOL && (!strcmp(value, "true") || !strcmp(value, "false")))
+            v = !strcmp(value, "true");
+        else if (!cl_parse_int(value, d->min, d->max, &v)) return false;
+        int n = (int)v;
+        memcpy(dst, &n, sizeof(n));
+    }
+    seen[i] = true;
+    return true;
+}
+
+/* With skip, a line that this version cannot use is reported but does not
+ * reject the rest of the file. */
+static bool parse(ClSettings *s, const char *text, size_t len, bool skip, char *error, size_t cap) {
     if (error && cap) error[0] = 0;
     if (len > 65536 || memchr(text, 0, len)) {
         if (error) snprintf(error, cap, "Configuration is too large or contains NUL bytes");
@@ -207,66 +242,60 @@ bool cl_settings_parse(ClSettings *s, const char *text, size_t len, char *error,
     bool seen[OG_ARRAY_LEN(defs)] = {false};
     bool version = false;
     size_t pos = 0;
-    unsigned line = 0;
-    while (pos < len) {
+    unsigned line = 0, bad = 0;
+    while (pos < len && (skip || !bad)) {
         size_t end = pos;
         while (end < len && text[end] != '\n') end++;
         line++;
         char buf[1024];
-        if (end - pos >= sizeof(buf)) goto bad;
-        memcpy(buf, text + pos, end - pos);
-        buf[end - pos] = 0;
+        bool ok = end - pos < sizeof(buf);
+        if (ok) {
+            memcpy(buf, text + pos, end - pos);
+            buf[end - pos] = 0;
+            ok = parse_line(&t, buf, seen, &version);
+        }
+        if (!ok && !bad) bad = line;
         pos = end + 1;
-        char *p = trim(buf);
-        if (!*p || *p == '#' || *p == ';') continue;
-        char *eq = strchr(p, '=');
-        if (!eq) goto bad;
-        *eq = 0;
-        char *key = trim(p), *value = trim(eq + 1);
-        if (!strcmp(key, "version")) {
-            if (version || strcmp(value, "1")) goto bad;
-            version = true;
-            continue;
-        }
-        size_t i;
-        for (i = 0; i < OG_ARRAY_LEN(defs); i++)
-            if (!strcmp(defs[i].name, key)) break;
-        if (i == OG_ARRAY_LEN(defs) || seen[i]) goto bad;
-        seen[i] = true;
-        const ClSettingDef *d = &defs[i];
-        char *dst = (char *)&t + d->offset;
-        if (d->type == CL_SET_STRING) {
-            if (!og_text_valid(value, d->size, true) || !og_copy(dst, d->size, value)) goto bad;
-        } else {
-            long long v;
-            if (d->type == CL_SET_BOOL && (!strcmp(value, "true") || !strcmp(value, "false")))
-                v = !strcmp(value, "true");
-            else if (!cl_parse_int(value, d->min, d->max, &v)) goto bad;
-            int n = (int)v;
-            memcpy(dst, &n, sizeof(n));
-        }
     }
-    if (!version) goto bad;
+    if (bad || !version) {
+        if (error) snprintf(error, cap, "Invalid configuration at line %u", bad ? bad : line);
+        if (!skip) return false;
+    }
     if (!cl_settings_validate(&t)) {
         if (error) snprintf(error, cap, "Configuration contains conflicting controls or invalid resource limits");
-        return false;
+        if (!skip) return false;
+        /* Keep the previous values of all settings that can conflict. */
+        memcpy(t.keys, s->keys, sizeof(t.keys));
+        memcpy(t.relay_address, s->relay_address, sizeof(t.relay_address));
+        t.ram_mb = s->ram_mb;
+        t.contribution_memory = s->contribution_memory;
+        if (!cl_settings_validate(&t)) return false;
     }
     *s = t;
     return true;
-bad:
-    if (error) snprintf(error, cap, "Invalid configuration at line %u", line);
-    return false;
 }
 
-bool cl_settings_load(ClSettings *s, const char *path, char *error, size_t cap) {
+static bool load(ClSettings *s, const char *path, bool skip, char *error, size_t cap) {
     uint8_t *data = NULL; size_t len = 0;
     if (!og_file_read(path, &data, &len, 65536)) {
         if (error) snprintf(error, cap, "Could not read configuration");
         return false;
     }
-    bool ok = cl_settings_parse(s, (const char *)data, len, error, cap);
+    bool ok = parse(s, (const char *)data, len, skip, error, cap);
     og_free(data);
     return ok;
+}
+
+bool cl_settings_parse(ClSettings *s, const char *text, size_t len, char *error, size_t cap) {
+    return parse(s, text, len, false, error, cap);
+}
+
+bool cl_settings_load(ClSettings *s, const char *path, char *error, size_t cap) {
+    return load(s, path, false, error, cap);
+}
+
+bool cl_settings_load_saved(ClSettings *s, const char *path, char *error, size_t cap) {
+    return load(s, path, true, error, cap);
 }
 
 bool cl_settings_save(const ClSettings *s, const char *path) {

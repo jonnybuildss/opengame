@@ -129,6 +129,19 @@ release can write, to meet the current minimum security level, and to have
 overlapping protocol compatibility. The client backs up and converts saves
 before switching. If a save cannot be converted, rollback is refused.
 
+### What older copies rely on
+
+The copy that a player downloaded stays their launcher: it looks for updates and
+starts the newest installed version for as long as the player keeps it. It can
+no longer be changed, so every new version must keep:
+
+- the names of the release downloads and the manifest format, including its
+  limits of 32 files and 128 MiB per release;
+- the layout of the managed installation and the format of `active`;
+- the `--managed-child` option, which older copies use to start newer versions;
+- the names and meaning of the update settings in `settings.cfg`. Older copies
+  skip settings that they do not know, so new ones can be added freely.
+
 ## Discovery, caching, and scheduling
 
 The default source is:

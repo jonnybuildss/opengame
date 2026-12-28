@@ -212,9 +212,16 @@ static void server_stop(Server *s) {
     for (size_t i = 0; i < s->silent_count; i++) test_close(s->silent[i]);
 }
 
-static const char *player_settings = "";
+static const char *player_settings = "version=1\n"; /* content of settings.cfg */
 
-/* Start a server and point the settings in the data directory at it. */
+static void write_file(const char *data, const char *name, const char *text) {
+    char path[UP_PATH];
+    CHECK(up_join(path, sizeof(path), data, name));
+    CHECK(og_file_write_atomic(path, text, strlen(text), false));
+}
+
+/* Start a server and make the game use it. Its address is in the second file that
+ * the game reads, so that it counts even if the game rejects settings.cfg. */
 static void server_start(Server *s, const Release *release, ServerMode mode, const char *data) {
     memset(s, 0, sizeof(*s));
     s->release = release;
@@ -232,11 +239,12 @@ static void server_start(Server *s, const Release *release, ServerMode mode, con
     s->thread = og_thread_start(serve, s);
     CHECK(s->thread);
 
-    char path[UP_PATH], settings[128];
-    int n = snprintf(settings, sizeof(settings), "version=1\nupdate_source=http://127.0.0.1:%u\n%s",
-                     (unsigned)ntohs(a.sin_port), player_settings);
-    CHECK(up_join(path, sizeof(path), data, "settings.cfg"));
-    CHECK(og_file_write_atomic(path, settings, (size_t)n, false));
+    char live[UP_PATH], source[128];
+    CHECK(up_join(live, sizeof(live), data, "live") && og_mkdirs(live));
+    snprintf(source, sizeof(source), "version=1\nupdate_source=http://127.0.0.1:%u\n",
+             (unsigned)ntohs(a.sin_port));
+    write_file(live, "client.cfg", source);
+    write_file(data, "settings.cfg", player_settings);
 }
 
 /* ---------- Running the game ---------- */
@@ -407,7 +415,7 @@ static void test_late(const Release *r, const char *data, const char *install) {
     char active[UP_PATH];
     CHECK(up_join(active, sizeof(active), install, "active"));
     puts("the server answers late");
-    player_settings = "download_kbps=100000\n"; /* keep the wait at the main menu short */
+    player_settings = "version=1\ndownload_kbps=100000\n"; /* keep the wait at the main menu short */
     server_start(&s, r, SERVER_LATE, data);
     test_setenv("OG_TEST_QUIT_FILE", active);
     expect_version(data, install, false);
@@ -418,11 +426,21 @@ static void test_late(const Release *r, const char *data, const char *install) {
     expect_version(data, install, true);
 }
 
-/* At 1 KB/s the game stops waiting before it has downloaded anything. */
-static void test_limited(const Release *r, const char *data, const char *install) {
+/* The player's settings decide, also after a newer version has saved them. */
+static void test_settings(const Release *r, const char *data, const char *install) {
     Server s;
+    char exe[4096];
+    puts("the player turned updates off in a newer version");
+    player_settings = "version=1\nadded_later=1\nrender_distance=9999\nauto_update=0\n";
+    server_start(&s, r, SERVER_WORKS, data);
+    expect_version(data, install, false);
+    CHECK(!find_event("update-opened", exe, sizeof(exe)));
+    CHECK(!installed(install, r));
+    server_stop(&s);
+    CHECK(!s.first);
+    /* At 1 KB/s the game stops waiting before it has downloaded anything. */
     puts("the player chose a low speed limit");
-    player_settings = "download_kbps=1\n";
+    player_settings = "version=1\ndownload_kbps=1\n";
     server_start(&s, r, SERVER_WORKS, data);
     expect_version(data, install, false);
     CHECK(!installed(install, r));
@@ -454,7 +472,7 @@ static void test_player(const Release *r, const char *data, const char *install)
 
 int main(int argc, char **argv) {
     if (argc != 3) {
-        fprintf(stderr, "Usage: test_launch <game> updates|relative|unavailable|late|limited|player\n");
+        fprintf(stderr, "Usage: test_launch <game> updates|relative|unavailable|late|settings|player\n");
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -492,7 +510,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[2], "updates")) test_updates(&r, data, install);
     else if (!strcmp(argv[2], "unavailable")) test_unavailable(&r, data, install);
     else if (!strcmp(argv[2], "late")) test_late(&r, data, install);
-    else if (!strcmp(argv[2], "limited")) test_limited(&r, data, install);
+    else if (!strcmp(argv[2], "settings")) test_settings(&r, data, install);
     else if (!strcmp(argv[2], "player")) test_player(&r, data, install);
     else CHECK(!"unknown scenario");
 

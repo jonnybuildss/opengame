@@ -204,8 +204,11 @@ void load_config_layer(App *a, int layer, const char *path) {
         }
     }
     char error[160];
-    if (!cl_settings_load(&a->settings, path, error, sizeof(error)))
-        app_notice(a, "Configuration rejected (%.80s): %.90s", path, error);
+    bool saved = layer == 1; /* settings.cfg; people write the other files */
+    bool ok = saved ? cl_settings_load_saved(&a->settings, path, error, sizeof(error))
+                    : cl_settings_load(&a->settings, path, error, sizeof(error));
+    if (!ok) app_notice(a, "Configuration rejected (%.80s): %.90s", path, error);
+    else if (error[0]) app_notice(a, "Some saved settings were skipped: %.90s", error);
 }
 
 void app_reload(App *a, bool force) {
