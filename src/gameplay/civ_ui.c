@@ -1599,6 +1599,22 @@ void civ_render(App *a, OgVec3 feet) {
         cl_renderer_mesh(&a->renderer, &u->builds[b->kind], p, b->turn * 1.5708f, &a->assets.materials, false);
     }
 
+    /* People relaxing in nearby parks. */
+    int32_t bx = (int32_t)floor(feet.x / 80), bz = (int32_t)floor(feet.z / 80);
+    for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+        if (!og_city_block(bx + dx, bz + dz) || !og_city_park(w->seed, bx + dx, bz + dz)) continue;
+        int crowd = a->renderer.night > .5f ? 2 : 6;
+        for (int i = 0; i < crowd; i++) {
+            double ph = t * .08 + i * 1.3;
+            double along = (i < 3 ? 25 : 55) + sin(ph) * 8;
+            bool xaxis = i & 1;
+            OgVec3 p = {(bx + dx) * 80 + (xaxis ? along : 40 + (i - 3) * .4), OG_CITY_GROUND + .04,
+                        (bz + dz) * 80 + (xaxis ? 40 + (i - 3) * .4 : along)};
+            float dir = cos(ph) > 0 ? 0 : 3.14159f;
+            person_at(a, (unsigned)(i + 1), p, xaxis ? 1.5708f - dir : dir, t * 4 + (float)i);
+        }
+    }
+
     /* Wildlife wanders the countryside on a fixed grid. */
     int32_t gx = (int32_t)floor(feet.x / 64), gz = (int32_t)floor(feet.z / 64);
     for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
