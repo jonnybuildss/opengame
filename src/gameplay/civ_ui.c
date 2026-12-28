@@ -756,6 +756,7 @@ void civ_menu(App *a) {
         if (ui_button(a, "Race through checkpoints")) { activity_start(a, 1); return; }
         if (ui_button(a, "Patrol the city")) { activity_start(a, 3); return; }
         if (ui_button(a, "Courier rush")) { activity_start(a, 4); return; }
+        if (ui_button(a, "Haul freight to another country")) { activity_start(a, 5); return; }
         if (u->activity && ui_button(a, "Stop current activity")) { u->activity = 0; a->city.waypoint = false; return; }
         uint32_t q = quantity(a);
         if (act(a, "Play at the casino", CIV_OP_CASINO, 0, 0, OG_MIN(q, 5000u))) return;
@@ -1030,16 +1031,22 @@ static OgVec3 random_corner(App *a, int salt) {
 
 static void activity_next(App *a) {
     CivUI *u = &a->civ;
-    u->activity_goal = random_corner(a, u->activity_step);
+    if (u->activity == 6) {
+        int here = og_country_at(a->body.position.x, a->body.position.z);
+        int to = (here + 1 + (int)(a->now) % (OG_COUNTRIES - 1)) % OG_COUNTRIES;
+        double x, z;
+        og_country_center(to, &x, &z);
+        u->activity_goal = (OgVec3){x, OG_CITY_GROUND, z};
+    } else u->activity_goal = random_corner(a, u->activity_step);
     a->city.waypoint = true;
     a->city.waypoint_pos = u->activity_goal;
-    static const char *const names[] = {"Taxi destination", "Race checkpoint", "", "Patrol point", "Rush drop-off"};
+    static const char *const names[] = {"Taxi destination", "Race checkpoint", "", "Patrol point", "Rush drop-off", "Freight destination"};
     og_copy(a->city.waypoint_name, sizeof(a->city.waypoint_name), names[u->activity - 1]);
 }
 
 static void activity_start(App *a, int kind) {
     CivUI *u = &a->civ;
-    static const double limit[] = {150, 180, 0, 240, 200};
+    static const double limit[] = {150, 180, 0, 240, 200, 600};
     u->activity = kind + 1;
     u->activity_step = 0;
     u->activity_end = a->now + limit[kind];
@@ -1125,13 +1132,13 @@ static void activities_tick(App *a, double dt) {
     OgVec3 me = a->body.position;
     if (u->activity) {
         int kind = u->activity - 1;
-        static const int steps[] = {1, 5, 0, 4, 3};
+        static const int steps[] = {1, 5, 0, 4, 3, 1};
         if (a->now > u->activity_end) {
             u->activity = 0;
             a->city.waypoint = false;
             app_notice(a, "Time ran out.");
         } else if (hypot(me.x - u->activity_goal.x, me.z - u->activity_goal.z) < 10) {
-            if ((kind == 0 || kind == 1) && !a->city.driving) {
+            if ((kind == 0 || kind == 1 || kind == 5) && !a->city.driving) {
                 app_notice(a, "You need to be driving for this.");
             } else if (++u->activity_step >= steps[kind]) {
                 u->activity = 0;
@@ -1190,6 +1197,8 @@ void civ_tick(App *a, double dt) {
             og_body_init(&a->body, p);
             a->body.grounded = true;
             a->previous_position = p;
+            if (u->activity) { u->activity = 0; a->city.waypoint = false; }
+            u->battle = u->soccer = u->police_active = u->pet_placed = false;
             memset(a->city.pedestrians, 0, sizeof(a->city.pedestrians));
             memset(a->city.traffic, 0, sizeof(a->city.traffic));
             app_notice(a, "Welcome to %s, %s.", w->civ->countries[u->travel_to - 1].capital,

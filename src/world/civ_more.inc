@@ -841,8 +841,8 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
     }
     case CIV_OP_ACTIVITY: {
         /* Rewards for street activities: 0 taxi fare, 1 race, 2 soccer goal, 3 patrol, 4 courier rush. */
-        static const uint32_t reward[] = {40, 150, 20, 60, 80};
-        if (a->x < 0 || a->x > 4) NO("Unknown activity");
+        static const uint32_t reward[] = {40, 150, 20, 60, 80, 400};
+        if (a->x < 0 || a->x > 5) NO("Unknown activity");
         if (p->cooldown >= 8) NO("You have done enough activities today");
         p->cooldown++;
         earn(p, here, local(c, here, reward[a->x]));
