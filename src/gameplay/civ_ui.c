@@ -1229,6 +1229,20 @@ void civ_hud(App *a) {
         }
         if (n->weather == 3 && fmod(a->now, 7.0) < .08) ui_rect(ui, 0, 0, vw, vh, 0xffffff, 70);
     } else if (n->weather == 4) ui_rect(ui, 0, 0, vw, vh, 0xffa040, 18);
+    for (int k = 0; k < OG_SITE_COUNT; k++) {
+        OgSite s;
+        og_site(here, k, &s);
+        double d = hypot(s.x - a->body.position.x, s.z - a->body.position.z);
+        if (d > 200 || d < s.half) continue;
+        float sx, sy;
+        if (cl_renderer_project(&a->renderer, (OgVec3){s.x, OG_CITY_GROUND + 16, s.z}, &sx, &sy)) {
+            const char *label = og_site_name(k);
+            int tw = ui_text_width(ui, label, 1.3f);
+            int x = (int)(sx / ui->scale), y = (int)(sy / ui->scale);
+            ui_round(ui, x - tw / 2 - 6, y - 4, tw + 12, 20, 5, 0x111b26, 180);
+            ui_text(ui, x - tw / 2, y, label, 0xffffff, 1.3f);
+        }
+    }
     if (a->civ.battle) {
         ui_rect(ui, vw / 2 - 6, vh / 2, 13, 1, 0xffffff, 220);
         ui_rect(ui, vw / 2, vh / 2 - 6, 1, 13, 0xffffff, 220);

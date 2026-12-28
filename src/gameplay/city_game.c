@@ -904,6 +904,15 @@ static void draw_minimap(App *a,int x,int y,int size) {
             ui_rect(u,x+size/2+mx-1,y+size/2+my-1,3,3,0xe8e8e8,256);
     }
     int cx=x+size/2,cy=y+size/2;
+    if (w->civ && w->civ->rng) {
+        for (int i=0;i<CIV_BUILDS;i++) {
+            const CivBuild *b=&w->civ->builds[i];
+            if (!b->active) continue;
+            double dx=b->x-p.x,dz=b->z-p.z;
+            int mx=(int)((dx*rx+dz*rz)/scale),my=(int)(-(dx*fx+dz*fz)/scale);
+            if (abs(mx)<size/2-3 && abs(my)<size/2-3) ui_rect(u,cx+mx-2,cy+my-2,5,5,0xff9f40,256);
+        }
+    }
     ui_rect(u,cx-4,cy-4,9,9,0x101820,256);
     ui_rect(u,cx-2,cy-3,5,6,0x45c8ff,256);
     ui_rect(u,cx-1,cy-6,3,4,0xffffff,256);

@@ -580,6 +580,28 @@ static void simulate_government(OgWorld *w, int ci) {
     strength = OG_CLAMP(strength, 300, 2500);
     if (ci != 0) n->rate = (uint16_t)OG_CLAMP(((int)n->rate * 19 + strength) / 20, 200, 3000);
 
+    if (n->ruler == CIV_NONE && c->day % 7 == (uint32_t)ci % 7) {
+        /* Computer-run governments respond to their country's needs. */
+        uint32_t cost = local(c, ci, 8000);
+        if (n->treasury > cost * 10) {
+            uint8_t *fields[] = {&n->education, &n->health, &n->infrastructure, &n->culture_level, &n->tech, &n->stability};
+            int low = 0;
+            for (int k = 1; k < 6; k++) if (*fields[k] < *fields[low]) low = k;
+            n->treasury -= cost;
+            *fields[low] = adj(*fields[low], 4);
+        }
+        if (n->debt && n->tax < 40) n->tax++;
+        else if (!n->debt && n->approval < 40 && n->tax > 8) n->tax--;
+        if (n->inflation > 80 && n->interest < 15) n->interest++;
+        else if (n->inflation < 15 && n->interest > 1) n->interest--;
+        bool at_war = false;
+        for (int k = 0; k < OG_COUNTRIES; k++) if (n->relation[k] == CIV_REL_WAR) at_war = true;
+        if (at_war && n->treasury > local(c, ci, 20000) && n->army < 100000) {
+            n->treasury -= local(c, ci, 10000);
+            n->army += 500;
+        }
+    }
+
     if (n->election_in) n->election_in--;
     if (!n->election_in) {
         n->election_in = 60;
