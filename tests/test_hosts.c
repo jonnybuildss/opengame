@@ -201,7 +201,7 @@ static void open_town(Town *t, int guests, bool saved) {
         folder_of(t, i, dir);
         og_persistence_delete(dir);
     }
-    t->start = og_world_new();
+    t->start = (OgWorld *)og_calloc(1, sizeof(OgWorld));
     if (!t->start || !og_world_init(t->start, "Test world", 98765, &t->id[OWNER])) exit(1);
     t->start->access = OG_ACCESS_PUBLIC;
     host(t, OWNER, t->start, saved);
@@ -1240,6 +1240,7 @@ static void run(void *arg) {
 
 int main(int argc, char **argv) {
     int failed = 0, total = 0;
+    size_t memory = og_mem_stats().current;
     for (size_t i = 0; i < OG_ARRAY_LEN(scenes); i++) {
         if (argc > 1 && strcmp(argv[1], scenes[i].name)) continue;
         scenes[i].thread = og_thread_start(run, &scenes[i]);
@@ -1252,6 +1253,11 @@ int main(int argc, char **argv) {
                scenes[i].took);
         failed += scenes[i].failures;
         total += scenes[i].checks;
+    }
+    size_t left = og_mem_stats().current - memory;
+    if (left) {
+        printf("%zu bytes were not returned\n", left);
+        failed++;
     }
     printf("hosts: %d checks, %d failures\n", total, failed);
     return failed || !total;
