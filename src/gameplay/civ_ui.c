@@ -280,6 +280,11 @@ void civ_menu(App *a) {
         if (act(a, "Buy", CIV_OP_BUY, u->good, 0, q)) return;
         if (act(a, "Sell", CIV_OP_SELL, u->good, 0, OG_MIN(q, (uint32_t)p->goods[u->good]))) return;
         if (act(a, "Sell all goods", CIV_OP_SELL_ALL, 0, 0, 0)) return;
+        if (n->stock[u->good] <= 1500 && act(a, "Fulfill a government contract", CIV_OP_GOV_CONTRACT, u->good, 0,
+                                              OG_MIN(q, (uint32_t)p->goods[u->good]))) return;
+        u->country = OG_CLAMP(u->country, 0, OG_COUNTRIES - 1);
+        pick(a, "Import from", &u->country, OG_COUNTRIES, c->countries[u->country].name);
+        if (act(a, "Import these goods", CIV_OP_IMPORT, u->country, u->good, q)) return;
         ui_label(a, "Food price over the last 24 days");
         {
             AppUI *ui = &a->ui;
@@ -576,6 +581,7 @@ void civ_menu(App *a) {
         if (act(a, "Gather resources here", CIV_OP_GATHER, 0, 0, 0)) return;
         if (act(a, "Forage for food", CIV_OP_FORAGE, 0, 0, 0)) return;
         if (act(a, "Fish", CIV_OP_FISH, 0, 0, 0)) return;
+        if (p->goods[CIV_VEHICLES] && act(a, "Recycle a vehicle", CIV_OP_RECYCLE, 0, 0, 0)) return;
         static const char *const recipes[] = {
             "2 Ore + 1 Fuel", "2 Food", "2 Steel + 1 Fuel", "2 Steel + 1 Electronics",
             "2 Food + 1 Fuel", "2 Steel + 1 Electronics"
@@ -1291,6 +1297,12 @@ void civ_hud(App *a) {
         ui_text(ui, x + 12, y + 6, F("%u %s", (unsigned)p->wallet[here], n->code), 0x8de3a5, 1.3f);
         ui_text(ui, x + 12, y + 24, F("%s  HP %u", og_civ_job(p->job), p->health), 0xdce5ed, 1.1f);
         if (p->hunger < 25) ui_text(ui, x + 12, y + 46, "You are hungry", 0xffa060, 1.2f);
+        if (p->quest) {
+            const char *q = F("Contract: %s (%u)", og_civ_quest(p->quest), p->quest_amount);
+            int tw = ui_text_width(ui, q, 1.1f);
+            ui_round(ui, vw - tw - 28, y + 64, tw + 16, 20, 5, 0x111b26, 190);
+            ui_text(ui, vw - tw - 20, y + 69, q, 0xffd96b, 1.1f);
+        }
     }
 }
 

@@ -347,6 +347,40 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         o->stability = adj(o->stability, -5);
         return true;
     }
+    case CIV_OP_GOV_CONTRACT: {
+        if (a->x < 0 || a->x >= CIV_GOODS || !amt || amt > p->goods[a->x]) NO("You do not have those goods");
+        if (n->stock[a->x] > 1500) NO("The government has enough of those goods");
+        uint64_t value = (uint64_t)n->price[a->x] * amt;
+        if (value > n->treasury) NO("The government cannot pay for this");
+        n->treasury -= (uint32_t)value;
+        n->stock[a->x] = OG_MIN(STOCK_MAX, n->stock[a->x] + amt);
+        p->goods[a->x] = (uint16_t)(p->goods[a->x] - amt);
+        earn(p, here, value);
+        p->reputation = adj(p->reputation, 1);
+        return true;
+    }
+    case CIV_OP_IMPORT: {
+        if (a->x < 0 || a->x >= OG_COUNTRIES || a->x == here || a->y < 0 || a->y >= CIV_GOODS || !amt) NO("Invalid import");
+        CivCountry *o = &c->countries[a->x];
+        if (n->relation[a->x] == CIV_REL_WAR || (n->sanctions & (1u << a->x))) NO("Trade with that country is blocked");
+        if (o->stock[a->y] < amt) NO("That country does not have enough stock");
+        if (p->goods[a->y] + amt > 5000) NO("You cannot carry that much");
+        uint64_t foreign = (uint64_t)o->price[a->y] * amt;
+        uint64_t cost = og_civ_convert(c, a->x, here, (uint32_t)OG_MIN(foreign, (uint64_t)MONEY_MAX));
+        cost += cost * (15u + n->tariff) / 100;
+        if (!spend(p, here, cost)) NO("Not enough local currency");
+        o->stock[a->y] -= amt;
+        p->goods[a->y] = (uint16_t)(p->goods[a->y] + amt);
+        return true;
+    }
+    case CIV_OP_RECYCLE:
+        if (p->goods[CIV_VEHICLES] < 1) NO("You need a vehicle to recycle");
+        if (p->goods[CIV_STEEL] > 4990 || p->goods[CIV_ELECTRONICS] > 4990) NO("You cannot carry more");
+        p->goods[CIV_VEHICLES]--;
+        p->goods[CIV_STEEL]++;
+        p->goods[CIV_ELECTRONICS]++;
+        n->pollution = adj(n->pollution, -1);
+        return true;
     default:
         NO("Unknown action");
     }
