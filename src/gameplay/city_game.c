@@ -809,7 +809,11 @@ static uint32_t map_color(const OgWorld *w,double x,double z) {
             static const uint32_t colors[OG_SITE_COUNT]={0xa89a4a,0x7a6a5a,0x8a6a60,0x3f8f4f,0x6a6f5a};
             return colors[site.kind];
         }
-        return 0x526f4b;
+        static const uint32_t land[OG_COUNTRIES]={0x526f4b,0xc8d0d8,0x4f7a5a,0xc2a86a,0x3d5e3a,
+                                                  0x526f4b,0x4f7a5a,0x6a7058,0xc2a86a};
+        int country=og_country_at(x,z);
+        if ((country==2 || country==6) && og_base_height(w->seed,(int32_t)floor(x),(int32_t)floor(z))<0) return 0x3a6a9a;
+        return land[country];
     }
     double rx=fabs(og_city_road_offset(x)),rz=fabs(og_city_road_offset(z));
     if (rx<10 || rz<10) return 0x8b9298;

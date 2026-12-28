@@ -428,6 +428,13 @@ static void building(const Build *b, const OgBuilding *d, bool low) {
     float w=d->width*.5f, depth=d->depth, h=d->height;
     static const uint8_t walls[]={CL_CREAM,CL_TERRACOTTA,CL_CONCRETE,CL_BROWN,CL_WHITE,CL_RED};
     uint8_t wall=walls[(d->hash>>36)%6];
+    int country=og_country_at(d->x,d->z);
+    static const uint8_t regional[OG_COUNTRIES][3]={
+        {CL_CREAM,CL_TERRACOTTA,CL_CONCRETE},{CL_BROWN,CL_CONCRETE,CL_DARK},{CL_WHITE,CL_RED,CL_CREAM},
+        {CL_ORANGE,CL_CREAM,CL_TERRACOTTA},{CL_GREEN,CL_BROWN,CL_CREAM},{CL_CONCRETE,CL_RED,CL_BROWN},
+        {CL_TEAL,CL_WHITE,CL_BLUE},{CL_TERRACOTTA,CL_BROWN,CL_ORANGE},{CL_WHITE,CL_YELLOW,CL_CREAM}
+    };
+    if (country) wall=regional[country][(d->hash>>36)%3];
     uint8_t ac=accent(d);
     uint8_t glass=(d->hash>>40)%3==0?CL_GLASS_TEAL:(d->hash>>40)%3==1?CL_GLASS_BLUE:CL_GLASS_DARK;
 
@@ -594,6 +601,22 @@ static void building(const Build *b, const OgBuilding *d, bool low) {
         bx(b,w-.2f,h,0,w,h+.65f,depth,wall);
     }
     float roof=h;
+    if (country && d->type!=OG_BLD_OFFICE && !low) {
+        /* Regional roof styles. */
+        if (country%3==1) {
+            for (int s=0;s<4;s++) {
+                float in=(float)(s+1)*1.2f;
+                if (in>=w || in*2>=depth) break;
+                bx(b,-w+in,roof+(float)s*.8f,in,w-in,roof+(float)(s+1)*.8f,depth-in,country==4?CL_GREEN:CL_TERRACOTTA);
+            }
+            return;
+        }
+        if (country%3==2) {
+            ellipsoid(b,vec(0,roof,depth*.5f),vec(OG_MIN(w,depth*.5f)*.7f,3,OG_MIN(w,depth*.5f)*.7f),10,4,
+                      country==8?CL_YELLOW:CL_TEAL,128);
+            return;
+        }
+    }
     bx(b,-3,roof,depth*.5f-2,0,roof+1.5f,depth*.5f+1,CL_SILVER);
     bx(b,2,roof,depth*.5f+1,4.5f,roof+1.1f,depth*.5f+3,CL_CONCRETE);
     if (d->type==OG_BLD_APARTMENT && (d->hash&2)) {
