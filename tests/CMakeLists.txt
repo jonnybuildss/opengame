@@ -7,6 +7,7 @@ endfunction()
 
 og_add_test(test_core test_core.c)
 og_add_test(test_hostile_data test_hostile_data.c)
+og_add_test(test_hostile_net test_hostile_net.c)
 
 foreach(fragment platform client multiplayer updates launch)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${fragment}.cmake")

@@ -91,12 +91,6 @@ static uint8_t *exact(const void *data, size_t len) {
     return copy;
 }
 
-static void put_hash(OgWriter *w) {
-    uint8_t hash[32];
-    og_hash(hash, w->data, w->len);
-    og_put(w, hash, 32);
-}
-
 /* ---------- A world that holds a bit of everything ---------- */
 
 enum { P_OWNER, P_ADMIN, P_MODERATOR, P_MEMBER, P_VISITOR, P_BANNED, P_COUNT };

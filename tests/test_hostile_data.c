@@ -189,6 +189,12 @@ static void make_save(void) {
     CHECK(og_list_dir(dir, store_file, NULL));
 }
 
+static void put_hash(OgWriter *w) {
+    uint8_t hash[32];
+    og_hash(hash, w->data, w->len);
+    og_put(w, hash, 32);
+}
+
 /* One damaged file may cost the newest changes, but never the world. */
 static void part_save(void) {
     char dir[] = FOLDER "/save", path[256];
