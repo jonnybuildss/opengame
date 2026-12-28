@@ -47,7 +47,14 @@ trap 'exit 1' HUP INT TERM
 
 # Limit access to the imported private key to codesign and discard it promptly.
 password=$(openssl rand -hex 32)
+# codesign also uses the user search list when it builds the certificate chain.
+search=("$keychain")
+while IFS= read -r existing; do
+    [[ -z $existing ]] || search+=("$existing")
+done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"$//')
 security create-keychain -p "$password" "$keychain"
+security list-keychains -d user -s "${search[@]}"
+security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
 printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 -D > "$work/signing.p12"
 security import "$work/signing.p12" -f pkcs12 -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" \
@@ -58,7 +65,7 @@ unset password MACOS_CERTIFICATE_PASSWORD MACOS_CERTIFICATE_P12_BASE64
 identity=$(security find-identity -v -p codesigning "$keychain" |
     awk -v team="$APPLE_TEAM_ID" '/"Developer ID Application: / && index($0, "(" team ")\"") {print $2}')
 [[ $identity =~ ^[[:xdigit:]]{40}$ ]] || fail 'Expected one Developer ID Application identity for this team'
-codesign --force --keychain "$keychain" --sign "$identity" --timestamp --options runtime "$app"
+codesign --force --sign "$identity" --timestamp --options runtime "$app"
 security delete-keychain "$keychain"
 codesign --verify --deep --strict --all-architectures "$app"
 

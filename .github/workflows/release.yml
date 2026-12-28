@@ -74,7 +74,7 @@ jobs:
         with:
           name: macos-signing-input
           path: build/packages/OpenGame-macos.zip
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   sign:
