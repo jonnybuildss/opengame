@@ -627,7 +627,7 @@ static void receive_error(OgSession *s, const Route *route, const uint8_t *data,
         s->stats.packets_rejected++;
         return;
     }
-    if (id == s->server_conn) {
+    if (id == s->server_conn && !session_was_host(s)) {
         if (code == 1 || code == 4 || code == 5) {
             s->incompatible = true;
             s->compat_result = code == 4 ? OG_COMPAT_NETWORK : code == 5 ? OG_COMPAT_SECURITY :

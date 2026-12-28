@@ -14,6 +14,15 @@ rollback, and selection among installed releases. Two separate processes of a
 signed build also connected to each other, and a build without its manifest
 was limited to single-player.
 
+## Host verification
+
+`test_hosts` plays scenes with up to four players whose connections it can cut. In
+the honest ones, computers sleep, games crash, groups lose each other, and the owner
+opens an old copy. In the dishonest ones, a modified game claims a running world,
+sends a forged one, or takes the ownership. Each scene checks that one coordinator
+remains, whose version that is, and what everybody finally sees. Run a single scene
+with `test_hosts NAME`.
+
 ## Update verification
 
 `test_launch` opens the complete game against a local update server. It replaces

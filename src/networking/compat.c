@@ -179,8 +179,10 @@ void compat_connected(OgSession *s, Conn *c) {
 static void reject_release(OgSession *s, Conn *c, OgCompatResult r) {
     s->stats.packets_rejected++;
     if (c->initiator && c->local_id == s->server_conn) {
-        s->incompatible = true;
-        s->compat_result = r;
+        if (!session_was_host(s)) {
+            s->incompatible = true;
+            s->compat_result = r;
+        }
         session_status(s, "%s", og_compat_message(r));
         net_drop(s, c, false);
         return;
@@ -459,11 +461,13 @@ bool compat_receive(OgSession *s, Conn *c, uint8_t type, OgReader *r, bool relia
         compat_get_info(r, &info);
         if (og_reader_done(r) && code > OG_COMPAT_OK && code <= OG_COMPAT_MISMATCH &&
             c->initiator && c->local_id == s->server_conn) {
-            s->incompatible = true;
-            s->compat_result = (OgCompatResult)code;
-            s->remote_release = info;
-            s->have_remote_release = true;
-            session_status(s, "%s", og_compat_message(s->compat_result));
+            if (!session_was_host(s)) {
+                s->incompatible = true;
+                s->compat_result = (OgCompatResult)code;
+                s->remote_release = info;
+                s->have_remote_release = true;
+            }
+            session_status(s, "%s", og_compat_message((OgCompatResult)code));
             net_drop(s, c, false);
         }
         return true;
