@@ -18,8 +18,9 @@
 #define OG_PROTOCOL_LEGACY 2
 #define OG_PROTOCOL_NETWORK 3
 #define OG_PROTOCOL_UPGRADE 4
+#define OG_PROTOCOL_CIV 5
 #define OG_PROTOCOL_MIN OG_PROTOCOL_LEGACY
-#define OG_PROTOCOL_MAX OG_PROTOCOL_UPGRADE
+#define OG_PROTOCOL_MAX OG_PROTOCOL_CIV
 #define OG_CONTENT_MIN 2
 #define OG_CONTENT_VERSION 2
 /* Default save format written to disk. Newer extensible formats can be read. */

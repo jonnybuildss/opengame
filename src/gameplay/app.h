@@ -8,7 +8,7 @@ typedef enum {
     SCR_MAIN, SCR_CREATE, SCR_LOAD, SCR_PLAY, SCR_PAUSE, SCR_SETTINGS,
     SCR_CONTROLS, SCR_MULTIPLAYER, SCR_PLAYERS, SCR_RESOURCES, SCR_UPDATES,
     SCR_SAVES, SCR_IDENTITY, SCR_INVENTORY, SCR_CHAT, SCR_CONFIRM,
-    SCR_MAP, SCR_PHONE, SCR_DIALOGUE
+    SCR_MAP, SCR_PHONE, SCR_DIALOGUE, SCR_CIV
 } AppScreen;
 
 typedef struct {
@@ -78,6 +78,20 @@ typedef struct {
     uint64_t seed;
     bool valid;
 } SavedWorld;
+
+typedef struct {
+    int page;
+    int country, good, company, industry, team, quantity, player;
+    char name[24];
+    int travel_to;
+    double travel_since;
+    uint32_t seen_day;
+    char seen_news[80];
+    bool world_map;
+    ClMesh flags[OG_COUNTRIES];
+    ClMesh ball;
+    bool meshes;
+} CivUI;
 
 enum { CONFIRM_NONE, CONFIRM_DELETE, CONFIRM_RESTORE_BACKUP, CONFIRM_BAN, CONFIRM_IDENTITY_RESTORE };
 
@@ -167,6 +181,7 @@ typedef struct {
     OgDiscovered discovered[OG_MAX_DISCOVERED];
     size_t discovered_count;
     CityGame city;
+    CivUI civ;
 
     OgLocalRelease local;
     OgSessionCompat compat;
@@ -185,6 +200,15 @@ typedef struct {
     char join_address[512];
     bool join_was_public;
 } App;
+
+void civ_menu(App *a);
+void civ_tick(App *a);
+void civ_hud(App *a);
+bool civ_send(App *a, uint8_t op, int x, int y, uint32_t amount);
+void civ_open(App *a, int page);
+void civ_world_map(App *a);
+void civ_render(App *a, OgVec3 feet);
+void civ_free(App *a);
 
 void app_init_compat(App *a);
 void app_attach_asset_check(App *a);

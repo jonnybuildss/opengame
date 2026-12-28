@@ -128,6 +128,8 @@ uint16_t compat_protocol_min(const OgSession *s) {
     if (s->network.signed_releases || strcmp(s->network.name, "opengame") ||
         s->release.min_security_level > 1)
         min = OG_MAX(min, (uint16_t)OG_PROTOCOL_NETWORK);
+    /* Civilization state needs protocol 5 on both sides. */
+    if (s->release.protocol_max >= OG_PROTOCOL_CIV) min = OG_MAX(min, (uint16_t)OG_PROTOCOL_CIV);
     if (s->policy.min_protocol) min = OG_MAX(min, s->policy.min_protocol);
     return min;
 }

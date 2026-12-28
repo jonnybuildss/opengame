@@ -8,20 +8,92 @@ uint64_t og_city_hash(uint64_t seed, int32_t x, int32_t z, uint64_t salt) {
     return og_mix64(og_mix64(seed ^ salt) ^ og_mix64(a + salt));
 }
 
+static const int8_t country_grid[OG_COUNTRIES][2] = {
+    {0, 0}, {1, 0}, {0, 1}, {-1, 0}, {0, -1}, {1, 1}, {-1, 1}, {-1, -1}, {1, -1}
+};
+
+void og_country_center(int country, double *x, double *z) {
+    country = OG_CLAMP(country, 0, OG_COUNTRIES - 1);
+    *x = (double)country_grid[country][0] * OG_COUNTRY_SIZE;
+    *z = (double)country_grid[country][1] * OG_COUNTRY_SIZE;
+}
+
+int og_country_at(double x, double z) {
+    double gx = floor((x + OG_COUNTRY_SIZE * .5) / OG_COUNTRY_SIZE);
+    double gz = floor((z + OG_COUNTRY_SIZE * .5) / OG_COUNTRY_SIZE);
+    int ix = (int)OG_CLAMP(gx, -1.0, 1.0), iz = (int)OG_CLAMP(gz, -1.0, 1.0);
+    for (int i = 0; i < OG_COUNTRIES; i++)
+        if (country_grid[i][0] == ix && country_grid[i][1] == iz) return i;
+    return 0;
+}
+
+int32_t og_city_origin(int32_t block) {
+    int32_t g = og_floor_div(block + OG_COUNTRY_BLOCKS / 2, OG_COUNTRY_BLOCKS);
+    return OG_CLAMP(g, -1, 1) * OG_COUNTRY_BLOCKS;
+}
+
+double og_city_center_axis(double c) {
+    double g = floor((c + OG_COUNTRY_SIZE * .5) / OG_COUNTRY_SIZE);
+    return OG_CLAMP(g, -1.0, 1.0) * OG_COUNTRY_SIZE;
+}
+
 bool og_city_block(int32_t bx, int32_t bz) {
+    bx -= og_city_origin(bx);
+    bz -= og_city_origin(bz);
     return bx >= OG_CITY_MIN && bx <= OG_CITY_MAX && bz >= OG_CITY_MIN && bz <= OG_CITY_MAX;
+}
+
+bool og_city_intersection(int32_t ix, int32_t iz) {
+    ix -= og_city_origin(ix);
+    iz -= og_city_origin(iz);
+    return ix >= OG_CITY_MIN && ix <= OG_CITY_MAX + 1 && iz >= OG_CITY_MIN && iz <= OG_CITY_MAX + 1;
+}
+
+void og_site(int country, int kind, OgSite *s) {
+    static const double offsets[OG_SITE_COUNT][2] = {
+        {520, 300}, {-520, 320}, {300, -540}, {-320, -540}, {560, -300}
+    };
+    double cx, cz;
+    og_country_center(country, &cx, &cz);
+    kind = OG_CLAMP(kind, 0, OG_SITE_COUNT - 1);
+    s->country = country;
+    s->kind = kind;
+    s->x = cx + offsets[kind][0];
+    s->z = cz + offsets[kind][1];
+    s->half = kind == OG_SITE_STADIUM ? 48.0f : 36.0f;
+}
+
+bool og_site_near(double x, double z, double margin, OgSite *out) {
+    int c = og_country_at(x, z);
+    for (int k = 0; k < OG_SITE_COUNT; k++) {
+        OgSite s;
+        og_site(c, k, &s);
+        if (fabs(x - s.x) <= s.half + margin && fabs(z - s.z) <= s.half + margin) {
+            if (out) *out = s;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *og_site_name(int kind) {
+    static const char *const names[OG_SITE_COUNT] = {"Farm", "Mine", "Factory", "Stadium", "Military base"};
+    return kind >= 0 && kind < OG_SITE_COUNT ? names[kind] : "Site";
 }
 
 bool og_city_park(uint64_t seed, int32_t bx, int32_t bz) {
     if (!og_city_block(bx, bz)) return false;
-    if ((bx == 1 && bz == 0) || (bx == -2 && bz == 1) || (bx == 2 && bz == -3) ||
-        (bx == -3 && bz == -2) || (bx == 0 && bz == 3) || (bx == 3 && bz == 2)) return true;
-    if (abs(bx) <= 1 && abs(bz) <= 1) return false;
+    int32_t lx = bx - og_city_origin(bx), lz = bz - og_city_origin(bz);
+    if ((lx == 1 && lz == 0) || (lx == -2 && lz == 1) || (lx == 2 && lz == -3) ||
+        (lx == -3 && lz == -2) || (lx == 0 && lz == 3) || (lx == 3 && lz == 2)) return true;
+    if (abs(lx) <= 1 && abs(lz) <= 1) return false;
     return og_city_hash(seed, bx, bz, 11) % 13 == 0;
 }
 
 bool og_city_contains(double x, double z) {
     double e = OG_CITY_EDGE + OG_SIDEWALK_OUTER;
+    x -= og_city_center_axis(x);
+    z -= og_city_center_axis(z);
     return x >= -e && x <= e && z >= -e && z <= e;
 }
 
@@ -36,7 +108,7 @@ double og_city_road_offset(double c) {
 
 bool og_city_country_road(double x, double z) {
     /* The two central avenues continue into the surrounding countryside. */
-    return fabs(x) < 4.0 || fabs(z) < 4.0;
+    return fabs(x - og_city_center_axis(x)) < 4.0 || fabs(z - og_city_center_axis(z)) < 4.0;
 }
 
 float og_city_inward_yaw(const OgBuilding *b) {
@@ -72,7 +144,7 @@ bool og_city_building(uint64_t seed, int32_t bx, int32_t bz, int slot, OgBuildin
     b->bx = bx; b->bz = bz; b->slot = slot; b->hash = h;
 
     unsigned pick = (unsigned)(h % 100);
-    int center = OG_MAX(abs(bx * 2 + 1), abs(bz * 2 + 1));
+    int center = OG_MAX(abs((bx - og_city_origin(bx)) * 2 + 1), abs((bz - og_city_origin(bz)) * 2 + 1));
     if (pick < 30) b->type = OG_BLD_APARTMENT;
     else if (pick < (center <= 3 ? 58u : 43u)) b->type = OG_BLD_OFFICE;
     else if (pick < 72) b->type = OG_BLD_SHOP;
@@ -345,15 +417,45 @@ static const BlockCollision *block_collision(uint64_t seed, int32_t bx, int32_t 
     return c;
 }
 
+int og_site_boxes(const OgSite *s, OgAABB out[OG_SITE_BOXES]) {
+    static const float layout[OG_SITE_COUNT][OG_SITE_BOXES][5] = {
+        /* x0, z0, x1, z1, height */
+        {{-34, -34, -20, -22, 8}, {22, -34, 28, -28, 14}, {22, 22, 34, 34, 5}},
+        {{-30, -30, -12, -14, 10}, {10, 10, 28, 26, 7}, {-6, -6, 6, 6, 18}},
+        {{-30, -20, 10, 20, 12}, {14, -20, 30, 0, 9}, {16, 8, 20, 12, 30}, {24, 8, 28, 12, 26}},
+        {{-40, -40, 40, -26, 9}, {-40, 26, 40, 40, 9}, {-46, -24, -36, 24, 7}, {36, -24, 46, 24, 7}},
+        {{-34, -34, 34, -33, 4}, {-34, 33, 34, 34, 4}, {-34, -33, -33, 33, 4},
+         {33, -33, 34, -6, 4}, {33, 6, 34, 33, 4}, {-26, -26, -8, -14, 5}, {-26, 14, -8, 26, 5},
+         {8, -24, 24, -12, 6}, {8, 12, 24, 24, 6}, {-3, -3, 3, 3, 12}}
+    };
+    int n = 0;
+    for (int i = 0; i < OG_SITE_BOXES; i++) {
+        const float *b = layout[s->kind][i];
+        if (b[4] <= 0) break;
+        out[n++] = (OgAABB){{s->x + b[0], OG_CITY_GROUND, s->z + b[1]},
+                            {s->x + b[2], OG_CITY_GROUND + b[4], s->z + b[3]}};
+    }
+    return n;
+}
+
 void og_city_visit(const OgWorld *w, OgAABB q, OgCityVisitor visit, void *user) {
-    if (q.max.x < -OG_CITY_EDGE - 20 || q.min.x > OG_CITY_EDGE + 20 ||
-        q.max.z < -OG_CITY_EDGE - 20 || q.min.z > OG_CITY_EDGE + 20) return;
-    int32_t x0 = (int32_t)floor(q.min.x / OG_CITY_BLOCK), x1 = (int32_t)floor(q.max.x / OG_CITY_BLOCK);
-    int32_t z0 = (int32_t)floor(q.min.z / OG_CITY_BLOCK), z1 = (int32_t)floor(q.max.z / OG_CITY_BLOCK);
-    x0 = OG_MAX(x0, OG_CITY_MIN); x1 = OG_MIN(x1, OG_CITY_MAX);
-    z0 = OG_MAX(z0, OG_CITY_MIN); z1 = OG_MIN(z1, OG_CITY_MAX);
+    OgSite site;
+    if (og_site_near((q.min.x + q.max.x) * .5, (q.min.z + q.max.z) * .5,
+                     OG_MAX(q.max.x - q.min.x, q.max.z - q.min.z) * .5 + 1, &site)) {
+        OgAABB boxes[OG_SITE_BOXES];
+        int n = og_site_boxes(&site, boxes);
+        for (int i = 0; i < n; i++)
+            if (overlaps(boxes[i], q) && !visit(user, boxes[i])) return;
+    }
+    double limit = OG_COUNTRY_SIZE + OG_CITY_EDGE + 20;
+    if (q.max.x < -limit || q.min.x > limit || q.max.z < -limit || q.min.z > limit) return;
+    int32_t x0 = (int32_t)floor(OG_MAX(q.min.x, -limit) / OG_CITY_BLOCK);
+    int32_t x1 = (int32_t)floor(OG_MIN(q.max.x, limit) / OG_CITY_BLOCK);
+    int32_t z0 = (int32_t)floor(OG_MAX(q.min.z, -limit) / OG_CITY_BLOCK);
+    int32_t z1 = (int32_t)floor(OG_MIN(q.max.z, limit) / OG_CITY_BLOCK);
     for (int32_t bx = x0; bx <= x1; bx++) {
         for (int32_t bz = z0; bz <= z1; bz++) {
+            if (!og_city_block(bx, bz)) continue;
             const BlockCollision *c = block_collision(w->seed, bx, bz);
             for (int i = 0; i < c->count; i++)
                 if (overlaps(c->boxes[i], q) && !visit(user, c->boxes[i])) return;
@@ -722,7 +824,13 @@ int og_city_business_item(const OgBuilding *b, int choice) {
 }
 
 const char *og_city_district(double x, double z) {
-    if (!og_city_contains(x, z)) return "Countryside";
+    if (!og_city_contains(x, z)) {
+        OgSite s;
+        if (og_site_near(x, z, 10, &s)) return og_site_name(s.kind);
+        return "Countryside";
+    }
+    x -= og_city_center_axis(x);
+    z -= og_city_center_axis(z);
     int32_t bx = (int32_t)floor(x / 80), bz = (int32_t)floor(z / 80);
     if (abs(bx * 2 + 1) <= 3 && abs(bz * 2 + 1) <= 3) return "Downtown";
     if (x < 0 && z < 0) return "West End";

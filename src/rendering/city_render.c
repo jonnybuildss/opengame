@@ -127,8 +127,9 @@ static int cuts_for(double lo, double *cuts) {
     for (int k = first; k <= last; k++)
         for (size_t j = 0; j < OG_ARRAY_LEN(offsets); j++)
             n = add_cut(cuts,n,k*80.0+offsets[j],lo,lo+16);
-    n = add_cut(cuts,n,-334,lo,lo+16);
-    n = add_cut(cuts,n,334,lo,lo+16);
+    double center = og_city_center_axis(lo);
+    n = add_cut(cuts,n,center-334,lo,lo+16);
+    n = add_cut(cuts,n,center+334,lo,lo+16);
     return n;
 }
 
@@ -173,13 +174,15 @@ void cl_city_ground(ClMesh *m, const OgWorld *w, const OgTerrain *t) {
         double along = axis == 0 ? g.z0 : g.x0;
         int r0 = (int)floor((across-16)/80), r1 = (int)ceil((across+32)/80);
         for (int r = r0; r <= r1; r++) {
-            if (r < OG_CITY_MIN || r > OG_CITY_MAX) continue;
+            int lr = r - og_city_origin(r);
+            if (lr < OG_CITY_MIN || lr > OG_CITY_MAX) continue;
             double c = r*80.0;
             if (c+14 < across || c-14 > across+16) continue;
             int s0 = (int)floor(along/80)-1, s1 = (int)floor((along+16)/80);
             for (int s = s0; s <= s1; s++) {
                 double a = s*80.0;
-                if (s >= OG_CITY_MIN && s <= OG_CITY_MAX) {
+                int ls = s - og_city_origin(s);
+                if (ls >= OG_CITY_MIN && ls <= OG_CITY_MAX) {
                     for (int side = -1; side <= 1; side += 2) {
                         double center = side*.12;
                         mark(&g,axis,c,center-.055,center+.055,a+14,a+66,CL_YELLOW);
@@ -205,7 +208,7 @@ void cl_city_ground(ClMesh *m, const OgWorld *w, const OgTerrain *t) {
                     }
                 }
                 /* Crosswalks around each intersection. */
-                if (s >= OG_CITY_MIN && s <= OG_CITY_MAX+1) {
+                if (ls >= OG_CITY_MIN && ls <= OG_CITY_MAX+1) {
                     for (int side = -1; side <= 1; side += 2) {
                         double p0 = side < 0 ? a-13.5 : a+10.6;
                         double p1 = side < 0 ? a-10.6 : a+13.5;
@@ -232,16 +235,35 @@ void cl_city_ground(ClMesh *m, const OgWorld *w, const OgTerrain *t) {
     for (int axis = 0; axis < 2; axis++) {
         double across = axis == 0 ? g.x0 : g.z0;
         double along = axis == 0 ? g.z0 : g.x0;
-        if (across > 4.5 || across+16 < -4.5) continue;
+        double c = og_city_center_axis(across+8);
+        if (across > c+4.5 || across+16 < c-4.5) continue;
         for (int k = 0; k < 16; k++) {
             double p = along+k;
-            double wx = axis == 0 ? 0 : p+.5, wz = axis == 0 ? p+.5 : 0;
+            double wx = axis == 0 ? c : p+.5, wz = axis == 0 ? p+.5 : c;
             if (og_city_contains(wx,wz)) continue;
-            mark(&g,axis,0,-4,4,p,p+1,CL_ASPHALT);
+            mark(&g,axis,c,-4,4,p,p+1,CL_ASPHALT);
             if (((int)floor(p) % 6 + 6) % 6 < 3) {
-                if (axis == 0) ground(&g,-.08,p,.08,p+1,.045f,CL_YELLOW);
-                else ground(&g,p,-.08,p+1,.08,.045f,CL_YELLOW);
+                if (axis == 0) ground(&g,c-.08,p,c+.08,p+1,.045f,CL_YELLOW);
+                else ground(&g,p,c-.08,p+1,c+.08,.045f,CL_YELLOW);
             }
+        }
+    }
+
+    OgSite site;
+    if (og_site_near(g.x0+8,g.z0+8,12,&site)) {
+        double h = site.half;
+        static const uint8_t floors[OG_SITE_COUNT] = {OG_MAT_SOIL, OG_MAT_STONE, CL_CONCRETE, OG_MAT_GRASS, CL_CONCRETE};
+        ground(&g,site.x-h,site.z-h,site.x+h,site.z+h,.03f,floors[site.kind]);
+        if (site.kind == OG_SITE_FARM) {
+            for (double r = -h+2; r < h-2; r += 3)
+                ground(&g,site.x-h+2,site.z+r,site.x+h-2,site.z+r+1.2,.06f,CL_GREEN);
+        } else if (site.kind == OG_SITE_STADIUM) {
+            double fx = 32, fz = 20;
+            ground(&g,site.x-fx,site.z-fz,site.x+fx,site.z-fz+.3,.06f,CL_WHITE);
+            ground(&g,site.x-fx,site.z+fz-.3,site.x+fx,site.z+fz,.06f,CL_WHITE);
+            ground(&g,site.x-fx,site.z-fz,site.x-fx+.3,site.z+fz,.06f,CL_WHITE);
+            ground(&g,site.x+fx-.3,site.z-fz,site.x+fx,site.z+fz,.06f,CL_WHITE);
+            ground(&g,site.x-.15,site.z-fz,site.x+.15,site.z+fz,.06f,CL_WHITE);
         }
     }
 }
@@ -653,8 +675,51 @@ static bool owns(const OgTerrain *t, double x, double z) {
     return og_chunk_of(x)==t->cx && og_chunk_of(z)==t->cz;
 }
 
+static void site_structures(ClMesh *m, const OgWorld *w, const OgTerrain *t, double ox, double oz) {
+    OgSite s;
+    if (!og_site_near(ox+8,oz+8,16,&s)) return;
+    static const uint8_t mats[OG_SITE_COUNT][3] = {
+        {CL_RED, CL_SILVER, OG_MAT_WOOD},
+        {CL_BROWN, CL_CONCRETE, CL_METAL},
+        {CL_CONCRETE, OG_MAT_BRICK, CL_DARK},
+        {CL_BLUE, CL_WHITE, CL_SILVER},
+        {CL_GREEN, CL_CONCRETE, CL_DARK}
+    };
+    OgAABB boxes[OG_SITE_BOXES];
+    int n = og_site_boxes(&s, boxes);
+    Build b = build_at(m,0,0,0,0);
+    for (int i = 0; i < n; i++) {
+        OgAABB q = boxes[i];
+        if (!owns(t,(q.min.x+q.max.x)*.5,(q.min.z+q.max.z)*.5)) continue;
+        float x0=(float)(q.min.x-ox), z0=(float)(q.min.z-oz), x1=(float)(q.max.x-ox), z1=(float)(q.max.z-oz);
+        float y0=(float)q.min.y, y1=(float)q.max.y;
+        uint8_t mat = mats[s.kind][i%3];
+        if (s.kind == OG_SITE_FORT && i < 5) mat = CL_CONCRETE;
+        bx(&b,x0,y0,z0,x1,y1,z1,mat);
+        bx(&b,x0-.2f,y1,z0-.2f,x1+.2f,y1+.4f,z1+.2f,s.kind==OG_SITE_FARM?OG_MAT_ROOF:CL_DARK);
+        if (s.kind == OG_SITE_STADIUM) {
+            for (float y = y0+2; y < y1; y += 2)
+                bx(&b,x0-.1f,y,z0-.1f,x1+.1f,y+.3f,z1+.1f,CL_WHITE);
+        }
+        if (s.kind == OG_SITE_FACTORY && i >= 2)
+            bx(&b,x0-.05f,y1-3,z0-.05f,x1+.05f,y1-1.5f,z1+.05f,CL_RED);
+    }
+    if (s.kind == OG_SITE_STADIUM) {
+        for (int side=-1; side<=1; side+=2) {
+            double gx = s.x + side*32;
+            if (!owns(t,gx,s.z)) continue;
+            float x=(float)(gx-ox), z=(float)(s.z-oz);
+            bx(&b,x-.1f,OG_CITY_GROUND,z-3.7f,x+.1f,OG_CITY_GROUND+2.5f,z-3.5f,CL_WHITE);
+            bx(&b,x-.1f,OG_CITY_GROUND,z+3.5f,x+.1f,OG_CITY_GROUND+2.5f,z+3.7f,CL_WHITE);
+            bx(&b,x-.1f,OG_CITY_GROUND+2.4f,z-3.7f,x+.1f,OG_CITY_GROUND+2.6f,z+3.7f,CL_WHITE);
+        }
+    }
+    (void)w;
+}
+
 void cl_city_chunk(ClMesh *m, const OgWorld *w, const OgTerrain *t, const ClAssets *assets, bool low) {
     double ox=(double)t->cx*16, oz=(double)t->cz*16;
+    site_structures(m,w,t,ox,oz);
     int32_t x0=(int32_t)floor((ox-40)/80), x1=(int32_t)floor((ox+56)/80);
     int32_t z0=(int32_t)floor((oz-40)/80), z1=(int32_t)floor((oz+56)/80);
     for (int32_t cx=x0;cx<=x1;cx++) for (int32_t cz=z0;cz<=z1;cz++) {

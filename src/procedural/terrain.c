@@ -25,13 +25,26 @@ static int noise(uint64_t seed, int32_t x, int32_t z, int32_t scale, uint64_t sa
 }
 
 int og_base_height(uint64_t seed, int32_t x, int32_t z) {
-    int64_t ax = x < 0 ? -(int64_t)x : x;
-    int64_t az = z < 0 ? -(int64_t)z : z;
+    int64_t ax = llabs((int64_t)x - (int64_t)og_city_center_axis(x));
+    int64_t az = llabs((int64_t)z - (int64_t)og_city_center_axis(z));
     int64_t d = OG_MAX(ax, az);
     int edge = OG_CITY_EDGE + 14;
     if (d <= edge) return OG_CITY_GROUND;
     int n = noise(seed, x, z, 128, 1) * 5 + noise(seed, x, z, 48, 2) * 2;
     int h = 4 + n * 18 / (7 * 1023);
+    /* Distant wilderness rises into hills and mountains. */
+    int64_t far = OG_MAX(llabs((int64_t)x), llabs((int64_t)z)) - (OG_COUNTRY_SIZE * 3 / 2);
+    if (far > 0) {
+        int ridge = noise(seed, x, z, 512, 7);
+        int lift = (int)OG_MIN(far, (int64_t)1500) * ridge / (1500 * 8);
+        h += lift;
+    }
+    OgSite site;
+    if (og_site_near(x, z, 32, &site)) {
+        double sd = OG_MAX(fabs(x - site.x), fabs(z - site.z)) - site.half;
+        if (sd <= 0) return OG_CITY_GROUND;
+        h = OG_CITY_GROUND + (int)((h - OG_CITY_GROUND) * sd / 32);
+    }
     /* Gentle countryside, with level ground along the two outgoing avenues. */
     int64_t road = OG_MIN(ax, az);
     if (road < 24) {
@@ -71,6 +84,8 @@ void og_generate_terrain(OgTerrain *t, uint64_t seed, int32_t cx, int32_t cz) {
                 else if (rx < OG_SIDEWALK_OUTER || rz < OG_SIDEWALK_OUTER) m = OG_MAT_STONE;
                 else if (!og_city_park(seed, og_floor_div(wx, 80), og_floor_div(wz, 80))) m = OG_MAT_STONE;
             } else if (og_city_country_road(px, pz)) m = OG_MAT_ROAD;
+            else if (t->heights[z * (OG_CHUNK_SIZE + 1) + x] > 70) m = OG_MAT_SNOW;
+            else if (t->heights[z * (OG_CHUNK_SIZE + 1) + x] > 40) m = OG_MAT_STONE;
             t->materials[z * OG_CHUNK_SIZE + x] = m;
         }
     }
@@ -81,8 +96,10 @@ void og_generate_terrain(OgTerrain *t, uint64_t seed, int32_t cx, int32_t cz) {
             int32_t x = bx + gx * 4 + (int32_t)(h % 4);
             int32_t z = bz + gz * 4 + (int32_t)((h >> 4) % 4);
             double px = x + .5, pz = z + .5;
-            if (fabs(px) < OG_CITY_EDGE + 17 && fabs(pz) < OG_CITY_EDGE + 17) continue;
-            if (fabs(px) < 6 || fabs(pz) < 6) continue;
+            double lx = fabs(px - og_city_center_axis(px)), lz = fabs(pz - og_city_center_axis(pz));
+            if (lx < OG_CITY_EDGE + 17 && lz < OG_CITY_EDGE + 17) continue;
+            if (lx < 6 || lz < 6) continue;
+            if (og_site_near(px, pz, 4, NULL)) continue;
             unsigned pick = (unsigned)((h >> 12) % 100);
             int forest = noise(seed, x, z, 64, 5);
             uint8_t variant = (uint8_t)((h >> 24) & 255);

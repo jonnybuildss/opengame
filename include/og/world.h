@@ -118,6 +118,8 @@ typedef struct {
     uint64_t lease_tick;
 } OgRegion;
 
+typedef struct OgCiv OgCiv;
+
 /* Persistent, canonical world state. Runtime chunk caches are separate. */
 typedef struct {
     uint8_t id[16];
@@ -149,6 +151,7 @@ typedef struct {
     uint32_t content_version;
     uint16_t extension_len;
     uint8_t extensions[1024]; /* preserved optional tagged records */
+    OgCiv *civ; /* allocated with the world */
 } OgWorld;
 
 typedef struct {
