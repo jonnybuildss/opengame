@@ -1392,6 +1392,15 @@ void civ_world_map(App *a) {
     ui->panel_x = ui->x; ui->panel_y = ui->y; ui->panel_w = ui->width; ui->panel_h = size;
     ui->clip_top = ui->clip_bottom = 0;
     ui->content_height = 0;
+    if (side + 180 < vw) {
+        for (int i = 0; i < OG_COUNTRIES; i++) {
+            ui_rect(ui, ui->x, ui->y + 2, 10, 10, colors[i], 256);
+            ui_text(ui, ui->x + 18, ui->y + 2, F("%s (%s)", c->countries[i].name, c->countries[i].capital), 0xdce5ed, 1.2f);
+            ui->y += 20;
+        }
+        ui->y += 10;
+        ui_label(a, "White dots are landmarks. Orange dots are player buildings.");
+    }
     if (ui_button(a, "City map")) { a->civ.world_map = false; return; }
     if (ui_button(a, "Close map")) app_screen(a, SCR_PLAY);
 }
