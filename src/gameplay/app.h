@@ -91,6 +91,12 @@ typedef struct {
     bool world_map;
     ClMesh flags[OG_COUNTRIES];
     ClMesh ball;
+    ClMesh props[16];
+    ClMesh builds[8];
+    OgVec3 pet_pos, police_pos;
+    float pet_yaw, police_yaw;
+    bool pet_placed, police_active;
+    double police_time;
     bool meshes;
 } CivUI;
 
@@ -203,7 +209,7 @@ typedef struct {
 } App;
 
 void civ_menu(App *a);
-void civ_tick(App *a);
+void civ_tick(App *a, double dt);
 void civ_hud(App *a);
 bool civ_send(App *a, uint8_t op, int x, int y, uint32_t amount);
 void civ_open(App *a, int page);

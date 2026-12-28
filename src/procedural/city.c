@@ -440,6 +440,17 @@ int og_site_boxes(const OgSite *s, OgAABB out[OG_SITE_BOXES]) {
 }
 
 void og_city_visit(const OgWorld *w, OgAABB q, OgCityVisitor visit, void *user) {
+    if (w->civ && w->civ->rng) {
+        for (int i = 0; i < CIV_BUILDS; i++) {
+            const CivBuild *b = &w->civ->builds[i];
+            if (!b->active) continue;
+            double h = og_civ_build_half(b->kind);
+            if (q.max.x < b->x - h || q.min.x > b->x + h || q.max.z < b->z - h || q.min.z > b->z + h) continue;
+            double y = og_world_height(w, b->x, b->z);
+            OgAABB box = {{b->x - h, y - 2, b->z - h}, {b->x + h, y + og_civ_build_height(b->kind), b->z + h}};
+            if (overlaps(box, q) && !visit(user, box)) return;
+        }
+    }
     OgSite site;
     if (og_site_near((q.min.x + q.max.x) * .5, (q.min.z + q.max.z) * .5,
                      OG_MAX(q.max.x - q.min.x, q.max.z - q.min.z) * .5 + 1, &site)) {

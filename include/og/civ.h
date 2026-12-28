@@ -47,6 +47,8 @@ enum {
 #define CIV_MILESTONES 16
 #define CIV_HISTORY 24
 #define CIV_BONDS 4
+#define CIV_BUILDS 64
+#define CIV_BUILD_KINDS 8
 
 enum { CIV_SKILL_TRADE, CIV_SKILL_INDUSTRY, CIV_SKILL_COMBAT, CIV_SKILL_SPORT, CIV_SKILL_POLITICS, CIV_SKILLS };
 
@@ -208,6 +210,15 @@ typedef struct {
 
 typedef struct {
     uint8_t active;
+    uint8_t owner;
+    uint8_t kind;
+    uint8_t level;
+    int32_t x, z;
+    uint8_t turn;
+} CivBuild;
+
+typedef struct {
+    uint8_t active;
     uint8_t seller;
     uint8_t country;
     uint8_t good;
@@ -233,6 +244,7 @@ struct OgCiv {
     CivOrder orders[CIV_ORDERS];
     CivNews news[CIV_NEWS];
     CivGuild guilds[CIV_GUILDS];
+    CivBuild builds[CIV_BUILDS];
     uint8_t cycle;      /* global economic cycle 0..100 */
     uint8_t olympics;
     uint16_t medals[OG_COUNTRIES];
@@ -270,7 +282,8 @@ typedef enum {
     CIV_OP_CREATE_ART, CIV_OP_INVENT, CIV_OP_TOUR, CIV_OP_VOLUNTEER, CIV_OP_WORSHIP,
     CIV_OP_BOUNTY, CIV_OP_HUNT, CIV_OP_BRIBE, CIV_OP_SMUGGLE,
     CIV_OP_OLYMPICS, CIV_OP_RACE, CIV_OP_CASINO,
-    CIV_OP_GO_HOME, CIV_OP_SPY, CIV_OP_FORTIFY,
+    CIV_OP_GO_HOME, CIV_OP_SPY, CIV_OP_FORTIFY, CIV_OP_ARREST, CIV_OP_ESCAPE,
+    CIV_OP_BUILD, CIV_OP_DEMOLISH, CIV_OP_BUILD_UPGRADE, CIV_OP_CHOP,
     CIV_OP_COUNT
 } CivOp;
 
@@ -319,6 +332,10 @@ const char *og_civ_religion(int k);
 const char *og_civ_season(uint32_t day);
 const char *og_civ_pet(int k);
 const char *og_civ_outfit(int k);
+const char *og_civ_build(int k);
+void og_civ_build_cost(int k, int *timber, int *steel);
+float og_civ_build_half(int k);
+float og_civ_build_height(int k);
 uint32_t og_civ_local(const OgCiv *c, int country, uint32_t base);
 
 #endif

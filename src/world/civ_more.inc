@@ -41,6 +41,25 @@ const char *og_civ_outfit(int k) {
     static const char *const n[] = {"Casual", "Business suit", "Sportswear", "Uniform", "Formal wear"};
     return k >= 0 && k < 5 ? n[k] : "Casual";
 }
+typedef struct { const char *name; uint8_t timber, steel; float half, height; int8_t good; uint8_t yield; } BuildKind;
+static const BuildKind build_kinds[CIV_BUILD_KINDS] = {
+    {"Cabin", 20, 0, 3, 4, -1, 0},
+    {"Farmhouse", 30, 5, 5, 5, CIV_FOOD, 4},
+    {"Sawmill", 40, 10, 5, 6, CIV_TIMBER, 4},
+    {"Quarry", 30, 15, 6, 3, CIV_ORE, 3},
+    {"Wind turbine", 10, 30, 2, 18, CIV_FUEL, 3},
+    {"Workshop", 40, 25, 6, 6, CIV_STEEL, 2},
+    {"Clinic", 40, 20, 5, 5, CIV_MEDICINE, 1},
+    {"Watchtower", 25, 15, 2, 12, -1, 0}
+};
+const char *og_civ_build(int k) { return k >= 0 && k < CIV_BUILD_KINDS ? build_kinds[k].name : "Building"; }
+void og_civ_build_cost(int k, int *timber, int *steel) {
+    k = OG_CLAMP(k, 0, CIV_BUILD_KINDS - 1);
+    *timber = build_kinds[k].timber; *steel = build_kinds[k].steel;
+}
+float og_civ_build_half(int k) { return build_kinds[OG_CLAMP(k, 0, CIV_BUILD_KINDS - 1)].half; }
+float og_civ_build_height(int k) { return build_kinds[OG_CLAMP(k, 0, CIV_BUILD_KINDS - 1)].height; }
+
 uint32_t og_civ_local(const OgCiv *c, int country, uint32_t base) { return local(c, country, base); }
 
 static void more_init(OgCiv *c) {
@@ -218,6 +237,20 @@ static void more_day(OgWorld *w) {
             for (int i = 1; i < OG_COUNTRIES; i++) if (c->medals[i] > c->medals[best]) best = i;
             news(c, "%s topped the World Games with %u medals.", c->countries[best].name, c->medals[best]);
             c->countries[best].happiness = adj(c->countries[best].happiness, 10);
+        }
+    }
+
+    for (int i = 0; i < CIV_BUILDS; i++) {
+        CivBuild *b = &c->builds[i];
+        if (!b->active) continue;
+        const BuildKind *k = &build_kinds[b->kind];
+        CivPlayer *o = &c->players[b->owner];
+        int bc = og_country_at(b->x, b->z);
+        if (k->good >= 0) {
+            uint32_t made = (uint32_t)k->yield * b->level;
+            o->goods[k->good] = (uint16_t)OG_MIN(5000u, o->goods[k->good] + made);
+        } else if (b->kind == 7) {
+            c->countries[bc].army = OG_MIN(c->countries[bc].army + 5u * b->level, 200000u);
         }
     }
 
@@ -688,6 +721,74 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
             news(c, "Spies from %s were caught in %s.", home->name, c->countries[a->x].name);
         }
         return true;
+    case CIV_OP_ARREST:
+        if (p->wanted < 2) NO("You are not wanted");
+        p->jail = (uint8_t)(1 + p->wanted / 2);
+        p->wanted = 0;
+        news(c, "%.20s was caught by the police in %s.", m->name, n->capital);
+        return true;
+    case CIV_OP_ESCAPE:
+        if (p->wanted < 2) NO("You are not wanted");
+        p->wanted = 1;
+        return true;
+    case CIV_OP_CHOP: {
+        if (og_city_contains(m->x, m->z)) NO("Go to the countryside to gather timber");
+        if (m->life.energy < 5) NO("You are too tired");
+        if (p->goods[CIV_TIMBER] > 4990) NO("You cannot carry more");
+        m->life.energy -= 5;
+        p->goods[CIV_TIMBER] = (uint16_t)(p->goods[CIV_TIMBER] + 4 + p->skills[CIV_SKILL_INDUSTRY] / 20);
+        skill(p, CIV_SKILL_INDUSTRY, 1);
+        return true;
+    }
+    case CIV_OP_BUILD: {
+        if (a->x < 0 || a->x >= CIV_BUILD_KINDS) NO("Unknown building");
+        if (m->life.driving) NO("Exit the car first");
+        const BuildKind *k = &build_kinds[a->x];
+        double dist = k->half + 3;
+        int32_t bx = (int32_t)floor(m->x + sin(m->yaw) * dist), bz = (int32_t)floor(m->z + cos(m->yaw) * dist);
+        double cx, cz;
+        og_country_center(og_country_at(bx, bz), &cx, &cz);
+        if (fabs(bx - cx) < OG_CITY_EDGE + 30 && fabs(bz - cz) < OG_CITY_EDGE + 30) NO("Build in the countryside");
+        if (fabs(bx - cx) < k->half + 8 || fabs(bz - cz) < k->half + 8) NO("Build away from the road");
+        OgSite s;
+        if (og_site_near(bx, bz, k->half + 5, &s)) NO("Build away from landmarks");
+        if (og_world_height(w, bx, bz) < 1) NO("Build on dry land");
+        int slot = -1, mine = 0;
+        for (int i = 0; i < CIV_BUILDS; i++) {
+            CivBuild *b = &c->builds[i];
+            if (!b->active) { if (slot < 0) slot = i; continue; }
+            mine += b->owner == actor;
+            double gap = build_kinds[b->kind].half + k->half + 2;
+            if (fabs((double)b->x - bx) < gap && fabs((double)b->z - bz) < gap) NO("Too close to another building");
+        }
+        if (slot < 0 || mine >= 12) NO("You cannot build any more");
+        for (int i = 0; i < w->member_count; i++)
+            if (fabs(w->members[i].x - bx) < k->half + 1 && fabs(w->members[i].z - bz) < k->half + 1) NO("Someone is standing there");
+        if (p->goods[CIV_TIMBER] < k->timber || p->goods[CIV_STEEL] < k->steel) NO("You need more timber and steel");
+        p->goods[CIV_TIMBER] = (uint16_t)(p->goods[CIV_TIMBER] - k->timber);
+        p->goods[CIV_STEEL] = (uint16_t)(p->goods[CIV_STEEL] - k->steel);
+        c->builds[slot] = (CivBuild){1, (uint8_t)actor, (uint8_t)a->x, 1, bx, bz, (uint8_t)(a->y & 3)};
+        skill(p, CIV_SKILL_INDUSTRY, 2);
+        return true;
+    }
+    case CIV_OP_DEMOLISH: case CIV_OP_BUILD_UPGRADE: {
+        if (a->x < 0 || a->x >= CIV_BUILDS || !c->builds[a->x].active || c->builds[a->x].owner != actor)
+            NO("You do not own that building");
+        CivBuild *b = &c->builds[a->x];
+        const BuildKind *k = &build_kinds[b->kind];
+        if (a->op == CIV_OP_DEMOLISH) {
+            p->goods[CIV_TIMBER] = (uint16_t)OG_MIN(5000, p->goods[CIV_TIMBER] + k->timber / 2);
+            p->goods[CIV_STEEL] = (uint16_t)OG_MIN(5000, p->goods[CIV_STEEL] + k->steel / 2);
+            memset(b, 0, sizeof(*b));
+            return true;
+        }
+        if (b->level >= 3) NO("This building is fully upgraded");
+        if (p->goods[CIV_TIMBER] < k->timber || p->goods[CIV_STEEL] < k->steel) NO("You need more timber and steel");
+        p->goods[CIV_TIMBER] = (uint16_t)(p->goods[CIV_TIMBER] - k->timber);
+        p->goods[CIV_STEEL] = (uint16_t)(p->goods[CIV_STEEL] - k->steel);
+        b->level++;
+        return true;
+    }
     case CIV_OP_FORTIFY:
         RULER();
         TREASURY(8000);
@@ -732,6 +833,13 @@ static bool more_validate(const OgCiv *c, int members) {
         for (int k = 0; k < CIV_BONDS; k++)
             if (p->bond_country[k] > OG_COUNTRIES || p->bond_value[k] > MONEY_MAX) return false;
     }
+    for (int i = 0; i < CIV_BUILDS; i++) {
+        const CivBuild *b = &c->builds[i];
+        if (b->active > 1) return false;
+        if (b->active && (b->owner >= members || b->kind >= CIV_BUILD_KINDS || b->level < 1 || b->level > 3 ||
+                          b->turn > 3 || b->x <= -OG_WORLD_LIMIT || b->x >= OG_WORLD_LIMIT ||
+                          b->z <= -OG_WORLD_LIMIT || b->z >= OG_WORLD_LIMIT)) return false;
+    }
     return true;
 }
 
@@ -772,5 +880,14 @@ static void more_serialize(Ser *s, OgCiv *c) {
         s8(s, &g->leader); s8(s, &g->country); s8(s, &g->kind); s8(s, &g->level);
         s32(s, &g->funds); s16(s, &g->prestige);
         sstr(s, g->name, CIV_NAME);
+    }
+    for (int i = 0; i < CIV_BUILDS; i++) {
+        CivBuild *b = &c->builds[i];
+        s8(s, &b->active);
+        if (!b->active) continue;
+        s8(s, &b->owner); s8(s, &b->kind); s8(s, &b->level); s8(s, &b->turn);
+        uint32_t x = (uint32_t)b->x, z = (uint32_t)b->z;
+        s32(s, &x); s32(s, &z);
+        b->x = (int32_t)x; b->z = (int32_t)z;
     }
 }

@@ -1,11 +1,12 @@
 #include "app.h"
 #include "og/civ.h"
+#include "../rendering/city_render.h"
 #include <stdarg.h>
 
 enum {
     P_HOME, P_PROFILE, P_BANK, P_MARKET, P_WORK, P_BUSINESS, P_STOCKS, P_COUNTRIES,
     P_GOVERNMENT, P_WAR, P_SPORTS,     P_SOCIETY, P_PROPERTY, P_CRAFT, P_TRADE, P_NEWS,
-    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME, P_STATE, P_GOALS,
+    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME, P_STATE, P_GOALS, P_BUILD,
     P_COUNT
 };
 
@@ -15,7 +16,7 @@ static const char *const pages[P_COUNT] = {
     "Society and culture", "Property and vehicles", "Gathering and manufacturing",
     "Player trading", "World news",
     "Careers", "Family", "Lifestyle", "Organizations", "Real estate", "Bonds and takeovers",
-    "Leisure and games", "Underworld", "National projects", "Milestones"
+    "Leisure and games", "Underworld", "National projects", "Milestones", "Construction"
 };
 
 static const uint32_t colors[OG_COUNTRIES] = {
@@ -691,6 +692,26 @@ void civ_menu(App *a) {
             if (c->players[i].active) ui_label(a, F("%.20s: %u", w->members[i].name, (unsigned)og_civ_net_worth(w, i)));
         break;
 
+    case P_BUILD:
+        ui_label(a, F("Timber %u, steel %u. Buildings are placed in front of you in the countryside.",
+                      p->goods[CIV_TIMBER], p->goods[CIV_STEEL]));
+        if (act(a, "Gather timber", CIV_OP_CHOP, 0, 0, 0)) return;
+        for (int i = 0; i < CIV_BUILD_KINDS; i++) {
+            int timber, steel;
+            og_civ_build_cost(i, &timber, &steel);
+            if (act(a, F("Build %s (%d timber, %d steel)", og_civ_build(i), timber, steel), CIV_OP_BUILD, i,
+                    (int)floorf(a->yaw / 1.5708f + .5f) & 3, 0)) return;
+        }
+        for (int i = 0; i < CIV_BUILDS; i++) {
+            CivBuild *b = &c->builds[i];
+            if (!b->active || b->owner != me) continue;
+            ui_label_color(a, F("%s, level %u", og_civ_build(b->kind), b->level), 0xffffff);
+            if (ui_button(a, "Navigate there")) { waypoint(a, b->x + og_civ_build_half(b->kind) + 2, b->z, og_civ_build(b->kind)); return; }
+            if (act(a, "Upgrade", CIV_OP_BUILD_UPGRADE, i, 0, 0)) return;
+            if (act(a, "Demolish", CIV_OP_DEMOLISH, i, 0, 0)) return;
+        }
+        break;
+
     case P_NEWS:
         for (int i = 0; i < c->news_count; i++) ui_label(a, F("Day %u: %s", (unsigned)c->news[i].day, c->news[i].text));
         break;
@@ -700,7 +721,19 @@ void civ_menu(App *a) {
     if (ui_button(a, "Close")) app_screen(a, SCR_PLAY);
 }
 
-void civ_tick(App *a) {
+static void follow(OgWorld *w, OgVec3 *pos, float *yaw, OgVec3 target, double speed, double keep, double dt) {
+    double dx = target.x - pos->x, dz = target.z - pos->z;
+    double d = hypot(dx, dz);
+    if (d > keep) {
+        double step = OG_MIN(d - keep, speed * dt);
+        pos->x += dx / d * step;
+        pos->z += dz / d * step;
+        *yaw = (float)atan2(dx, dz);
+    }
+    pos->y = og_world_height(w, pos->x, pos->z);
+}
+
+void civ_tick(App *a, double dt) {
     OgWorld *w = a->session ? og_session_world(a->session) : NULL;
     OgMember *m = city_member(a);
     if (!w || !m || !w->civ || !w->civ->rng || !a->player_ready) return;
@@ -725,6 +758,38 @@ void civ_tick(App *a) {
         if (u->seen_news[0]) app_notice(a, "News: %s", c->news[0].text);
         og_copy(u->seen_news, sizeof(u->seen_news), c->news[0].text);
     }
+    CivPlayer *p = &c->players[m - w->members];
+    OgVec3 me = a->body.position;
+    if (p->pet) {
+        double d = hypot(u->pet_pos.x - me.x, u->pet_pos.z - me.z);
+        if (!u->pet_placed || d > 40) { u->pet_pos = (OgVec3){me.x + 1, me.y, me.z + 1}; u->pet_placed = true; }
+        follow(w, &u->pet_pos, &u->pet_yaw, me, d > 5 ? 8 : 4, 1.6, dt);
+    } else u->pet_placed = false;
+
+    /* Police pursue wanted players through the city. */
+    if (p->wanted >= 2 && !p->jail && og_city_contains(me.x, me.z)) {
+        if (!u->police_active) {
+            double rx = floor(me.x / 80 + .5) * 80;
+            u->police_pos = (OgVec3){rx, OG_CITY_GROUND, me.z + 70};
+            u->police_active = true;
+            u->police_time = 0;
+            app_notice(a, "The police are after you!");
+        }
+        follow(w, &u->police_pos, &u->police_yaw, me, 6 + p->wanted * 2.5, 3, dt);
+        if (hypot(u->police_pos.x - me.x, u->police_pos.z - me.z) < 5) {
+            u->police_time += dt;
+            if (u->police_time > 3) {
+                u->police_active = false;
+                civ_send(a, CIV_OP_ARREST, 0, 0, 0);
+                app_notice(a, "You were arrested by the police.");
+            }
+        } else u->police_time = 0;
+        if (hypot(u->police_pos.x - me.x, u->police_pos.z - me.z) > 160) {
+            u->police_active = false;
+            civ_send(a, CIV_OP_ESCAPE, 0, 0, 0);
+            app_notice(a, "You escaped the police.");
+        }
+    } else u->police_active = false;
 }
 
 void civ_hud(App *a) {
@@ -823,6 +888,8 @@ void civ_world_map(App *a) {
             og_copy(a->city.waypoint_name, sizeof(a->city.waypoint_name), label);
         }
     }
+    for (int i = 0; i < CIV_BUILDS; i++)
+        if (c->builds[i].active) ui_rect(ui, WX(c->builds[i].x) - 2, WY(c->builds[i].z) - 2, 4, 4, 0xff9f40, 256);
     if (a->city.waypoint) ui_rect(ui, WX(a->city.waypoint_pos.x) - 4, WY(a->city.waypoint_pos.z) - 4, 9, 9, 0xffd34f, 256);
     ui_rect(ui, OG_CLAMP(WX(a->body.position.x), x, x + size) - 4, OG_CLAMP(WY(a->body.position.z), y, y + size) - 4,
             9, 9, 0x45c8ff, 256);
@@ -854,12 +921,102 @@ static void build_meshes(CivUI *u) {
     }
     cl_mesh_box(&u->ball, -.15f, 0, -.15f, .15f, .3f, .15f, CL_WHITE, 128, 63);
     cl_mesh_shrink(&u->ball);
+#define B(i, x0, y0, z0, x1, y1, z1, mat) cl_mesh_box(&u->props[i], x0, y0, z0, x1, y1, z1, mat, 128, 63)
+    /* 0 dog, 1 cat, 2 horse */
+    for (int i = 0; i < 3; i++) {
+        float s = i == 0 ? 1.f : i == 1 ? .6f : 2.2f;
+        uint8_t mat = i == 0 ? CL_BROWN : i == 1 ? CL_ORANGE : CL_CREAM;
+        B(i, -.15f * s, .3f * s, -.35f * s, .15f * s, .6f * s, .35f * s, mat);
+        B(i, -.12f * s, .5f * s, .3f * s, .12f * s, .78f * s, .55f * s, mat);
+        for (int l = 0; l < 4; l++) {
+            float lx = (l & 1 ? .1f : -.1f) * s, lz = (l & 2 ? .28f : -.28f) * s;
+            B(i, lx - .04f * s, 0, lz - .04f * s, lx + .04f * s, .3f * s, lz + .04f * s, mat);
+        }
+    }
+    /* 3 police car, 4 light bar */
+    cl_build_car(&u->props[3], 3);
+    B(3, -.95f, .45f, -1.2f, .95f, .8f, 1.1f, CL_DARK);
+    B(4, -.5f, 1.48f, -.35f, 0, 1.62f, -.15f, CL_SIGNAL_RED);
+    B(4, 0, 1.48f, -.35f, .5f, 1.62f, -.15f, CL_BLUE);
+    for (uint32_t k = 0; k < u->props[4].tri_count; k++) u->props[4].tris[k].flags |= CL_TRI_EMISSIVE;
+    /* 5 truck */
+    B(5, -1.2f, .5f, -4, 1.2f, 3.4f, 2, CL_WHITE);
+    B(5, -1.15f, .5f, 2.1f, 1.15f, 2.8f, 4, CL_BLUE);
+    B(5, -1.0f, 1.8f, 3.95f, 1.0f, 2.6f, 4.05f, CL_GLASS_DARK);
+    B(5, -1.25f, 0, -3.5f, 1.25f, .6f, 3.5f, CL_DARK);
+    /* 6 tank */
+    B(6, -1.6f, .3f, -3, 1.6f, 1.3f, 3, CL_GREEN);
+    B(6, -1.8f, 0, -3.1f, -1.3f, .8f, 3.1f, CL_DARK);
+    B(6, 1.3f, 0, -3.1f, 1.8f, .8f, 3.1f, CL_DARK);
+    B(6, -1, 1.3f, -1.2f, 1, 2, 1.2f, CL_GREEN);
+    B(6, -.1f, 1.55f, 1.2f, .1f, 1.75f, 4, CL_DARK);
+    /* 7 airplane */
+    B(7, -1.2f, -1.2f, -12, 1.2f, 1.2f, 12, CL_WHITE);
+    B(7, -13, -.3f, -2, 13, .1f, 2, CL_SILVER);
+    B(7, -.2f, 1, -12, .2f, 5, -9, CL_RED);
+    B(7, -4, .5f, -12, 4, .8f, -10, CL_SILVER);
+    /* 8 smoke puff */
+    B(8, -1.5f, 0, -1.5f, 1.5f, 3, 1.5f, CL_CONCRETE);
+    /* 9 festival stall */
+    B(9, -1.5f, 0, -1, 1.5f, 1, 1, CL_BROWN);
+    B(9, -1.7f, 2.3f, -1.2f, 1.7f, 2.5f, 1.2f, CL_RED);
+    B(9, -1.5f, 1, -.9f, -1.4f, 2.3f, -.8f, CL_DARK);
+    B(9, 1.4f, 1, -.9f, 1.5f, 2.3f, -.8f, CL_DARK);
+    /* 10 tractor */
+    B(10, -.7f, .5f, -1.5f, .7f, 1.3f, 1.5f, CL_RED);
+    B(10, -.6f, 1.3f, -1.3f, .6f, 2.4f, -.2f, CL_GLASS_DARK);
+    B(10, -1, 0, -1.6f, 1, 1.2f, -.4f, CL_DARK);
+    /* 11 monument */
+    B(11, -3, 0, -3, 3, 2, 3, CL_CONCRETE);
+    B(11, -1, 2, -1, 1, 18, 1, CL_CREAM);
+    B(11, -.5f, 18, -.5f, .5f, 20, .5f, CL_YELLOW);
+    /* 12 ambulance */
+    cl_build_car(&u->props[12], 3);
+    B(12, -.9f, 1, -2, .9f, 2.2f, .3f, CL_WHITE);
+    B(12, -.92f, 1.4f, -1.5f, .92f, 1.7f, -.3f, CL_RED);
+    /* 13 bus */
+    B(13, -1.25f, .4f, -5, 1.25f, 3, 5, CL_YELLOW);
+    B(13, -1.27f, 1.6f, -4.6f, 1.27f, 2.6f, 4.6f, CL_GLASS_DARK);
+    B(13, -1.2f, 0, -4, 1.2f, .5f, 4, CL_DARK);
+    /* 14 firework */
+    B(14, -.4f, -.4f, -.4f, .4f, .4f, .4f, CL_YELLOW);
+    for (uint32_t k = 0; k < u->props[14].tri_count; k++) u->props[14].tris[k].flags |= CL_TRI_EMISSIVE;
+    /* 15 sandbags */
+    B(15, -2, 0, -.5f, 2, 1, .5f, CL_CREAM);
+#undef B
+    for (int i = 0; i < 16; i++) cl_mesh_shrink(&u->props[i]);
+    static const uint8_t walls[CIV_BUILD_KINDS] = {CL_BROWN, CL_RED, CL_BROWN, CL_CONCRETE, CL_WHITE, CL_TERRACOTTA, CL_WHITE, CL_METAL};
+    for (int i = 0; i < CIV_BUILD_KINDS; i++) {
+        ClMesh *m = &u->builds[i];
+        float h = og_civ_build_half(i), t = og_civ_build_height(i);
+        if (i == 4) {
+            cl_mesh_box(m, -.5f, -2, -.5f, .5f, t, .5f, CL_WHITE, 128, 63);
+            cl_mesh_box(m, -.6f, t - .6f, -1, .6f, t + .6f, 1.5f, CL_WHITE, 128, 63);
+            cl_mesh_box(m, -.2f, t - 7, 1.5f, .2f, t + 7, 1.7f, CL_SILVER, 128, 63);
+            cl_mesh_box(m, -7, t - .2f, 1.5f, 7, t + .2f, 1.7f, CL_SILVER, 128, 63);
+        } else if (i == 7) {
+            cl_mesh_box(m, -h * .5f, -2, -h * .5f, h * .5f, t, h * .5f, walls[i], 128, 63);
+            cl_mesh_box(m, -h, t, -h, h, t + 2, h, CL_GREEN, 128, 63);
+        } else {
+            cl_mesh_box(m, -h, -2, -h, h, t, h, walls[i], 128, 63);
+            cl_mesh_box(m, -h - .3f, t, -h - .3f, h + .3f, t + .6f, h + .3f, CL_DARK, 128, 63);
+            cl_mesh_box(m, -.7f, 0, h, .7f, 2.2f, h + .05f, CL_DARK, 128, 63);
+            if (i == 6) cl_mesh_box(m, -1, t - 1.5f, h, 1, t - 1, h + .05f, CL_RED, 128, 63);
+        }
+        cl_mesh_shrink(m);
+    }
     u->meshes = true;
+}
+
+static void prop(App *a, int i, OgVec3 p, float yaw) {
+    cl_renderer_mesh(&a->renderer, &a->civ.props[i], p, yaw, &a->assets.materials, false);
 }
 
 void civ_free(App *a) {
     for (int i = 0; i < OG_COUNTRIES; i++) cl_mesh_free(&a->civ.flags[i]);
     cl_mesh_free(&a->civ.ball);
+    for (int i = 0; i < 16; i++) cl_mesh_free(&a->civ.props[i]);
+    for (int i = 0; i < CIV_BUILD_KINDS; i++) cl_mesh_free(&a->civ.builds[i]);
     a->civ.meshes = false;
 }
 
@@ -906,6 +1063,91 @@ void civ_render(App *a, OgVec3 feet) {
         if (k == OG_SITE_STADIUM) {
             OgVec3 b = {s.x + sin(t * .7f) * 24, OG_CITY_GROUND + fabs(sin(t * 3)) * .8, s.z + cos(t * .9f) * 12};
             cl_renderer_mesh(&a->renderer, &u->ball, b, t, &a->assets.materials, false);
+        }
+        if (k == OG_SITE_FACTORY)
+            for (int i = 0; i < 5; i++) {
+                double rise = fmod(t * 2.0 + i * 3.0, 15.0);
+                prop(a, 8, (OgVec3){s.x + 18 + rise * .4, OG_CITY_GROUND + 30 + rise, s.z + 10}, t * .2f);
+            }
+        if (k == OG_SITE_FARM) prop(a, 10, (OgVec3){s.x + sin(t * .1) * 15, OG_CITY_GROUND, s.z + 20}, cos(t * .1) > 0 ? 1.5708f : -1.5708f);
+        if (k == OG_SITE_FORT) {
+            prop(a, 6, (OgVec3){s.x + 15, OG_CITY_GROUND, s.z - 6}, 1.5708f);
+            prop(a, 6, (OgVec3){s.x + 15, OG_CITY_GROUND, s.z + 6}, 1.5708f);
+        }
+    }
+
+    bool war = false;
+    for (int i = 0; i < OG_COUNTRIES; i++) if (n->relation[i] == CIV_REL_WAR) war = true;
+
+    /* Highway traffic between capitals. */
+    for (int axis = 0; axis < 2; axis++) {
+        for (int i = 0; i < 8; i++) {
+            int dir = i & 1 ? 1 : -1;
+            double base = axis ? feet.x : feet.z;
+            double rel = fmod(t * 14.0 * dir + i * 50.0 - base, 400.0);
+            if (rel < 0) rel += 400.0;
+            double along = base + rel - 200.0;
+            double lane = dir * 2.0;
+            OgVec3 p = axis ? (OgVec3){along, 0, cz + lane} : (OgVec3){cx - lane, 0, along};
+            if (hypot(p.x - feet.x, p.z - feet.z) > range || og_city_contains(p.x, p.z)) continue;
+            if (!og_city_country_road(p.x, p.z)) continue;
+            p.y = og_world_height(w, p.x, p.z);
+            float yaw = axis ? (float)(dir * 1.5708) : (dir > 0 ? 0 : 3.14159f);
+            prop(a, war && i % 3 == 0 ? 6 : i % 4 == 1 ? 13 : 5, p, yaw);
+        }
+    }
+
+    /* Aircraft crossing the sky. */
+    double flight = fmod(t * 40.0, 3000.0) - 1500.0;
+    prop(a, 7, (OgVec3){cx + flight, OG_CITY_GROUND + 140, cz + 120}, 1.5708f);
+
+    if (n->wonders) {
+        OgVec3 p = {cx + 20, 0, cz + OG_CITY_EDGE + 30};
+        if (hypot(p.x - feet.x, p.z - feet.z) < range) {
+            p.y = og_world_height(w, p.x, p.z);
+            prop(a, 11, p, 0);
+        }
+    }
+    if (n->festival) {
+        for (int i = 0; i < 6; i++) {
+            OgVec3 p = {cx + 12.5, OG_CITY_GROUND, cz + 25 + i * 7};
+            if (hypot(p.x - feet.x, p.z - feet.z) < range) prop(a, 9, p, 1.5708f);
+        }
+        if (a->renderer.night > .3f)
+            for (int i = 0; i < 16; i++) {
+                double phase = fmod(t, 3.0);
+                double ang = i * .3927;
+                prop(a, 14, (OgVec3){cx + cos(ang) * phase * 8, OG_CITY_GROUND + 60 + sin(ang * 2) * phase * 4,
+                                     cz + sin(ang) * phase * 8}, 0);
+            }
+    }
+    if (war) {
+        for (int i = 0; i < 4; i++) {
+            OgVec3 p = {cx + (i & 1 ? 14 : -14), OG_CITY_GROUND, cz + (i & 2 ? 300 : -300)};
+            if (hypot(p.x - feet.x, p.z - feet.z) > range) continue;
+            prop(a, 15, p, 0);
+            person_at(a, 6, (OgVec3){p.x, p.y, p.z + 1.5}, 0, 0);
+        }
+    }
+    if (n->epidemic) {
+        OgVec3 p = {cx + 8.7, OG_CITY_GROUND, cz - 30};
+        if (hypot(p.x - feet.x, p.z - feet.z) < range) prop(a, 12, p, 0);
+    }
+
+    for (int i = 0; i < CIV_BUILDS; i++) {
+        CivBuild *b = &c->builds[i];
+        if (!b->active || hypot(b->x - feet.x, b->z - feet.z) > range) continue;
+        OgVec3 p = {b->x, og_world_height(w, b->x, b->z), b->z};
+        cl_renderer_mesh(&a->renderer, &u->builds[b->kind], p, b->turn * 1.5708f, &a->assets.materials, false);
+    }
+
+    int me = me_index(a);
+    if (me >= 0) {
+        CivPlayer *pl = &c->players[me];
+        if (pl->pet && !a->city.driving && u->pet_placed) prop(a, pl->pet - 1, u->pet_pos, u->pet_yaw);
+        if (u->police_active) {
+            prop(a, 3, u->police_pos, u->police_yaw);
+            if (fmod(t, .5) < .25) prop(a, 4, u->police_pos, u->police_yaw);
         }
     }
 }

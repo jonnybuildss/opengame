@@ -529,7 +529,7 @@ void city_tick(App *a,double dt) {
     OgWorld *w=a->session?og_session_world(a->session):NULL;
     if (!w || !a->player_ready) return;
     if (!c->initialized) city_start(a);
-    civ_tick(a);
+    civ_tick(a,dt);
     sync_vehicle(a);
     c->time+=dt;
     if (c->pending_vehicle && c->time-c->pending_since>3) c->pending_vehicle=false;
@@ -708,7 +708,10 @@ void city_render_entities(App *a,OgVec3 feet) {
         OgVec3 p=feet;
         if (og_city_contains(p.x,p.z) && fabs(og_city_road_offset(p.x))>=10 &&
             fabs(og_city_road_offset(p.z))>=10 && fabs(p.y-OG_CITY_GROUND)<.1) p.y+=.04;
-        draw_character(a,0,c->animation,p,c->body_yaw);
+        static const unsigned outfits[5]={0,2,3,6,7};
+        unsigned look=0;
+        if (w->civ && w->civ->rng && me>=0) look=outfits[OG_MIN(w->civ->players[me].outfit,4)];
+        draw_character(a,look,c->animation,p,c->body_yaw);
     }
     ClEntities *e=&a->entities;
     for (uint32_t i=0;i<e->count;i++) {
@@ -721,7 +724,13 @@ void city_render_entities(App *a,OgVec3 feet) {
             unsigned color=0;
             if (og_city_parked_car(w->seed,l->car_x,l->car_z,l->car_slot,&car)) color=car.color;
             cl_renderer_mesh(r,&c->cars[color%8],e->position[i],e->yaw[i],&a->assets.materials,false);
-        } else draw_character(a,(unsigned)(e->id[i]%8),e->animation[i],e->position[i],e->yaw[i]);
+        } else {
+            static const unsigned outfits[5]={0,2,3,6,7};
+            unsigned look=(unsigned)(e->id[i]%8);
+            if (idx>=0 && w->civ && w->civ->rng && w->civ->players[idx].outfit)
+                look=outfits[OG_MIN(w->civ->players[idx].outfit,4)];
+            draw_character(a,look,e->animation[i],e->position[i],e->yaw[i]);
+        }
     }
 
     int32_t bx=(int32_t)floor(feet.x/80),bz=(int32_t)floor(feet.z/80);
