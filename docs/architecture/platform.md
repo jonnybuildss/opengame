@@ -6,11 +6,11 @@ Implementations live in `src/platform/`:
 | Files | Purpose |
 | --- | --- |
 | `common.c` | Shared atomic operations, address parsing, input state, and URL validation |
-| `controller.c`, `*_controller.c` | Game controllers through XInput, evdev, and Apple's GameController framework |
 | `windows*.c` | Win32 files, threads, UDP, windows, waveOut audio, and WinHTTP |
 | `posix*.c` | Shared Linux and macOS system services and libcurl HTTP |
 | `linux*.c` | X11 windows and ALSA audio |
 | `macos_window.m`, `macos_audio.c` | Cocoa windows and Core Audio output through Audio Queue Services |
+| `controller.c`, `*_controller.c` | Game controllers through XInput, evdev, and Apple's GameController framework |
 
 ## Decisions
 
@@ -59,11 +59,11 @@ Implementations live in `src/platform/`:
   library is added. Windows reads Xbox controllers through XInput, loaded only
   from the system folder, and the reports of PlayStation controllers directly.
   It does not translate Nintendo's own controllers, which therefore do nothing
-  there.
-  Linux reads `/dev/input`, where the login service grants access to controllers,
-  and looks for new ones when that folder changes. macOS calls Apple's framework
-  through the C interface of the Objective-C runtime. Vibration works with Xbox
-  controllers on Windows and with all controllers whose Linux driver offers it.
+  there. Linux reads `/dev/input`, where the login service grants access to
+  controllers, and looks for new ones when that folder changes. macOS calls
+  Apple's framework through the C interface of the Objective-C runtime. Vibration
+  works with Xbox controllers on Windows and with all controllers whose Linux
+  driver offers it.
 
 ## Building tests
 
