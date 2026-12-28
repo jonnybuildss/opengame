@@ -132,6 +132,17 @@ bool og_addr_parse(const char *text, uint16_t default_port, OgAddr *out) {
     return true;
 }
 
+bool og_ip_public(uint32_t ip) {
+    static const struct { uint32_t net; int bits; } reserved[] = {
+        {0x00000000u, 8}, {0x0a000000u, 8}, {0x64400000u, 10}, {0x7f000000u, 8}, {0xa9fe0000u, 16},
+        {0xac100000u, 12}, {0xc0000000u, 24}, {0xc0000200u, 24}, {0xc0a80000u, 16}, {0xc6120000u, 15},
+        {0xc6336400u, 24}, {0xcb007100u, 24}, {0xe0000000u, 3}
+    };
+    for (size_t i = 0; i < OG_ARRAY_LEN(reserved); i++)
+        if ((ip ^ reserved[i].net) >> (32 - reserved[i].bits) == 0) return false;
+    return true;
+}
+
 void og_addr_format(OgAddr addr, char *out, size_t cap) {
     if (!out || !cap) return;
     int n = snprintf(out, cap, "%u.%u.%u.%u:%u",

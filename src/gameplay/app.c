@@ -162,6 +162,10 @@ static void session_config(App *a, OgSessionConfig *c, const char *relative) {
     c->use_relay = false;
     const char *relay = a->opt.relay[0] ? a->opt.relay : a->settings.relay_address;
     if (relay[0] && og_addr_parse(relay, OG_DEFAULT_PORT, &c->relay)) c->use_relay = true;
+    c->internet = a->settings.internet != 0;
+    const char *outside = a->opt.internet_address[0] ? a->opt.internet_address : a->settings.internet_address;
+    if (outside[0] && !c->loopback_only)
+        og_addr_parse(outside, c->port ? c->port : OG_DEFAULT_PORT, &c->outside);
     if (a->compat.network.name[0]) {
         a->compat.policy = a->policy_raw;
         a->compat.policy_len = a->policy_len;
@@ -281,6 +285,7 @@ static void reset_player(App *a) {
     cl_entities_clear(&a->entities);
     memset(a->chat, 0, sizeof(a->chat));
     og_wipe(a->generated_invite, sizeof(a->generated_invite));
+    a->invite_limit = 0;
 }
 
 static void attach_session(App *a, OgSession *s, OgPersistence *p, const char *relative, bool joined) {

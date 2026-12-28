@@ -100,6 +100,15 @@ static void string_setting(App *a, const char *label, char *value, size_t cap) {
     ui_field(a, label, value, cap, false);
 }
 
+/* Clears an address that cannot be used. */
+static bool usable_address(App *a, const char *name, char *text) {
+    OgAddr addr;
+    if (!text[0] || (og_addr_parse(text, OG_DEFAULT_PORT, &addr) && addr.ip && addr.port)) return true;
+    app_notice(a, "%s must be a numeric IPv4 address with an optional port.", name);
+    text[0] = 0;
+    return false;
+}
+
 static void main_menu(App *a) {
     ui_panel(a, "OpenGame");
     if (ui_button(a, a->world_count > 0 ? "Continue" : "Play")) {
@@ -212,17 +221,16 @@ static void settings_menu(App *a) {
         setting(a, "autosave_seconds", "Autosave interval (seconds)", 10);
         setting(a, "tick_rate", "Simulation rate (Hz)", 10);
         setting(a, "port", "Hosting port", 1);
+        setting(a, "internet", "Let friends join over the internet", 1);
         setting(a, "discovery", "LAN discovery", 1);
         setting(a, "loopback_only", "Loopback-only hosting", 1);
         string_setting(a, "Community relay (numeric IPv4:port)", a->settings.relay_address,
                        sizeof(a->settings.relay_address));
+        string_setting(a, "Internet address, if you forward the port yourself", a->settings.internet_address,
+                       sizeof(a->settings.internet_address));
         if (ui_button(a, "Save network settings")) {
-            OgAddr addr;
-            if (a->settings.relay_address[0] &&
-                !og_addr_parse(a->settings.relay_address, OG_DEFAULT_PORT, &addr)) {
-                app_notice(a, "Relay address must be a numeric IPv4 address with an optional port.");
-                a->settings.relay_address[0] = 0;
-            } else {
+            if (usable_address(a, "Relay address", a->settings.relay_address) &&
+                usable_address(a, "Internet address", a->settings.internet_address)) {
                 app_apply_settings(a, true);
                 app_notice(a, "Settings saved. Network changes apply to the next world session.");
             }
@@ -274,6 +282,38 @@ static void resources_menu(App *a) {
     back_button(a);
 }
 
+/* Tells the host whether friends in other homes can join, and what helps if they cannot. */
+static void internet_status(App *a) {
+    char buf[64];
+    OgRouterState state = og_session_internet(a->session, NULL);
+    if (state == OG_ROUTER_OFF) return;
+    if (state == OG_ROUTER_ASKING) ui_label(a, "Asking your router to let friends on the internet in...");
+    else if (state == OG_ROUTER_OPEN) ui_label(a, "Friends can join over the internet.");
+    else if (a->settings.relay_address[0] || a->opt.relay[0])
+        ui_label(a, "Friends on the internet can join through the relay.");
+    else if (state == OG_ROUTER_SHARED)
+        ui_label(a, "Your router has no internet address of its own, so friends on the internet need a relay.");
+    else {
+        ui_label(a, "Your router does not let friends on the internet in. Turn on UPnP in the router, or forward "
+                    "this port to this computer and enter your internet address in the network settings:");
+        ui_label(a, F("UDP %d", a->opt.has_port ? a->opt.port : a->settings.port));
+    }
+}
+
+static void create_invitation(App *a) {
+    uint8_t key[32];
+    bool valid = !a->invite_bound[0] || og_hex_decode(a->invite_bound, key, 32);
+    bool ok = false;
+    if (valid) {
+        ok = og_session_invite_ex(a->session,
+             (uint8_t)(a->invite_role ? a->invite_role : OG_ROLE_MEMBER),
+             3600, a->invite_bound[0] ? key : NULL, (uint8_t)a->invite_uses,
+             a->generated_invite, sizeof(a->generated_invite));
+    }
+    app_notice(a, ok ? "Invitation created; valid for one hour." :
+               valid ? "Could not create invitation." : "The public key must contain 64 hexadecimal characters.");
+}
+
 static void multiplayer_menu(App *a) {
     char buf[512];
     ui_panel(a, "Multiplayer");
@@ -285,23 +325,17 @@ static void multiplayer_menu(App *a) {
             if (ui_button(a, "Host this world")) app_host(a);
         }
         if (a->hosting || a->joined) {
+            bool asking = og_session_internet(a->session, NULL) == OG_ROUTER_ASKING;
+            internet_status(a);
             int c = ui_choice(a, "Invitation role", a->invite_role == OG_ROLE_VISITOR ? "Visitor" : "Member");
             if (c) a->invite_role = a->invite_role == OG_ROLE_VISITOR ? OG_ROLE_MEMBER : OG_ROLE_VISITOR;
             c = ui_choice(a, "Invitation uses", F("%d", a->invite_uses));
             if (c) a->invite_uses = OG_CLAMP(a->invite_uses + c, 1, 255);
             ui_field(a, "Restrict invitation to public key (optional)", a->invite_bound, sizeof(a->invite_bound), false);
-            if (ui_button(a, "Create invitation")) {
-                uint8_t key[32];
-                bool valid = !a->invite_bound[0] || og_hex_decode(a->invite_bound, key, 32);
-                bool ok = false;
-                if (valid) {
-                    ok = og_session_invite_ex(a->session,
-                         (uint8_t)(a->invite_role ? a->invite_role : OG_ROLE_MEMBER),
-                         3600, a->invite_bound[0] ? key : NULL, (uint8_t)a->invite_uses,
-                         a->generated_invite, sizeof(a->generated_invite));
-                }
-                app_notice(a, ok ? "Invitation created; valid for one hour." :
-                           valid ? "Could not create invitation." : "The public key must contain 64 hexadecimal characters.");
+            if (ui_button(a, "Create invitation")) a->invite_limit = a->now + OG_ROUTER_WAIT;
+            if (a->invite_limit > 0 && (!asking || a->now >= a->invite_limit)) {
+                a->invite_limit = 0;
+                create_invitation(a);
             }
             if (a->generated_invite[0]) {
                 ui_field(a, "Invitation", a->generated_invite, sizeof(a->generated_invite), false);
@@ -310,7 +344,8 @@ static void multiplayer_menu(App *a) {
             }
             if (ui_button(a, "Copy direct address")) {
                 char address[1024];
-                if (og_session_address(a->session, address, sizeof(address)) && og_clipboard_set(address))
+                if (asking) app_notice(a, "Your router has not answered yet. Try again in a moment.");
+                else if (og_session_address(a->session, address, sizeof(address)) && og_clipboard_set(address))
                     app_notice(a, "Direct address copied.");
                 else app_notice(a, "Could not copy direct address.");
             }

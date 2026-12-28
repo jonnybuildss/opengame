@@ -57,6 +57,10 @@ void discovery_announce(OgSession *s) {
 
 bool discovery_receive(OgSession *s, OgAddr from, const uint8_t *data, size_t len) {
     if (len != 11 || data[2] != D_QUERY) return false;
+    /* The answer is longer than the question. Strangers on the internet could use it
+     * against others by forging their address, so it stays in the local network. */
+    int me = local_index(s);
+    if (og_ip_public(from.ip) && (me < 0 || (s->world->members[me].ip ^ from.ip) >> 16)) return false;
     OgWriter w;
     bool ok = announce_message(s, &w);
     if (ok) ok = net_raw_send(s, from, w.data, w.len);

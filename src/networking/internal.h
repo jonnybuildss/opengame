@@ -4,6 +4,7 @@
 #include "og/session.h"
 #include "og/physics.h"
 #include "og/relay.h"
+#include "og/router.h"
 #include "og/session_updates.h"
 #include "../persistence/delta.h"
 #include "monocypher.h"
@@ -75,6 +76,9 @@ typedef struct Conn {
     uint8_t purpose;
     uint64_t local_id, remote_id;
     OgAddr addr;
+    OgAddr addrs[4];   /* where the other side may be, until it answers */
+    uint8_t addr_count, addr_next;
+    double addr_hold;
     bool relayed;
     uint8_t relay_peer[32];
 
@@ -275,7 +279,10 @@ struct OgSession {
 
     Conn *conns[MAX_CONNS];
     uint64_t server_conn;
-    OgAddr initial_addr;
+    OgAddr initial_addr, initial_outside;
+    OgAddr reached;    /* where the last host was, which may have changed since the invitation */
+    uint8_t reached_key[32];
+    OgRouter *router;
     uint8_t initial_key[32];
     bool initial_pinned;
     uint8_t world_id[16];

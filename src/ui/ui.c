@@ -30,6 +30,23 @@ static const struct { const char *en, *es, *fr; } translations[] = {
     {"Create invitation", "Crear invitación", "Créer une invitation"},
     {"Copy invitation", "Copiar invitación", "Copier l'invitation"},
     {"Paste invitation", "Pegar invitación", "Coller l'invitation"},
+    {"Let friends join over the internet", "Permitir amigos por internet", "Autoriser les amis par Internet"},
+    {"Asking your router to let friends on the internet in...",
+     "Pidiendo al router que deje entrar a tus amigos de internet...",
+     "Demande au routeur de laisser entrer vos amis sur Internet..."},
+    {"Friends can join over the internet.", "Tus amigos pueden unirse por internet.",
+     "Vos amis peuvent vous rejoindre par Internet."},
+    {"Friends on the internet can join through the relay.", "Tus amigos de internet pueden unirse por el relay.",
+     "Vos amis sur Internet peuvent passer par le relais."},
+    {"Your router has no internet address of its own, so friends on the internet need a relay.",
+     "Tu router no tiene una dirección de internet propia, así que tus amigos de internet necesitan un relay.",
+     "Votre routeur n'a pas d'adresse Internet à lui : vos amis sur Internet ont besoin d'un relais."},
+    {"Your router does not let friends on the internet in. Turn on UPnP in the router, or forward "
+     "this port to this computer and enter your internet address in the network settings:",
+     "Tu router no deja entrar a tus amigos de internet. Activa UPnP en el router, o redirige este puerto a "
+     "este ordenador y escribe tu dirección de internet en los ajustes de red:",
+     "Votre routeur ne laisse pas entrer vos amis sur Internet. Activez UPnP dans le routeur, ou redirigez ce "
+     "port vers cet ordinateur et indiquez votre adresse Internet dans les paramètres réseau :"},
     {"Save now", "Guardar ahora", "Enregistrer maintenant"},
     {"Graphics", "Gráficos", "Graphismes"},
     {"Audio and interface", "Audio e interfaz", "Audio et interface"},

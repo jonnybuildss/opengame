@@ -235,11 +235,19 @@ OgSession *og_session_create(const OgWorld *world, OgPersistence *persistence,
     return s;
 }
 
+OgRouterState og_session_internet(const OgSession *s, OgAddr *outside) {
+    if (s && s->hosting && s->config.outside.ip && s->config.outside.port) {
+        if (outside) *outside = s->config.outside;
+        return OG_ROUTER_OPEN;
+    }
+    return og_router_state(s ? s->router : NULL, outside);
+}
+
 /* Address and invitation text encoding. */
-enum { ADDR_INVITE = 1, ADDR_RELAY = 2 };
+enum { ADDR_INVITE = 1, ADDR_RELAY = 2, ADDR_OUTSIDE = 4 };
 
 typedef struct {
-    OgAddr addr, relay;
+    OgAddr addr, relay, outside;
     uint8_t host[32];
     uint8_t world[16];
     uint8_t token[32];
@@ -256,6 +264,10 @@ static bool encode_join(OgSession *s, const uint8_t *token, uint64_t expires, ui
     uint8_t flags = (uint8_t)((token ? ADDR_INVITE : 0) | (s->config.use_relay ? ADDR_RELAY : 0));
     uint32_t ip = s->config.loopback_only ? 0x7f000001u : og_local_ip();
     if (!ip) ip = 0x7f000001u;
+    /* Game versions up to 0.2.1 cannot read an invitation with two addresses. */
+    OgAddr outside;
+    if (og_session_internet(s, &outside) == OG_ROUTER_OPEN &&
+        !og_addr_equal(outside, (OgAddr){ip, og_udp_port(s->socket)})) flags |= ADDR_OUTSIDE;
     og_put_u8(&w, flags);
     og_put_u32(&w, ip);
     og_put_u16(&w, og_udp_port(s->socket));
@@ -264,6 +276,10 @@ static bool encode_join(OgSession *s, const uint8_t *token, uint64_t expires, ui
     if (flags & ADDR_RELAY) {
         og_put_u32(&w, s->config.relay.ip);
         og_put_u16(&w, s->config.relay.port);
+    }
+    if (flags & ADDR_OUTSIDE) {
+        og_put_u32(&w, outside.ip);
+        og_put_u16(&w, outside.port);
     }
     if (token) {
         og_put(&w, token, 32);
@@ -301,11 +317,15 @@ static bool decode_join(const char *text, JoinInfo *j) {
     j->addr.port = og_get_u16(&r);
     og_get(&r, j->host, 32);
     og_get(&r, j->world, 16);
-    if (flags & ~3u) goto fail;
+    if (flags & ~7u) goto fail;
     if (flags & ADDR_RELAY) {
         j->relay.ip = og_get_u32(&r);
         j->relay.port = og_get_u16(&r);
         j->relayed = true;
+    }
+    if (flags & ADDR_OUTSIDE) {
+        j->outside.ip = og_get_u32(&r);
+        j->outside.port = og_get_u16(&r);
     }
     j->invited = (flags & ADDR_INVITE) != 0;
     if (j->invited != (text[3] == 'i')) goto fail;
@@ -346,6 +366,7 @@ static OgSession *join_info(JoinInfo *info, const OgIdentity *identity,
         return NULL;
     }
     s->initial_addr = j.addr;
+    s->initial_outside = j.outside;
     s->initial_pinned = j.pinned;
     memcpy(s->initial_key, j.host, 32);
     memcpy(s->world_id, j.world, 16);
@@ -441,6 +462,8 @@ bool og_session_host(OgSession *s, uint16_t port) {
             return false;
         }
     }
+    if (s->config.internet && !s->config.loopback_only && !s->config.outside.port && !s->router)
+        s->router = og_router_open(og_udp_port(s->socket));
     authority_probe(s);
     session_status(s, "Hosting world");
     return true;
@@ -633,6 +656,10 @@ void session_disconnected(OgSession *s, Conn *c) {
             session_status(s, "World paused: majority of members is unavailable");
     } else if (c->local_id == s->server_conn) {
         s->server_conn = 0;
+        if (c->established > 0 && !c->relayed) {
+            s->reached = c->addr;
+            memcpy(s->reached_key, c->key, 32);
+        }
         if (s->ready && !s->rejected) {
             authority_start_election(s, "Connection to coordinator lost");
         } else if (!s->ready && !s->rejected && !s->incompatible) {
@@ -1911,6 +1938,7 @@ void og_session_update(OgSession *s, double dt) {
     }
 
     net_relay_register(s, false);
+    og_router_poll(s->router);
     if (s->member_relay) og_relay_poll(s->member_relay);
     net_flush(s);
 
@@ -2247,6 +2275,7 @@ void og_session_destroy(OgSession *s) {
     compat_session_free(s);
     tasks_destroy(s);
     net_close(s);
+    og_router_close(s->router);
     og_relay_close(s->member_relay);
     og_persistence_close(s->persistence);
     og_world_delete(s->world);

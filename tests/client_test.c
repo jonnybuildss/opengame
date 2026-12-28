@@ -22,6 +22,11 @@ static void test_cli(void) {
     CHECK(ARGS("--join", "invitation"));
     CHECK(ARGS("--join-public", "127.0.0.1:27840"));
     CHECK(ARGS("--relay-server", "--port", "27840"));
+    CHECK(ARGS("--dedicated", "--load", "World", "--internet-address", "203.0.113.5:27840"));
+    CHECK(ARGS("--dedicated", "--load", "World", "--internet-address", "203.0.113.5"));
+    CHECK(!ARGS("--dedicated", "--load", "World", "--internet-address", "example.com"));
+    CHECK(!ARGS("--dedicated", "--load", "World", "--internet-address", "0.0.0.0:27840"));
+    CHECK(!ARGS("--dedicated", "--load", "World", "--internet-address", "203.0.113.5:0"));
     CHECK(ARGS("--screenshot", "a.ppm"));
     CHECK(!ARGS("--unknown"));
     CHECK(!ARGS("--data-dir"));
@@ -48,6 +53,8 @@ static void test_settings(void) {
     char path[CL_PATH], error[160];
     og_path(path, sizeof(path), root, "settings.cfg");
     s.volume = 35;
+    CHECK(s.internet && !s.internet_address[0]);
+    og_copy(s.internet_address, sizeof(s.internet_address), "203.0.113.5:27840");
     CHECK(cl_bind_key(&s, CL_ACT_FORWARD, 'S'));
     CHECK(s.keys[CL_ACT_FORWARD] == 'S' && s.keys[CL_ACT_BACK] == 'W');
     CHECK(!cl_bind_key(&s, CL_ACT_JUMP, '1'));
@@ -55,6 +62,7 @@ static void test_settings(void) {
     cl_settings_defaults(&t);
     CHECK(cl_settings_load(&t, path, error, sizeof(error)));
     CHECK(t.volume == 35 && t.keys[CL_ACT_FORWARD] == 'S');
+    CHECK(!strcmp(t.internet_address, s.internet_address));
 
     const char *bad[] = {
         "version=2\n", "volume=3\n", "version=1\nvolume=101\n",

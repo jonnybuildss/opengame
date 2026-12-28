@@ -82,7 +82,19 @@ int og_udp_recv(OgSocket *s, OgAddr *from, void *data, size_t cap);
 bool og_addr_parse(const char *text, uint16_t default_port, OgAddr *out);
 void og_addr_format(OgAddr addr, char *out, size_t cap);
 bool og_addr_equal(OgAddr a, OgAddr b);
+/* Whether an address can belong to a computer on the internet, not only to one at home. */
+bool og_ip_public(uint32_t ip);
 uint32_t og_local_ip(void);
+/* The router that leads to the internet, or 0 if there is none. */
+uint32_t og_gateway_ip(void);
+
+/* IPv4 TCP for short questions to the router. Nothing here waits. */
+typedef struct OgTcp OgTcp;
+OgTcp *og_tcp_open(OgAddr to);
+void og_tcp_close(OgTcp *t);
+/* Both return the number of bytes, 0 if nothing is possible yet, or -1 at the end. */
+int og_tcp_send(OgTcp *t, const void *data, size_t len);
+int og_tcp_recv(OgTcp *t, void *data, size_t cap);
 
 /* Keys: ASCII uppercase letters and digits map to themselves. */
 enum {

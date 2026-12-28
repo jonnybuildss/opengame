@@ -18,7 +18,7 @@ static const ClSettingDef defs[] = {
     SB(diagnostics), SB(detailed_diagnostics), SB(head_bob),
     SI(ram_mb, 64, 4096), SI(disk_mb, 16, 65536),
     SI(autosave_seconds, 10, 3600), SI(tick_rate, 20, 120),
-    SI(port, 1, 65535), SB(discovery), SB(loopback_only),
+    SI(port, 1, 65535), SB(discovery), SB(loopback_only), SB(internet),
     SB(contribute_compute), SB(contribute_storage), SB(relay),
     SI(cpu_percent, 1, 100), SI(contribution_memory, 1, 2048),
     SI(contribution_storage, 1, 65536),
@@ -35,7 +35,7 @@ static const ClSettingDef defs[] = {
     SK("key_previous", CL_ACT_PREVIOUS), SK("key_next", CL_ACT_NEXT),
     SK("key_pick", CL_ACT_PICK), SK("key_respawn", CL_ACT_RESPAWN),
     SK("key_fullscreen", CL_ACT_FULLSCREEN),
-    SS(update_source), SS(update_mirror), SS(relay_address)
+    SS(update_source), SS(update_mirror), SS(relay_address), SS(internet_address)
 };
 
 const ClSettingDef *cl_setting_defs(size_t *count) {
@@ -62,6 +62,7 @@ void cl_settings_defaults(ClSettings *s) {
     s->tick_rate = 60;
     s->port = OG_DEFAULT_PORT;
     s->discovery = 1;
+    s->internet = 1;
     /* Contributions require explicit consent. */
     s->cpu_percent = 25;
     s->contribution_memory = 64;

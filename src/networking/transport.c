@@ -230,6 +230,38 @@ void net_close(OgSession *s) {
     s->server_conn = 0;
 }
 
+/* A player may have one address at home and another one on the internet. Each packet
+ * that starts a connection goes to the next address until one of them answers. */
+static void add_address(Conn *c, OgAddr a) {
+    for (int i = 0; i < c->addr_count; i++) if (og_addr_equal(c->addrs[i], a)) return;
+    if (a.ip && a.port && c->addr_count < OG_ARRAY_LEN(c->addrs)) c->addrs[c->addr_count++] = a;
+}
+
+static void add_addresses(const OgSession *s, Conn *c, OgAddr first) {
+    if (c->has_pin && same_key(c->pinned, s->reached_key)) add_address(c, s->reached);
+    add_address(c, first);
+    if (c->has_pin && s->initial_pinned && same_key(c->pinned, s->initial_key)) {
+        add_address(c, s->initial_addr);
+        add_address(c, s->initial_outside);
+    }
+    if (c->addr_count) c->addr = c->addrs[0];
+}
+
+/* At the first address, somebody else may answer. The next one must not wait for that. */
+static bool expected_key(Conn *c, const uint8_t key[32]) {
+    if (!c->has_pin || same_key(c->pinned, key)) return true;
+    c->addr_hold = 0;
+    return false;
+}
+
+static bool address_known(const Conn *c, const Route *route) {
+    if (route->relayed != c->relayed) return false;
+    if (route->relayed) return same_key(route->peer, c->relay_peer);
+    if (og_addr_equal(route->addr, c->addr)) return true;
+    for (int i = 0; i < c->addr_count; i++) if (og_addr_equal(route->addr, c->addrs[i])) return true;
+    return false;
+}
+
 Conn *net_connect(OgSession *s, OgAddr addr, const uint8_t *pin, uint8_t purpose, bool relayed) {
     if (!s->socket && !net_open(s, s->config.port)) return NULL;
     if (relayed && !pin) return NULL;
@@ -246,6 +278,7 @@ Conn *net_connect(OgSession *s, OgAddr addr, const uint8_t *pin, uint8_t purpose
         c->has_pin = true;
         if (relayed) memcpy(c->relay_peer, pin, 32);
     }
+    if (!relayed) add_addresses(s, c, addr);
     if (!og_random(c->eph_secret, 32)) {
         c->state = C_CLOSED;
         return NULL;
@@ -497,9 +530,12 @@ static void receive_challenge(OgSession *s, const Route *route, OgReader *r) {
     og_get(r, cookie, 16);
     Conn *c = conn_by_id(s, id);
     if (!og_reader_done(r) || !c || !c->initiator || c->state != C_HELLO) return;
-    if (route->relayed != c->relayed) return;
-    if (!route->relayed && !og_addr_equal(route->addr, c->addr)) return;
-    if (route->relayed && !same_key(route->peer, c->relay_peer)) return;
+    if (!address_known(c, route)) return;
+    if (!route->relayed && !og_addr_equal(route->addr, c->addr)) {
+        if (og_time() < c->addr_hold) return; /* another address answered first */
+        c->addr = route->addr;
+    }
+    c->addr_hold = og_time() + 1.5;
     /* Accept only the first challenge; later challenges may refresh an expired cookie. */
     memcpy(c->hello + COOKIE_OFFSET, cookie, 16);
     memcpy(c->handshake, c->hello, c->hello_len);
@@ -520,16 +556,14 @@ static void receive_response(OgSession *s, const Route *route, const uint8_t *da
         s->stats.packets_rejected++;
         return;
     }
-    if (route->relayed != c->relayed ||
-        (!route->relayed && !og_addr_equal(route->addr, c->addr)) ||
-        (route->relayed && !same_key(route->peer, c->relay_peer))) {
+    if (!address_known(c, route)) {
         s->stats.packets_rejected++;
         return;
     }
     uint8_t tr[32], sd[33];
     transcript(tr, c->hello, c->hello_len, data, len - 64);
     signature_data(sd, tr, 1);
-    if ((c->has_pin && !same_key(c->pinned, key)) ||
+    if (!expected_key(c, key) ||
         version < compat_protocol_min(s) || version > s->release.protocol_max ||
         (c->purpose != PURPOSE_UPDATE &&
          (content < s->release.content_min || content > s->release.content_max ||
@@ -548,6 +582,7 @@ static void receive_response(OgSession *s, const Route *route, const uint8_t *da
     c->remote_id = sid;
     c->version = version;
     c->content = content;
+    if (!route->relayed) c->addr = route->addr;
 
     signature_data(sd, tr, 2);
     og_sign(&s->identity, "handshake", sd, sizeof(sd), sig);
@@ -620,10 +655,9 @@ static void receive_error(OgSession *s, const Route *route, const uint8_t *data,
     og_get(&r, sig, 64);
     Conn *c = conn_by_id(s, id);
     if (!og_reader_done(&r) || !c || !c->initiator || c->state != C_HELLO) return;
-    if (!route->relayed && !og_addr_equal(route->addr, c->addr)) return;
+    if (!address_known(c, route)) return;
     hash_parts(h, data, signed_len, c->eph_public, 32);
-    if ((c->has_pin && !same_key(c->pinned, key)) ||
-        !og_verify(key, "handshake-error", h, 32, sig)) {
+    if (!expected_key(c, key) || !og_verify(key, "handshake-error", h, 32, sig)) {
         s->stats.packets_rejected++;
         return;
     }
@@ -1179,6 +1213,7 @@ void net_flush(OgSession *s) {
             }
             if (c->state == C_HELLO && now - c->last_handshake >= 0.3) {
                 c->last_handshake = now;
+                if (c->addr_count > 1 && now >= c->addr_hold) c->addr = c->addrs[++c->addr_next % c->addr_count];
                 conn_send_raw(s, c, c->handshake, c->handshake_len);
             }
             continue;

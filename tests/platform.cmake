@@ -5,3 +5,7 @@ if(COMMAND og_harden)
 endif()
 add_test(NAME test_platform COMMAND test_platform)
 set_tests_properties(test_platform PROPERTIES TIMEOUT 120)
+
+og_add_test(test_router test_router.c)
+og_add_test(test_internet test_internet.c)
+set_tests_properties(test_router test_internet PROPERTIES TIMEOUT 120)

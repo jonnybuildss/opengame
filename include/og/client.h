@@ -228,7 +228,7 @@ typedef struct {
     int volume, ambient_volume, ui_scale, language, high_contrast;
     int diagnostics, detailed_diagnostics, head_bob;
     int ram_mb, disk_mb, autosave_seconds, tick_rate;
-    int port, discovery, loopback_only;
+    int port, discovery, loopback_only, internet;
     int contribute_compute, contribute_storage, relay;
     int cpu_percent, contribution_memory, contribution_storage;
     int upload_kbps, download_kbps, worker_threads;
@@ -237,6 +237,7 @@ typedef struct {
     char update_source[512];
     char update_mirror[512];
     char relay_address[64];
+    char internet_address[64];
 } ClSettings;
 
 typedef enum { CL_SET_INT, CL_SET_BOOL, CL_SET_STRING, CL_SET_KEY } ClSettingType;

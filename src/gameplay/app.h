@@ -21,7 +21,7 @@ typedef struct {
     char name[32];
     char identity_backup[CL_PATH], identity_restore[CL_PATH];
     char export_assets[CL_PATH];
-    char relay[64];
+    char relay[64], internet_address[64];
     char managed_child[CL_PATH];
     bool headless, dedicated, host, help, version;
     bool no_updates, no_audio, no_cache, no_relaunch, loopback;
@@ -150,6 +150,7 @@ typedef struct {
     int invite_role, create_access;
     int invite_uses;
     char invite_bound[65];
+    double invite_limit;   /* a wanted invitation waits for the router until then */
     char public_address[64];
     char friend_key[65];
     bool rotation_pending;
