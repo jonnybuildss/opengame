@@ -197,6 +197,8 @@ static void settings_menu(App *a) {
         break;
     case 1:
         setting(a, "volume", "Master volume (%)", 10);
+        setting(a, "music_volume", "Music volume (%)", 10);
+        setting(a, "effects_volume", "Effects volume (%)", 10);
         setting(a, "ambient_volume", "Ambient volume (%)", 10);
         setting(a, "ui_scale", "Interface scale (%)", 25);
         setting(a, "language", "Language", 1);
@@ -241,8 +243,8 @@ static void controls_menu(App *a) {
     static const char *names[CL_ACT_COUNT] = {
         "Move forward / accelerate", "Move backward / brake / reverse", "Move / steer left",
         "Move / steer right", "Jump / handbrake", "Sprint",
-        "Enter / exit car", "", "Chat", "Talk / interact", "Diagnostics",
-        "Pause", "", "", "",
+        "Enter / exit car", "", "Chat", "Talk / interact / horn", "Diagnostics",
+        "Pause", "Previous radio station", "Next radio station", "",
         "Return to spawn", "Fullscreen"
     };
     char buf[160], key[32];

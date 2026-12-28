@@ -23,6 +23,7 @@ typedef struct {
 typedef struct {
     const char *name, *style;
     uint32_t color;
+    int places;                 /* where it plays: CL_PLACE_... in og/sound.h */
     int slowest, fastest;       /* beats per minute */
     int steps, beat;            /* steps in a bar and in a beat */
     float swing;                /* how late every second step is, as part of a step */

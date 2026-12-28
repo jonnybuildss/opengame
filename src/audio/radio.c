@@ -36,6 +36,16 @@ uint32_t cl_radio_color(int station) {
     return station >= 0 && station < og_station_count ? og_stations[station].color : 0xb9c8d6;
 }
 
+int cl_radio_for(int place, uint64_t choice) {
+    int suitable = 0;
+    for (int i = 0; i < og_station_count; i++) if (og_stations[i].places & place) suitable++;
+    if (!suitable) return CL_RADIO_OFF;
+    int skip = (int)(choice % (uint64_t)suitable);
+    for (int i = 0; i < og_station_count; i++)
+        if ((og_stations[i].places & place) && !skip--) return i;
+    return CL_RADIO_OFF;
+}
+
 void cl_radio_song(int station, double clock, ClSongInfo *out) {
     memset(out, 0, sizeof(*out));
     if (station < 0 || station >= og_station_count) return;
@@ -286,14 +296,14 @@ void radio_init(Radio *r) {
     r->random = r->band.random = 0x1f123bb5u;
 }
 
-void radio_render(Radio *r, int station, double clock, DspBus *out) {
+void radio_render(Radio *r, int station, double clock, bool dial, DspBus *out) {
     const float block = DSP_BLOCK / DSP_RATE;
     if (station < 0 || station >= og_station_count) station = CL_RADIO_OFF;
     if (station != r->station) {
         /* Fade out, then search for the next station. */
         r->volume = r->station < 0 ? 0 : r->volume - block * 20;
         if (r->volume <= 0) {
-            r->hiss = station < 0 ? 0 : 1;
+            r->hiss = dial && station >= 0;
             tune_in(r, station, clock);
         }
     } else {

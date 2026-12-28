@@ -25,7 +25,8 @@ typedef struct {
 } Radio;
 
 void radio_init(Radio *r);
-/* Add one block of a station to the left and right channels of out. */
-void radio_render(Radio *r, int station, double clock, DspBus *out);
+/* Add one block of a station to the left and right channels of out. dial adds the
+ * noise between two stations when the station changes. */
+void radio_render(Radio *r, int station, double clock, bool dial, DspBus *out);
 
 #endif

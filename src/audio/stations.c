@@ -1,4 +1,5 @@
 #include "songs.h"
+#include "og/sound.h"
 
 /* ---------- Instruments ---------- */
 
@@ -195,7 +196,8 @@ static const Drum island_drums[DRUM_COUNT] = {
 
 const Station og_stations[] = {
     {
-        .name = "Neon Drive 88.4", .style = "Synthwave", .color = 0xff5fc8, .slowest = 96, .fastest = 112, FOUR_BEATS,
+        .name = "Neon Drive 88.4", .style = "Synthwave", .color = 0xff5fc8,
+        .places = CL_PLACE_CAR | CL_PLACE_SHOP, .slowest = 96, .fastest = 112, FOUR_BEATS,
         .home = 9, .scale = "0 3 5 7 10",
         .verse = {"Am F C G", "Am Em F G", "Am C F Dm"},
         .chorus = {"F G Am Am", "F G Em Am", "Am G F G"},
@@ -220,7 +222,8 @@ const Station og_stations[] = {
         .second = {"Highway", "Horizon", "Runner", "Skyline", "Hearts", "Arcade", "Mirage", "Avenue"}
     },
     {
-        .name = "Corner Cafe 92.1", .style = "Lo-fi beats", .color = 0xe0a96d, .slowest = 70, .fastest = 84, FOUR_BEATS,
+        .name = "Corner Cafe 92.1", .style = "Lo-fi beats", .color = 0xe0a96d,
+        .places = CL_PLACE_CAFE | CL_PLACE_SHOP, .slowest = 70, .fastest = 84, FOUR_BEATS,
         .swing = .28f, .loose = .007f, .home = 0, .scale = "0 2 4 7 9",
         .verse = {"Dm9 G9 Cmaj9 Am7", "Cmaj9 Em7 Fmaj9 Em7", "Fmaj9 Em7 Dm9 Cmaj9"},
         .chorus = {"Am9 Dm9 Fmaj7 G7", "Fmaj9 G6 Em7 Am9", "Dm9 Em7 Fmaj9 G6"},
@@ -245,7 +248,8 @@ const Station og_stations[] = {
         .second = {"Tuesday", "Pages", "Steam", "Letters", "Afternoon", "Lamp", "Notebook", "Umbrella"}
     },
     {
-        .name = "Block 101.7", .style = "Hip-hop", .color = 0xf2c14e, .slowest = 132, .fastest = 148, FOUR_BEATS,
+        .name = "Block 101.7", .style = "Hip-hop", .color = 0xf2c14e,
+        .places = CL_PLACE_CAR | CL_PLACE_SHOP, .slowest = 132, .fastest = 148, FOUR_BEATS,
         .home = 9, .scale = "0 3 5 7 10",
         .verse = {"Am Am F E", "Am F Am E7", "Am Dm F E"},
         .chorus = {"F G Am Em", "Am F Dm E7", "F Am G Em"},
@@ -270,7 +274,8 @@ const Station og_stations[] = {
         .second = {"Garden", "Stories", "Checkout", "Sermon", "Summer", "Elevator", "Change", "Shine"}
     },
     {
-        .name = "Pulse 104.9", .style = "House", .color = 0x5fd4ff, .slowest = 120, .fastest = 127, FOUR_BEATS,
+        .name = "Pulse 104.9", .style = "House", .color = 0x5fd4ff,
+        .places = CL_PLACE_CAR | CL_PLACE_SHOP, .slowest = 120, .fastest = 127, FOUR_BEATS,
         .home = 9, .scale = "0 3 5 7 10",
         .verse = {"Am7 Am7 Fmaj7 G", "Am7 Dm7 Fmaj7 Em7", "Fmaj7 Fmaj7 Em7 Am7"},
         .chorus = {"Fmaj7 G Am7 Am7", "Dm7 Em7 Fmaj7 G", "Am7 G Fmaj7 Em7"},
@@ -295,7 +300,8 @@ const Station og_stations[] = {
         .second = {"Motion", "Floor", "Signal", "Hours", "Ritual", "Lights", "System", "Fever"}
     },
     {
-        .name = "Open Road 96.5", .style = "Country", .color = 0x9ad36a, .slowest = 96, .fastest = 122, FOUR_BEATS,
+        .name = "Open Road 96.5", .style = "Country", .color = 0x9ad36a,
+        .places = CL_PLACE_CAR | CL_PLACE_RESTAURANT, .slowest = 96, .fastest = 122, FOUR_BEATS,
         .loose = .006f, .home = 0, .scale = "0 2 4 7 9",
         .verse = {"C F C G", "C Am F G", "C G F C"},
         .chorus = {"F C G C", "F G C Am", "C G Am F"},
@@ -320,7 +326,8 @@ const Station og_stations[] = {
         .second = {"Road", "Town", "Porch", "River", "Home", "Pickup", "Sky", "Fences"}
     },
     {
-        .name = "After Hours 89.9", .style = "Jazz", .color = 0xc79bff, .slowest = 116, .fastest = 152, .steps = 8, .beat = 2,
+        .name = "After Hours 89.9", .style = "Jazz", .color = 0xc79bff,
+        .places = CL_PLACE_CAFE | CL_PLACE_RESTAURANT, .slowest = 116, .fastest = 152, .steps = 8, .beat = 2,
         .swing = .33f, .loose = .006f, .home = 0, .scale = "0 2 4 5 7 9 11",
         .verse = {"Dm7 G7 Cmaj7 A7", "Cmaj7 Am7 Dm7 G7", "Fm7 Bb7 Cmaj7 A7"},
         .chorus = {"Fmaj7 Fm6 Em7 A7", "Em7 A7 Dm7 G7", "Am7 D7 Dm7 G7"},
@@ -342,7 +349,8 @@ const Station og_stations[] = {
         .second = {"Table", "Taxi", "Umbrella", "Hat", "Piano", "Whisper", "Corner", "Goodbye"}
     },
     {
-        .name = "La Ola 99.9", .style = "Latin", .color = 0xff8a5c, .slowest = 88, .fastest = 98, FOUR_BEATS,
+        .name = "La Ola 99.9", .style = "Latin", .color = 0xff8a5c,
+        .places = CL_PLACE_CAR | CL_PLACE_RESTAURANT, .slowest = 88, .fastest = 98, FOUR_BEATS,
         .loose = .003f, .home = 9, .scale = "0 3 5 7 10",
         .verse = {"Am F C G", "Dm Am E7 Am", "Am G F E7"},
         .chorus = {"F G Am C", "Am F G Em", "Dm G C Am"},
@@ -367,7 +375,8 @@ const Station og_stations[] = {
         .second = {"de Verano", "del Mar", "del Barrio", "de Abril", "de Oro", "sin Fin", "del Sur", "de Papel"}
     },
     {
-        .name = "Grand Hall 91.3", .style = "Classical", .color = 0xf0e6c8, .slowest = 63, .fastest = 80, .steps = 12, .beat = 4,
+        .name = "Grand Hall 91.3", .style = "Classical", .color = 0xf0e6c8,
+        .places = CL_PLACE_CAFE | CL_PLACE_RESTAURANT, .slowest = 63, .fastest = 80, .steps = 12, .beat = 4,
         .loose = .009f, .home = 0, .scale = "0 2 4 5 7 9 11",
         .verse = {"C G Am Em F C F G", "C Am Dm G Em Am Dm G", "Am Em F C Dm Am F G"},
         .chorus = {"F G Em Am Dm G C C", "Am E7 Am Dm G C F G"},

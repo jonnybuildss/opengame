@@ -236,10 +236,15 @@ void app_reload(App *a, bool force) {
         og_free(r);
     }
     unsigned errors = a->assets.errors;
-    if (cl_assets_reload(&a->assets, force || managed_changed)) {
-        cl_stream_invalidate(&a->stream);
+    cl_audio_lock(&a->audio);
+    bool reloaded = cl_assets_reload(&a->assets, force || managed_changed);
+    if (reloaded) {
         memset(a->audio.voices, 0, sizeof(a->audio.voices));
         a->audio.ambient_cursor = 0;
+    }
+    cl_audio_unlock(&a->audio);
+    if (reloaded) {
+        cl_stream_invalidate(&a->stream);
         if (!force || a->assets.reloads > 1) app_notice(a, "Live assets reloaded.");
     }
     if (a->assets.errors != errors) app_notice(a, "%s", a->assets.status);
