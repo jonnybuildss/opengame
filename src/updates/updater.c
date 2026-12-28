@@ -236,22 +236,26 @@ static Context *context_load(OgUpdater *u, bool previous) {
     if (!c) return NULL;
     const char *root = u->config.install_dir; /* immutable after creation */
     int state = up_state_read(root, &c->state);
-    if (state < 0) goto fail;
-    if (state == 0) {
+    if (state < 0) {
+        context_free(c);
+        return NULL;
+    }
+    if (state == 0 ||
+        !up_load_installed(root, c->state.current, c->state.current_hash, u->key, &c->current) ||
+        !up_program_present(root, &c->current)) {
+        /* Without a version that can run, go on as if this program had never been
+         * updated. The next update then repairs the installation. */
+        up_release_free(&c->current);
+        memset(&c->state, 0, sizeof(c->state));
         up_baseline(&c->baseline);
         return c;
     }
-    if (!up_load_installed(root, c->state.current, c->state.current_hash, u->key, &c->current))
-        goto fail;
     c->installed = true;
     if (previous && c->state.previous[0]) {
         /* A damaged previous release must not prevent downloading a new update. */
         (void)up_load_installed(root, c->state.previous, c->state.previous_hash, u->key, &c->previous);
     }
     return c;
-fail:
-    context_free(c);
-    return NULL;
 }
 
 static const OgReleaseManifest *base_manifest(const Context *c) {
