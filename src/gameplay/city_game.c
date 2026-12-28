@@ -499,6 +499,7 @@ void city_reset(App *a) {
     a->civ.travel_to=0;
     a->civ.activity=0;
     a->civ.soccer=false;
+    a->civ.battle=false;
     a->civ.pet_placed=false;
     a->civ.police_active=false;
     a->civ.seen_news[0]=0;

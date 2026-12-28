@@ -173,6 +173,7 @@ static void country_summary(App *a, OgCiv *c, int i) {
 
 static void activity_start(App *a, int kind);
 static void soccer_start(App *a);
+static void battle_start(App *a);
 
 void civ_menu(App *a) {
     OgWorld *w = a->session ? og_session_world(a->session) : NULL;
@@ -204,10 +205,23 @@ void civ_menu(App *a) {
     if (u->page != P_HOME && ui_button(a, "Back")) { go(a, P_HOME); return; }
 
     switch (u->page) {
-    case P_HOME:
-        for (int i = 1; i < P_COUNT; i++)
-            if (ui_button(a, pages[i])) { go(a, i); return; }
+    case P_HOME: {
+        static const struct { const char *group; int page; } menu[] = {
+            {"You", P_PROFILE}, {NULL, P_FAMILY}, {NULL, P_LIFESTYLE}, {NULL, P_GOALS},
+            {"Money and work", P_BANK}, {NULL, P_MARKET}, {NULL, P_WORK}, {NULL, P_CAREER},
+            {NULL, P_BUSINESS}, {NULL, P_STOCKS}, {NULL, P_FINANCE}, {NULL, P_ROUTES}, {NULL, P_TRADE},
+            {NULL, P_PROPERTY}, {NULL, P_REALTY}, {NULL, P_CRAFT}, {NULL, P_BUILD},
+            {"Nations", P_COUNTRIES}, {NULL, P_GOVERNMENT}, {NULL, P_POLITICS}, {NULL, P_STATE},
+            {NULL, P_WORLD}, {NULL, P_WAR}, {NULL, P_NEWS}, {NULL, P_MEDIA},
+            {"Society", P_SOCIETY}, {NULL, P_GUILD}, {NULL, P_SPORTS}, {NULL, P_LEISURE},
+            {NULL, P_CRIME}, {NULL, P_PLAYERS}
+        };
+        for (size_t i = 0; i < OG_ARRAY_LEN(menu); i++) {
+            if (menu[i].group) ui_label_color(a, menu[i].group, 0xffd96b);
+            if (ui_button(a, pages[menu[i].page])) { go(a, menu[i].page); return; }
+        }
         break;
+    }
 
     case P_PROFILE:
         ui_label(a, F("Citizen of %s", home->name));
@@ -412,7 +426,10 @@ void civ_menu(App *a) {
         ui_label(a, F("%s army: %u soldiers", home->name, (unsigned)home->army));
         if (p->job != CIV_JOB_SOLDIER) {
             if (act(a, "Enlist in the army", CIV_OP_ENLIST, 0, 0, 0)) return;
-        } else if (act(a, "Fight on the front line", CIV_OP_FIGHT, 0, 0, 0)) return;
+        } else {
+            if (act(a, "Fight on the front line", CIV_OP_FIGHT, 0, 0, 0)) return;
+            if (ui_button(a, "Lead a skirmish in person")) { battle_start(a); return; }
+        }
         u->country = OG_CLAMP(u->country, 0, OG_COUNTRIES - 1);
         if (u->country == p->citizenship) u->country = (u->country + 1) % OG_COUNTRIES;
         pick(a, "Country", &u->country, OG_COUNTRIES, c->countries[u->country].name);
@@ -492,6 +509,8 @@ void civ_menu(App *a) {
     case P_CRAFT:
         ui_label(a, "Gather food at a farm and ore or fuel at a mine. Manufacture goods at a factory.");
         if (act(a, "Gather resources here", CIV_OP_GATHER, 0, 0, 0)) return;
+        if (act(a, "Forage for food", CIV_OP_FORAGE, 0, 0, 0)) return;
+        if (act(a, "Fish", CIV_OP_FISH, 0, 0, 0)) return;
         static const char *const recipes[] = {
             "2 Ore + 1 Fuel", "2 Food", "2 Steel + 1 Fuel", "2 Steel + 1 Electronics",
             "2 Food + 1 Fuel", "2 Steel + 1 Electronics"
@@ -887,6 +906,68 @@ static void soccer_start(App *a) {
     app_notice(a, "Run into the ball to kick it into a goal.");
 }
 
+static void battle_start(App *a) {
+    OgWorld *w = og_session_world(a->session);
+    int me = me_index(a);
+    OgCiv *c = w->civ;
+    CivCountry *home = &c->countries[c->players[me].citizenship];
+    bool war = false;
+    for (int i = 0; i < OG_COUNTRIES; i++) if (home->relation[i] == CIV_REL_WAR) war = true;
+    if (!war) { app_notice(a, "Your country is not at war."); return; }
+    if (og_city_contains(a->body.position.x, a->body.position.z)) { app_notice(a, "Go to the countryside to fight."); return; }
+    CivUI *u = &a->civ;
+    u->battle = true;
+    for (int i = 0; i < 6; i++) {
+        double ang = a->yaw + (i - 2.5) * .25;
+        double x = a->body.position.x + sin(ang) * 30, z = a->body.position.z + cos(ang) * 30;
+        u->foes[i] = (OgVec3){x, og_world_height(w, x, z), z};
+        u->foe_hp[i] = 3;
+    }
+    u->battle_hit = u->foe_attack = a->now;
+    app_screen(a, SCR_PLAY);
+    app_notice(a, "Enemy soldiers ahead! Face them and click to attack.");
+}
+
+static void battle_tick(App *a, double dt) {
+    CivUI *u = &a->civ;
+    if (!u->battle) return;
+    OgWorld *w = og_session_world(a->session);
+    OgVec3 me = a->body.position;
+    int alive = 0;
+    for (int i = 0; i < 6; i++) {
+        if (u->foe_hp[i] <= 0) continue;
+        alive++;
+        float yaw = 0;
+        follow(w, &u->foes[i], &yaw, me, 2.5, 1.5, dt);
+        if (hypot(u->foes[i].x - me.x, u->foes[i].z - me.z) < 2.5 && a->now - u->foe_attack > 2) {
+            u->foe_attack = a->now;
+            civ_send(a, CIV_OP_HURT, 0, 0, 5);
+        }
+    }
+    if (a->screen == SCR_PLAY && a->ui.in.mouse_down[0] && a->now - u->battle_hit > .4) {
+        u->battle_hit = a->now;
+        for (int i = 0; i < 6; i++) {
+            if (u->foe_hp[i] <= 0) continue;
+            double dx = u->foes[i].x - me.x, dz = u->foes[i].z - me.z, d = hypot(dx, dz);
+            float diff = fabsf(remainderf((float)atan2(dx, dz) - a->yaw, 6.2831853f));
+            if (d < 40 && diff < .15f) {
+                u->foe_hp[i]--;
+                cl_audio_play(&a->audio, CL_SND_PLACE, .5f, 0);
+                break;
+            }
+        }
+    }
+    CivPlayer *p = &w->civ->players[me_index(a)];
+    if (!alive) {
+        u->battle = false;
+        civ_send(a, CIV_OP_FIGHT, 0, 0, 0);
+        app_notice(a, "You won the skirmish!");
+    } else if (p->health < 15 || a->city.driving) {
+        u->battle = false;
+        app_notice(a, "You retreated from the skirmish.");
+    }
+}
+
 static void activities_tick(App *a, double dt) {
     CivUI *u = &a->civ;
     OgVec3 me = a->body.position;
@@ -970,6 +1051,7 @@ void civ_tick(App *a, double dt) {
         og_copy(u->seen_news, sizeof(u->seen_news), c->news[0].text);
     }
     activities_tick(a, dt);
+    battle_tick(a, dt);
     CivPlayer *p = &c->players[m - w->members];
     OgVec3 me = a->body.position;
     if (p->pet) {
@@ -1029,6 +1111,10 @@ void civ_hud(App *a) {
         }
         if (n->weather == 3 && fmod(a->now, 7.0) < .08) ui_rect(ui, 0, 0, vw, vh, 0xffffff, 70);
     } else if (n->weather == 4) ui_rect(ui, 0, 0, vw, vh, 0xffa040, 18);
+    if (a->civ.battle) {
+        ui_rect(ui, vw / 2 - 6, vh / 2, 13, 1, 0xffffff, 220);
+        ui_rect(ui, vw / 2, vh / 2 - 6, 1, 13, 0xffffff, 220);
+    }
     if (a->civ.activity) {
         const char *s = F("Time left: %.0f s", OG_MAX(0, a->civ.activity_end - a->now));
         ui_text(ui, vw / 2 - ui_text_width(ui, s, 1.5f) / 2, 108, s, 0xffd96b, 1.5f);
@@ -1222,6 +1308,17 @@ static void build_meshes(CivUI *u) {
         }
         cl_mesh_shrink(m);
     }
+    ClMesh *deer = &u->wildlife[0];
+    cl_mesh_box(deer, -.25f, .8f, -.6f, .25f, 1.3f, .6f, CL_BROWN, 128, 63);
+    cl_mesh_box(deer, -.12f, 1.2f, .5f, .12f, 1.8f, .8f, CL_BROWN, 128, 63);
+    for (int l = 0; l < 4; l++) {
+        float lx = l & 1 ? .15f : -.15f, lz = l & 2 ? .45f : -.45f;
+        cl_mesh_box(deer, lx - .06f, 0, lz - .06f, lx + .06f, .8f, lz + .06f, CL_BROWN, 128, 63);
+    }
+    ClMesh *bird = &u->wildlife[1];
+    cl_mesh_box(bird, -.5f, 0, -.1f, .5f, .05f, .1f, CL_DARK, 128, 63);
+    cl_mesh_shrink(deer);
+    cl_mesh_shrink(bird);
     u->meshes = true;
 }
 
@@ -1234,6 +1331,7 @@ void civ_free(App *a) {
     cl_mesh_free(&a->civ.ball);
     for (int i = 0; i < 16; i++) cl_mesh_free(&a->civ.props[i]);
     for (int i = 0; i < CIV_BUILD_KINDS; i++) cl_mesh_free(&a->civ.builds[i]);
+    for (int i = 0; i < 2; i++) cl_mesh_free(&a->civ.wildlife[i]);
     a->civ.meshes = false;
 }
 
@@ -1359,6 +1457,29 @@ void civ_render(App *a, OgVec3 feet) {
         OgVec3 p = {b->x, og_world_height(w, b->x, b->z), b->z};
         cl_renderer_mesh(&a->renderer, &u->builds[b->kind], p, b->turn * 1.5708f, &a->assets.materials, false);
     }
+
+    /* Wildlife wanders the countryside on a fixed grid. */
+    int32_t gx = (int32_t)floor(feet.x / 64), gz = (int32_t)floor(feet.z / 64);
+    for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+        uint64_t h = og_city_hash(w->seed, gx + dx, gz + dz, 991);
+        if (h % 3) continue;
+        double ph = t * .15 + (double)(h % 100);
+        OgVec3 p = {(gx + dx) * 64 + 32 + cos(ph) * 12, 0, (gz + dz) * 64 + 32 + sin(ph) * 12};
+        if (og_city_contains(p.x, p.z) || og_city_country_road(p.x, p.z) || og_site_near(p.x, p.z, 5, NULL)) continue;
+        p.y = og_world_height(w, p.x, p.z);
+        if (p.y < 1) continue;
+        cl_renderer_mesh(&a->renderer, &u->wildlife[0], p, (float)atan2(-sin(ph), cos(ph)), &a->assets.materials, false);
+    }
+    for (int i = 0; i < 6; i++) {
+        double ph = t * .3 + i;
+        OgVec3 p = {feet.x + cos(ph) * 40 + i * 3, feet.y + 30 + i, feet.z + sin(ph) * 40};
+        cl_renderer_mesh(&a->renderer, &u->wildlife[1], p, (float)ph, &a->assets.materials, false);
+    }
+
+    if (u->battle)
+        for (int i = 0; i < 6; i++)
+            if (u->foe_hp[i] > 0)
+                person_at(a, 1, u->foes[i], (float)atan2(feet.x - u->foes[i].x, feet.z - u->foes[i].z), t * 7 + (float)i);
 
     int me = me_index(a);
     if (me >= 0) {

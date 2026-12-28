@@ -382,6 +382,29 @@ static bool extra_apply(OgWorld *w, int actor, const CivAction *a, const char **
         q->rank = 0;
         return true;
     }
+    case CIV_OP_FISH: {
+        bool water = false;
+        for (int i = 0; i < 8 && !water; i++) {
+            double ang = i * .785398;
+            water = og_world_height(w, m->x + cos(ang) * 6, m->z + sin(ang) * 6) < 0;
+        }
+        if (!water) NO("Stand next to a lake to fish");
+        if (m->life.energy < 4) NO("You are too tired");
+        m->life.energy -= 4;
+        if (rnd(c, 3)) p->goods[CIV_FOOD] = (uint16_t)OG_MIN(5000, p->goods[CIV_FOOD] + 2);
+        p->happiness = adj(p->happiness, 1);
+        return true;
+    }
+    case CIV_OP_FORAGE:
+        if (og_city_contains(m->x, m->z)) NO("Go to the countryside to forage");
+        if (m->life.energy < 4) NO("You are too tired");
+        m->life.energy -= 4;
+        p->goods[CIV_FOOD] = (uint16_t)OG_MIN(5000, p->goods[CIV_FOOD] + 1 + (int)rnd(c, 2));
+        return true;
+    case CIV_OP_HURT:
+        if (!amt || amt > 20) NO("Invalid injury");
+        p->health = (uint8_t)OG_MAX(1, (int)p->health - (int)amt);
+        return true;
     default:
         NO("Unknown action");
     }

@@ -101,6 +101,11 @@ typedef struct {
     int activity_step;
     double activity_end;
     OgVec3 activity_goal;
+    ClMesh wildlife[2];
+    bool battle;
+    OgVec3 foes[6];
+    int foe_hp[6];
+    double battle_hit, foe_attack;
     bool soccer;
     OgVec3 soccer_ball, soccer_vel;
     bool meshes;
