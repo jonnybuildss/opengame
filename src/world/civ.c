@@ -1001,7 +1001,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
     case CIV_OP_HIRE: {
         CivCompany *k = owned(c, actor, a->x);
         if (!k) NO("You do not own that company");
-        if (k->workers + 10 > 100u * k->level) NO("Upgrade the company to hire more workers");
+        if (k->workers + 10 > 100 * k->level) NO("Upgrade the company to hire more workers");
         k->workers += 10;
         return true;
     }

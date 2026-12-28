@@ -204,7 +204,8 @@ static bool extra_apply(OgWorld *w, int actor, const CivAction *a, const char **
 #define PAY(country, base) do { if (!spend(p, (country), local(c, (country), (base)))) NO("Not enough currency"); } while (0)
 #define RULER() do { if (home->ruler != actor) NO("Only the head of state can do that"); } while (0)
 #define TREASURY(base) do { uint32_t t_ = local(c, me, (base)); \
-        if (home->treasury < t_) NO("The treasury cannot afford this"); home->treasury -= t_; } while (0)
+        if (home->treasury < t_) NO("The treasury cannot afford this"); \
+        home->treasury -= t_; } while (0)
 
     switch (a->op) {
     case CIV_OP_EAT:
@@ -540,7 +541,7 @@ static bool extra_validate(const OgCiv *c, int members) {
     for (int i = 0; i < CIV_TREATIES; i++) {
         const CivTreaty *t = &c->treaties[i];
         if (t->active > 1) return false;
-        if (t->active && (t->kind >= 5 || t->proposer >= OG_COUNTRIES || !t->members || t->members >= (1u << OG_COUNTRIES))) return false;
+        if (t->active && (t->kind >= 5 || t->proposer >= OG_COUNTRIES || !t->members || t->members >= (1 << OG_COUNTRIES))) return false;
     }
     for (int i = 0; i < CIV_MEDIA; i++) {
         const CivMedia *md = &c->media[i];

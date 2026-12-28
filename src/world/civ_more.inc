@@ -388,7 +388,8 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
 #define PAY(country, base) do { if (!spend(p, (country), local(c, (country), (base)))) NO("Not enough currency"); } while (0)
 #define RULER() do { if (home->ruler != actor) NO("Only the head of state can do that"); } while (0)
 #define TREASURY(base) do { uint32_t t_ = local(c, p->citizenship, (base)); \
-        if (home->treasury < t_) NO("The treasury cannot afford this"); home->treasury -= t_; } while (0)
+        if (home->treasury < t_) NO("The treasury cannot afford this"); \
+        home->treasury -= t_; } while (0)
 
     switch (a->op) {
     case CIV_OP_CAREER: {
@@ -407,7 +408,7 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         SHIFT(10);
         switch (p->job) {
         case CIV_JOB_POLICE: n->crime = adj(n->crime, -2); skill(p, CIV_SKILL_COMBAT, 1); break;
-        case CIV_JOB_DOCTOR: n->health = adj(n->health, 1); if (n->epidemic) n->epidemic--; break;
+        case CIV_JOB_DOCTOR: n->health = adj(n->health, 1); if (n->epidemic) { n->epidemic--; } break;
         case CIV_JOB_TEACHER: n->education = adj(n->education, 1); break;
         case CIV_JOB_SCIENTIST: n->tech = adj(n->tech, 1); break;
         case CIV_JOB_ARTIST: n->culture_level = adj(n->culture_level, 1); p->fame = adj(p->fame, 1); break;
@@ -877,8 +878,8 @@ static bool more_validate(const OgCiv *c, int members) {
     for (int i = 0; i < OG_COUNTRIES; i++) {
         const CivCountry *n = &c->countries[i];
         if (n->pollution > 100 || n->tourism > 100 || n->corruption > 100 || n->happiness > 100 ||
-            n->religion >= 6 || n->wonder > CIV_WONDERS || n->wonders >= (1u << CIV_WONDERS) ||
-            n->sanctions >= (1u << OG_COUNTRIES)) return false;
+            n->religion >= 6 || n->wonder > CIV_WONDERS || n->wonders >= (1 << CIV_WONDERS) ||
+            n->sanctions >= (1 << OG_COUNTRIES)) return false;
     }
     for (int i = 0; i < CIV_COMPANIES; i++) {
         const CivCompany *k = &c->companies[i];
