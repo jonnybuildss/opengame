@@ -79,6 +79,10 @@ static const OgSessionConfig *config(void) {
 /* The messages contain addresses that the attacker chose. Nothing may go there. */
 static void silence(OgSession *s) { bucket_init(&s->upload, 0, 0); }
 
+static bool plays_as(const Conn *c, const uint8_t key[32]) {
+    return c && c->admitted && !memcmp(c->key, key, 32);
+}
+
 static Conn *connection(OgSession *s, int person, int kind) {
     static uint64_t next_id = 1;
     uint64_t tag = (uint64_t)(kind * 100 + person + 1);
@@ -86,7 +90,8 @@ static Conn *connection(OgSession *s, int person, int kind) {
     for (int i = 0; i < MAX_CONNS; i++) {
         Conn *c = s->conns[i];
         if (!c) slot = i;
-        else if (c->remote_id == tag && c->state == C_ESTABLISHED) return c;
+        else if (c->state != C_ESTABLISHED) continue;
+        else if (c->remote_id == tag || (kind == PLAYING && plays_as(c, people[person].public_key))) return c;
     }
     if (slot < 0) {
         for (int i = 0; i < MAX_CONNS; i++) s->conns[i]->state = C_CLOSED;
@@ -599,10 +604,15 @@ static void frame(OgSession *s) {
 
 /* ---------- What a player may change ---------- */
 
+static bool used_invitation(const OgWorld *a, const OgWorld *b) {
+    for (int i = 0; i < a->invite_count; i++) if (b->invites[i].uses != a->invites[i].uses) return true;
+    return false;
+}
+
 /* From world a to world b, this player did something with this role, or joined. The
  * player is -1 without being a member. */
 static void check_rights(const OgWorld *a, const OgWorld *b, int player, uint8_t role, bool joined) {
-    uint8_t given = b->invites[OPEN].uses > a->invites[OPEN].uses ? OG_ROLE_VISITOR : OG_ROLE_MEMBER;
+    uint8_t given = used_invitation(a, b) ? OG_ROLE_VISITOR : OG_ROLE_MEMBER;
     int added = joined && player < 0;
     bool admin = role >= OG_ROLE_ADMIN, moderator = role >= OG_ROLE_MODERATOR, member = role >= OG_ROLE_MEMBER;
     CHECK(!memcmp(a->id, b->id, 16) && !strcmp(a->name, b->name) && a->seed == b->seed);
@@ -613,7 +623,8 @@ static void check_rights(const OgWorld *a, const OgWorld *b, int player, uint8_t
     CHECK(a->invite_count == b->invite_count);
     for (int i = 0; i < a->invite_count; i++) {
         OgInvite x = a->invites[i], y = b->invites[i];
-        CHECK(x.uses == y.uses || (joined && i == OPEN && y.uses == x.uses + 1 && y.uses <= y.max_uses));
+        bool valid = i == OPEN || (i == BOUND && player >= 0 && !memcmp(x.bound_key, a->members[player].key, 32));
+        CHECK(x.uses == y.uses || (joined && valid && y.uses == x.uses + 1 && y.uses <= y.max_uses));
         CHECK(x.revoked == y.revoked || admin);
         CHECK(!memcmp(x.token_hash, y.token_hash, 32));
         CHECK(!memcmp(x.bound_key, y.bound_key, 32) || /* a new key of this player */
@@ -649,10 +660,11 @@ static void check_rights(const OgWorld *a, const OgWorld *b, int player, uint8_t
     }
 }
 
-/* Who was not let in learns nothing about the world, its players, or their chat. */
+/* Who was not let in learns nothing about the world, its players, or their chat. A
+ * player who has left may still hear that a computation is no longer needed. */
 static void check_secrets(const Conn *c) {
     static const uint8_t open_types[] = {M_REJECT, M_REDIRECT, M_PEER_STATUS, M_VOTE, M_RELEASE,
-                                         M_RELEASE_REJECT, M_UPDATE_RESPONSE};
+                                         M_RELEASE_REJECT, M_UPDATE_RESPONSE, M_TASK_CANCEL};
     for (size_t i = 0; i < c->send_count; i++) {
         const Fragment *f = &c->sendq[(c->send_head + i) % c->send_cap];
         if (f->data[13] | f->data[14] | f->data[15] | f->data[16]) continue; /* not the first part */
@@ -727,7 +739,8 @@ static void to_host(void) {
         check_rights(before, s->world, playing || joined ? actor : -1, role, joined);
         if (joined) {
             CHECK(kind != SEARCHING && w.data[0] == M_JOIN);
-            bool invited = s->world->invites[OPEN].uses > before->invites[OPEN].uses;
+            for (int i = 0; i < MAX_CONNS; i++) CHECK(s->conns[i] == c || !plays_as(s->conns[i], c->key));
+            bool invited = used_invitation(before, s->world);
             bool known = player >= 0 && before->members[player].role != OG_ROLE_NONE;
             CHECK(player < 0 || !before->members[player].banned);
             CHECK(known || before->access == OG_ACCESS_PUBLIC || (before->access == OG_ACCESS_INVITE && invited));
@@ -975,24 +988,29 @@ static void to_transport(void) {
 
 enum { HELLO = 600, COOKIE = 98 };
 
-/* Packets take a moment, even on the same computer. */
-static void arrive(OgSession *s, uint64_t packets) {
-    uint64_t goal = s->stats.packets_received + packets;
-    for (double end = og_time() + 0.2; s->stats.packets_received < goal && og_time() < end;) net_poll(s);
+/* What a stranger has sent to the host, and what came back. */
+static uint64_t knocks, answers;
+
+/* Packets take a moment, even on the same computer. Wait until this many arrived in
+ * total. */
+static void arrive(OgSession *s, uint64_t total) {
+    for (double end = og_time() + 2; s->stats.packets_received < total && og_time() < end;) net_poll(s);
 }
 
 /* Every changed packet needs its own cookie, so ask the host for one first. */
-static void knock(OgSession *host, OgSocket *stranger, uint8_t hello[HELLO]) {
+static void knock(OgSession *host, const OgSession *guest, OgSocket *stranger, uint8_t hello[HELLO]) {
     uint8_t answer[NET_PACKET];
     OgAddr source;
+    arrive(host, guest->stats.packets_sent + knocks);
     for (int i = 0; i < 2; i++) {
         uint64_t sent = host->stats.packets_sent;
         og_udp_send(stranger, (OgAddr){LOOPBACK, og_udp_port(host->socket)}, hello, HELLO);
-        arrive(host, 1);
+        arrive(host, guest->stats.packets_sent + ++knocks);
         if (host->stats.packets_sent == sent) return;
         int n = 0;
-        for (double end = og_time() + 0.2; n <= 0 && og_time() < end;)
+        for (double end = og_time() + 2; n <= 0 && og_time() < end;)
             n = og_udp_recv(stranger, &source, answer, sizeof(answer));
+        answers++;
         if (n != 27) return;
         memcpy(hello + COOKIE, answer + 11, 16);
     }
@@ -1001,12 +1019,10 @@ static void knock(OgSession *host, OgSocket *stranger, uint8_t hello[HELLO]) {
 /* Both sides handle everything that the other side has sent. */
 static void talk(OgSession *guest, OgSession *host) {
     for (int i = 0; i < 40 && !guest->ready && !guest->rejected && !guest->incompatible; i++) {
-        uint64_t sent = guest->stats.packets_sent;
         og_session_update(guest, 0.05);
-        arrive(host, guest->stats.packets_sent - sent);
-        sent = host->stats.packets_sent;
+        arrive(host, guest->stats.packets_sent + knocks);
         og_session_update(host, 0.05);
-        arrive(guest, host->stats.packets_sent - sent);
+        arrive(guest, host->stats.packets_sent - answers);
     }
 }
 
@@ -1037,6 +1053,7 @@ static void to_handshake(void) {
     uint8_t honest_hello[HELLO], hello[HELLO];
     for (int i = 0; i < MAX_CONNS; i++) if (guest->conns[i]) memcpy(honest_hello, guest->conns[i]->hello, HELLO);
     bool flood = !pick(4);
+    knocks = answers = 0;
     for (int n = 0; n < 30; n++) {
         memcpy(hello, honest_hello, HELLO);
         if (flood) hello[3] = (uint8_t)(n + 1); /* another connection */
@@ -1044,7 +1061,7 @@ static void to_handshake(void) {
             uint8_t *byte = &hello[pick(4) ? 3 + pick(200) : pick(HELLO)];
             *byte = (uint8_t)(pick(2) ? *byte + 1u : next_random());
         }
-        knock(host, stranger, hello);
+        knock(host, guest, stranger, hello);
     }
     unsigned half_open = 0;
     for (int i = 0; i < MAX_CONNS; i++) {
