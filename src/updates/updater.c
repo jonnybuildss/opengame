@@ -111,8 +111,7 @@ void og_update_config_defaults(OgUpdateConfig *c, const char *install_dir) {
     memset(c, 0, sizeof(*c));
     if (install_dir) og_copy(c->install_dir, sizeof(c->install_dir), install_dir);
     og_copy(c->source_url, sizeof(c->source_url), og_update_default_source());
-    bool configured = false;
-    c->has_key = up_compiled_key(c->public_key, &configured);
+    c->has_key = og_update_trusted_key(c->public_key);
     c->automatic = true;
     c->auto_download = true;
     c->peer_sharing = false;
@@ -1147,16 +1146,43 @@ static bool list_versions(void *user, const char *name, bool is_dir) {
     return true;
 }
 
+/* Whether this executable belongs to an installed version. Installation roots
+ * may differ in spelling, so match the unique version directory instead. */
+static bool runs_from(const char *id) {
+    char running[UP_PATH], version[UP_PATH];
+    if (!og_executable_path(running, sizeof(running)) ||
+        !up_fmt(version, sizeof(version), "versions/%s/", id)) return false;
+#ifdef _WIN32
+    for (char *p = running; *p; p++) {
+        if (*p == '\\') *p = '/';
+        if (*p >= 'A' && *p <= 'Z') *p = (char)(*p + ('a' - 'A'));
+    }
+    for (char *p = version; *p; p++)
+        if (*p >= 'A' && *p <= 'Z') *p = (char)(*p + ('a' - 'A'));
+#endif
+    return strstr(running, version) != NULL;
+}
+
+static bool keep_path(char *out, const char *root, const char *id) {
+    char version[UP_PATH];
+    return up_release_path(version, root, id, NULL) && up_join(out, UP_PATH, version, "keep");
+}
+
+bool og_update_keep_running(const char *install_dir) {
+    char path[UP_PATH];
+    if (!install_dir || !up_join(path, sizeof(path), install_dir, "versions")) return false;
+    VersionList *v = og_calloc(1, sizeof(*v));
+    bool ok = false;
+    if (v && og_list_dir(path, list_versions, v))
+        for (size_t i = 0; !ok && i < v->count; i++)
+            ok = runs_from(v->ids[i]) && keep_path(path, install_dir, v->ids[i]) &&
+                 (up_exists(path) || og_file_write_atomic(path, "\n", 1, false));
+    og_free(v);
+    return ok;
+}
+
 static void cleanup_versions(OgUpdater *u, const UpState *s) {
     if (u->used_overflow) return;
-    char running[UP_PATH] = {0};
-    bool have_running = og_executable_path(running, sizeof(running));
-    for (size_t i = 0; have_running && running[i]; i++) {
-#ifdef _WIN32
-        if (running[i] == '\\') running[i] = '/';
-        if (running[i] >= 'A' && running[i] <= 'Z') running[i] = (char)(running[i] + ('a' - 'A'));
-#endif
-    }
     char dir[UP_PATH];
     if (!up_join(dir, sizeof(dir), u->config.install_dir, "versions")) return;
     VersionList *v = og_calloc(1, sizeof(*v));
@@ -1187,18 +1213,8 @@ static void cleanup_versions(OgUpdater *u, const UpState *s) {
                         (retained[1][0] && !strcmp(id, retained[1]));
             for (size_t j = 0; !keep && j < u->used_count; j++)
                 if (!strcmp(id, u->used[j])) keep = true;
-            char path[UP_PATH], marker[UP_PATH];
-            if (!keep && have_running &&
-                up_fmt(marker, sizeof(marker), "versions/%s/", id)) {
-                /* Relative installation roots may differ in spelling, so match
-                 * the unique version directory component as well. */
-#ifdef _WIN32
-                for (size_t j = 0; marker[j]; j++)
-                    if (marker[j] >= 'A' && marker[j] <= 'Z')
-                        marker[j] = (char)(marker[j] + ('a' - 'A'));
-#endif
-                if (strstr(running, marker)) keep = true;
-            }
+            char path[UP_PATH];
+            if (!keep) keep = runs_from(id) || (keep_path(path, u->config.install_dir, id) && up_exists(path));
             if (!keep && up_release_path(path, u->config.install_dir, id, NULL))
                 (void)up_remove_tree(path);
         }

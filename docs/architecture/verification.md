@@ -14,6 +14,19 @@ rollback, and selection among installed releases. Two separate processes of a
 signed build also connected to each other, and a build without its manifest
 was limited to single-player.
 
+## Update verification
+
+`test_launch` opens the complete game against a local update server. It replaces
+only the window functions and the trusted key, so it also runs without a display.
+It checks which version draws the first frame when an update is available,
+already installed, damaged, or unreachable, when the server never answers, and
+when the player skips or closes the update window. The offered release uses a
+newer network protocol and save format than the game.
+
+After publishing, the release workflow runs `tools/check-update.sh` on Windows,
+Linux, and macOS. It opens a copy built as version 0.0.1 and checks that the
+public release on GitHub replaces it and starts.
+
 ## Benchmark
 
 Run with `og_client_bench --iterations 30` from a Release build.

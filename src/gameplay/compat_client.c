@@ -6,7 +6,7 @@ static bool verify_managed_asset(void *user, const char *name, const uint8_t *da
     char relative[OG_UPDATE_PATH_MAX];
     int n = snprintf(relative, sizeof(relative), "assets/%s", name);
     return n > 0 && (size_t)n < sizeof(relative) && a->managed_id[0] &&
-           og_installed_verify_file(a->install_dir, &a->compat.network, a->managed_id, relative, data, len);
+           og_installed_verify_file(a->install_dir, &a->releases, a->managed_id, relative, data, len);
 }
 
 void app_init_compat(App *a) {
@@ -18,6 +18,9 @@ void app_init_compat(App *a) {
     a->compat.release = a->local.info;
     a->compat.manifest = a->local.manifest;
     a->compat.manifest_len = a->local.manifest_len;
+    a->releases = n;
+    uint8_t key[32];
+    if (og_update_trusted_key(key)) og_network_init(&a->releases, n.name, key);
 
     char path[CL_PATH];
     uint8_t *data = NULL;
@@ -43,7 +46,7 @@ void app_init_compat(App *a) {
 }
 
 void app_attach_asset_check(App *a) {
-    if (a->compat.network.signed_releases) {
+    if (a->releases.signed_releases) {
         a->assets.verify_managed = verify_managed_asset;
         a->assets.verify_user = a;
     }
@@ -87,12 +90,26 @@ static void backup_current(App *a) {
         og_saves_backup(dir, "pre-update");
 }
 
+static bool policy_allows(App *a, const OgUpdateRelease *r) {
+    return !og_policy_revoked(&a->policy, r->hash) && r->security_level >= a->policy.min_security_level;
+}
+
+/* Install a staged update while the game is still opening. No world is open
+ * yet, and the new version copies each world before converting it. */
+bool app_install_at_launch(App *a) {
+    OgUpdateRelease *r = og_alloc(sizeof(*r));
+    bool ok = r && og_update_staged_release(a->updater, r, NULL) && policy_allows(a, r) &&
+              og_update_install(a->updater);
+    og_free(r);
+    return ok;
+}
+
 bool app_install_update(App *a) {
     if (!a->updater || !app_save(a)) return false;
     OgUpdateRelease *r = og_alloc(sizeof(*r));
     bool restart = true;
     if (r && og_update_staged_release(a->updater, r, &restart)) {
-        if (og_policy_revoked(&a->policy, r->hash) || r->security_level < a->policy.min_security_level) {
+        if (!policy_allows(a, r)) {
             og_free(r);
             app_notice(a, "This update is blocked by the security policy.");
             return false;
@@ -117,13 +134,12 @@ bool app_rollback(App *a) {
     OgInstalledReleases *list = og_alloc(sizeof(*list));
     OgUpdateRelease *active = og_alloc(sizeof(*active));
     bool ok = list && active && active_release(a, active) && active->previous_version[0] &&
-              og_installed_list(a->install_dir, &a->compat.network, list);
+              og_installed_list(a->install_dir, &a->releases, list);
     const OgUpdateRelease *target = NULL;
     for (size_t i = 0; ok && i < list->count; i++)
         if (!strcmp(list->releases[i].version, active->previous_version)) { target = &list->releases[i]; break; }
     ok = target != NULL;
-    if (ok && (og_policy_revoked(&a->policy, target->hash) ||
-               target->security_level < a->policy.min_security_level)) {
+    if (ok && !policy_allows(a, target)) {
         app_notice(a, "The previous version is blocked by the security policy.");
         ok = false;
     } else if (ok) {
@@ -256,7 +272,7 @@ void app_compat_poll(App *a) {
          * installed beside the running version and take effect on restart. */
         if (r && og_update_staged_release(a->updater, r, &restart)) {
             if (!restart || r->security_update || !a->session) app_install_update(a);
-            else app_notice(a, "Update %s is ready. Open Updates to install it.", a->update.version);
+            else app_notice(a, "Update %s is ready. It installs when you next open OpenGame.", a->update.version);
         }
         og_free(r);
     }

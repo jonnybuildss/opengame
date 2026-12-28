@@ -28,7 +28,8 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+        # Linux runners have no display. Give the window tests a virtual one.
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ctest --test-dir build -C Release --output-on-failure
       - name: Package desktop game
         run: cmake --build build --config Release --target package-game
       - name: Upload Windows game

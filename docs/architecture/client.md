@@ -187,14 +187,31 @@ The payload is limited to 4 MiB.
 
 ## Updates and managed launching
 
-The updater checks at startup when automatic checks are enabled. Each loop calls
-`og_update_poll`, which schedules periodic checks with the updater's jitter and
-backoff. The Updates menu provides manual checks. When a multiplayer session
-reports incompatibility, the client requests a forced update check. A subsequent
-connection attempt after an incompatibility also checks first.
+Opening the game brings it up to date first. `app_launch_update` checks for a
+newer release, downloads and installs it, and the managed launch described below
+then starts it. A small window shows the progress of a download, or of a check
+that takes longer than two seconds. The version that is already there starts
+instead if:
 
-The trusted update key is the build-time `OG_UPDATE_PUBLIC_KEY`. Configuration
-files cannot replace this key.
+- the check takes longer than 8 seconds
+- a download makes no progress for 8 seconds or takes longer than 60 seconds
+- the release fails verification or cannot be installed
+- the player presses Escape, Enter or Space
+
+An unfinished download continues in the background. This step is skipped when
+automatic checks or downloads are turned off, and with `--no-updates`,
+`--no-relaunch`, `--headless`, `--screenshot` or `--managed-child`.
+
+While the game runs, each loop calls `og_update_poll`, which schedules periodic
+checks with the updater's jitter and backoff. An update found this way is
+installed at the main menu, or the next time the game is opened. The Updates menu
+provides manual checks. When a multiplayer session reports incompatibility, the
+client requests a forced update check. A subsequent connection attempt after an
+incompatibility also checks first.
+
+The trusted update key is compiled in as `OG_UPDATE_PUBLIC_KEY` or, for the
+public desktop downloads, `OG_DESKTOP_UPDATE_PUBLIC_KEY`. Configuration files
+cannot replace this key.
 
 The managed installation defaults to `<data>/install` and can be changed with
 `--install-dir`. The client also inspects parent directories of its executable
@@ -209,6 +226,9 @@ to recognize a custom managed installation.
   holds a release at least as new as the executable, or a rollback from one.
   Otherwise it runs directly.
 - If forwarding fails, the current executable continues.
+- The downloaded copy never changes. It stays on its original version and starts
+  the newest installed one. An installed version can also be opened directly, for
+  example from a Dock or taskbar shortcut.
 - Restarting from the Updates menu saves and closes the world, then launches the
   active version and reopens the local world or rejoins the multiplayer world.
 

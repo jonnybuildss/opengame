@@ -118,3 +118,23 @@ const uint8_t *cl_font_glyph(unsigned c) {
     if (c < 128 && lookup[c]) return glyphs[lookup[c] - 1].rows;
     return glyphs[lookup[(unsigned)'?'] - 1].rows;
 }
+
+/* Draw one line straight into a framebuffer, for windows shown without the renderer. */
+void cl_font_draw(uint32_t *pixels, int width, int height, int x, int y,
+                  const char *text, size_t len, int scale, uint32_t color) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if ((c & 0xc0) == 0x80) continue;
+        const uint8_t *glyph = cl_font_glyph(c < 128 ? c : '?');
+        for (int row = 0; row < 7; row++)
+            for (int col = 0; col < 5; col++)
+                if (glyph[row] & (1u << (4 - col)))
+                    for (int dy = 0; dy < scale; dy++)
+                        for (int dx = 0; dx < scale; dx++) {
+                            int px = x + col * scale + dx, py = y + row * scale + dy;
+                            if (px >= 0 && px < width && py >= 0 && py < height)
+                                pixels[(size_t)py * width + (size_t)px] = color;
+                        }
+        x += 6 * scale;
+    }
+}

@@ -158,10 +158,19 @@ bool og_update_manifest_sign(const OgReleaseManifest *m, const OgIdentity *key,
                              uint8_t **out, size_t *out_len);
 bool og_update_path_safe(const char *path);
 
-/* Resolve the active release. A NULL public_key uses OG_UPDATE_PUBLIC_KEY.
+/* The key that updates must be signed with: OG_UPDATE_PUBLIC_KEY, or
+ * OG_DESKTOP_UPDATE_PUBLIC_KEY in desktop releases. Fails and clears key in
+ * builds that have neither. */
+bool og_update_trusted_key(uint8_t key[32]);
+
+/* Resolve the active release. A NULL public_key uses og_update_trusted_key.
  * Fails if no trusted key is available. */
 bool og_update_active_release(const char *install_dir, const uint8_t *public_key,
                               OgUpdateRelease *out);
+
+/* A Dock or taskbar shortcut to an updated game points at one installed
+ * version. Protect the version containing this executable from cleanup. */
+bool og_update_keep_running(const char *install_dir);
 
 /* Describe the verified staged update and whether installing it needs a restart. */
 bool og_update_staged_release(OgUpdater *u, OgUpdateRelease *out, bool *restart_required);

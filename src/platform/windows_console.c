@@ -1,4 +1,5 @@
 #include "windows_internal.h"
+#include <shellapi.h>
 #include <io.h>
 #include <fcntl.h>
 
@@ -6,6 +7,27 @@ static bool valid_stream(DWORD id) {
     HANDLE h = GetStdHandle(id);
     if (!h || h == INVALID_HANDLE_VALUE) return false;
     return GetFileType(h) != FILE_TYPE_UNKNOWN;
+}
+
+void og_command_line(int *argc, char ***argv) {
+    int count = 0;
+    wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!wide) return;
+    char **out = count > 0 ? og_calloc((size_t)count + 1, sizeof(*out)) : NULL;
+    bool ok = out != NULL;
+    for (int i = 0; ok && i < count; i++) {
+        out[i] = ogw_utf8(wide[i]);
+        ok = out[i] != NULL;
+    }
+    LocalFree(wide);
+    if (ok) {
+        /* Like the originals, these last until the process ends. */
+        *argc = count;
+        *argv = out;
+    } else if (out) {
+        for (int i = 0; i < count; i++) og_free(out[i]);
+        og_free(out);
+    }
 }
 
 void og_console_attach(void) {

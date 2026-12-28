@@ -49,7 +49,10 @@ Implementations live in `src/platform/`:
   the callback receives status 200 and the caller must handle that response.
 - **Processes.** `og_spawn` passes `args` after the executable name and launches
   the process directly. The child is detached and does not inherit standard
-  input or output on POSIX; on Windows it inherits no handles.
+  input or output on POSIX; on Windows it inherits no handles and may bring its
+  window to the front if the caller could. `og_command_line` replaces the
+  arguments of `main` with UTF-8 ones, because Windows passes them in a legacy
+  code page.
 
 ## Building tests
 

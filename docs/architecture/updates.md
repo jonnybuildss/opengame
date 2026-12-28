@@ -14,6 +14,7 @@ Ed25519 signature from the trusted release key.
   versions/
     <version>-<16 hex chars>/
       manifest.ogm               signed release manifest
+      keep                       present if a player has opened this version directly
       files/
         opengame.exe             or opengame on Linux and macOS
         assets/...
@@ -35,8 +36,9 @@ hashes, and the highest version ever installed.
 The game resolves the active release with `og_update_active_release()` or
 `og_update_active_executable()`. The former returns the payload directory,
 executable, `assets`, `shaders`, and `config` directories, plus compatibility
-and migration metadata. A launcher should start the returned executable after
-the previous process exits. The updater itself never launches release files.
+and migration metadata. The updater itself never launches release files. The
+client does so when the game is opened; see
+[updates and managed launching](client.md#updates-and-managed-launching).
 
 Keep player saves, identities, and user settings in the separate platform data
 directory. Files under `config/` are release defaults.
@@ -49,11 +51,16 @@ Build official binaries with the release public key:
 cmake -S . -B build -DOG_UPDATE_PUBLIC_KEY=<64-hex-character-public-key>
 ```
 
-When this build option is set, a different runtime key is rejected. If the
+The key also becomes part of the network identity. Public desktop downloads set
+`OG_DESKTOP_UPDATE_PUBLIC_KEY` instead, which verifies updates and leaves the
+network unsigned, so they can still play with builds that lack the key.
+`og_update_trusted_key()` returns whichever of the two is compiled in.
+
+When `OG_UPDATE_PUBLIC_KEY` is set, a different runtime key is rejected. If that
 option is empty, the key supplied in `OgUpdateConfig` when creating the updater
 is pinned for that updater's lifetime. If neither provides a key, the updater
 is disabled. Reconfiguration can disable updates but cannot substitute another
-key. `og_update_active_executable()` uses the compiled key; use
+key. `og_update_active_executable()` uses the trusted key; use
 `og_update_active_release()` to resolve an installation with a runtime key.
 
 A signed manifest consists of a binary payload followed by a 64-byte Ed25519
@@ -113,7 +120,9 @@ the migration itself.
 The candidate's upgrade protocol range must overlap the installed release's
 protocol range. By default, the release tool sets the upgrade range to the
 protocols supported by the new release. A maintainer can use
-`--upgrade-protocol` to authorize a transition to a different protocol.
+`--upgrade-protocol` to authorize a transition to a different protocol. A copy
+that rejects a release stays on its version, so public releases accept every
+earlier protocol and always declare `OG_MIGRATION_BACKUP`.
 
 Rollback requires the previous release to read a save version the current
 release can write, to meet the current minimum security level, and to have
@@ -165,7 +174,10 @@ the cache. Cached manifests are verified again whenever they are read.
 Checks and downloads return immediately after starting a worker.
 `og_update_busy()` reports whether an operation is still running. Installation
 and rollback are synchronous and fail if another operation is running.
-Destroying the updater cancels and joins its worker.
+Destroying the updater cancels and joins its worker. A request on a dead
+connection can delay that for up to two minutes, so the client ends its process
+instead if the worker does not stop within half a second. Everything the updater
+stores is verified before use, so this is safe.
 
 ## Download and recovery
 
@@ -200,6 +212,8 @@ point during gameplay.
 Cleanup retains the current release, the previous release, two further recent
 releases for automatic version selection, and releases used during the current
 updater instance, including the directory containing the running executable.
+It also retains any release that a player has opened directly, because a Dock or
+taskbar shortcut may point to it.
 
 Normal updates must be newer than both the installed version and the highest
 version previously installed. An unmanaged installation uses `OG_VERSION` as
@@ -268,10 +282,13 @@ og-release policy --key /secure/opengame-release.key --sequence 1 \
   --min-security 2 --out ./security-policy.ogp
 ```
 
-Publish releases manually after maintainer review by uploading every file in
-the distribution directory to a GitHub release tagged `v<version>` or
-`<version>`. The CI workflow only builds and tests. Pushing a `v*` tag runs the
-release workflow, which publishes desktop downloads without signed manifests.
+Pushing a `v*` tag runs the release workflow. It calls `tools/create-updates.sh`
+to create signed manifests from the same files that players download, and
+publishes both together. See
+[publish a desktop release](../BUILDING.md#publish-a-desktop-release).
+
+A fork can publish manually by uploading every file in the distribution directory
+to a GitHub release tagged `v<version>` or `<version>`.
 
 ## Limitations
 

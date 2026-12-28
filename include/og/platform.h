@@ -156,6 +156,9 @@ bool og_http_get(const char *url, uint64_t offset, OgHttpCallback cb, void *user
 
 /* Connect optional command-line use to an existing parent console. */
 void og_console_attach(void);
+/* Replace the arguments of main() with UTF-8 ones. Windows passes them in a
+ * legacy code page, which cannot represent every path. */
+void og_command_line(int *argc, char ***argv);
 
 /* Start a detached process, used to launch an installed update after exit. */
 bool og_spawn(const char *executable, const char *const *args, size_t argc);

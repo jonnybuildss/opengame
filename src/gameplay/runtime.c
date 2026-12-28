@@ -68,7 +68,8 @@ bool detect_installation(App *a, char *exe, size_t cap) {
     if (!managed && have_exe && !a->opt.install_dir[0]) {
         char parent[CL_PATH];
         og_copy(parent, sizeof(parent), exe);
-        for (int i = 0; i < 5 && parent_path(parent); i++) {
+        /* A Mac application bundle keeps its executable seven levels down. */
+        for (int i = 0; i < 8 && parent_path(parent); i++) {
             if (og_update_active_release(parent, NULL, r)) {
                 og_copy(a->install_dir, sizeof(a->install_dir), parent);
                 managed = true;
@@ -190,11 +191,11 @@ void load_config_layer(App *a, int layer, const char *path) {
     uint64_t f = file_fingerprint(path);
     a->config_fingerprints[layer] = f;
     if (!f) return;
-    if (layer == 0 && a->compat.network.signed_releases) {
+    if (layer == 0 && a->releases.signed_releases) {
         uint8_t *data = NULL;
         size_t len = 0;
         bool verified = a->managed_id[0] && og_file_read(path, &data, &len, 65536) &&
-                        og_installed_verify_file(a->install_dir, &a->compat.network, a->managed_id,
+                        og_installed_verify_file(a->install_dir, &a->releases, a->managed_id,
                                                  "config/client.cfg", data, len);
         og_free(data);
         if (!verified) {
@@ -216,8 +217,8 @@ void app_reload(App *a, bool force) {
                  strcmp(a->managed_config, r->config)) && strcmp(a->rejected_managed, r->id)) {
                 /* Hot-reload only content this running executable can use. */
                 bool usable = r->content_min <= OG_CONTENT_VERSION && r->content_version >= OG_CONTENT_MIN;
-                if (usable && a->managed_id[0] && a->compat.network.signed_releases &&
-                    !og_installed_same_runtime(a->install_dir, &a->compat.network, a->managed_id, r->id))
+                if (usable && a->managed_id[0] && a->releases.signed_releases &&
+                    !og_installed_same_runtime(a->install_dir, &a->releases, a->managed_id, r->id))
                     usable = false;
                 if (!usable) {
                     og_copy(a->rejected_managed, sizeof(a->rejected_managed), r->id);

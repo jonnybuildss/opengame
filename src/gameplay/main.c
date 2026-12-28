@@ -3,6 +3,7 @@
 
 static char last_error[768];
 static bool graphical_run = true;
+static bool updater_stuck;
 
 static void report_error(const char *format, ...) {
     va_list ap;
@@ -10,25 +11,6 @@ static void report_error(const char *format, ...) {
     vsnprintf(last_error, sizeof(last_error), format, ap);
     va_end(ap);
     fputs(last_error, stderr);
-}
-
-static void draw_text(uint32_t *pixels, int width, int height, int x, int y,
-                      const char *text, size_t len, int scale, uint32_t color) {
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)text[i];
-        if ((c & 0xc0) == 0x80) continue;
-        const uint8_t *glyph = cl_font_glyph(c < 128 ? c : '?');
-        for (int row = 0; row < 7; row++)
-            for (int col = 0; col < 5; col++)
-                if (glyph[row] & (1u << (4 - col)))
-                    for (int dy = 0; dy < scale; dy++)
-                        for (int dx = 0; dx < scale; dx++) {
-                            int px = x + col * scale + dx, py = y + row * scale + dy;
-                            if (px >= 0 && px < width && py >= 0 && py < height)
-                                pixels[(size_t)py * width + (size_t)px] = color;
-                        }
-        x += 6 * scale;
-    }
 }
 
 static void show_error(void) {
@@ -46,7 +28,7 @@ static void show_error(void) {
     if (!pixels) { og_window_destroy(window); return; }
     for (int i = 0; i < width * height; i++) pixels[i] = 0x18332f;
     const char *title = "OpenGame encountered a problem";
-    draw_text(pixels, width, height, 24, 24, title, strlen(title), 2, 0xfff1cc);
+    cl_font_draw(pixels, width, height, 24, 24, title, strlen(title), 2, 0xfff1cc);
 
     int y = 70;
     const char *p = message;
@@ -59,13 +41,13 @@ static void show_error(void) {
             while (space > 0 && p[space] != ' ') space--;
             if (space > 0) { n = space; consumed = space + 1; }
         }
-        draw_text(pixels, width, height, 24, y, p, n, 2, 0xffffff);
+        cl_font_draw(pixels, width, height, 24, y, p, n, 2, 0xffffff);
         p += consumed;
         if (*p == '\n') p++;
         y += 23;
     }
     const char *close = "Press Enter or Escape to close.";
-    draw_text(pixels, width, height, 24, height - 36, close, strlen(close), 1, 0xc5d9c9);
+    cl_font_draw(pixels, width, height, 24, height - 36, close, strlen(close), 1, 0xc5d9c9);
 
     OgInput input;
     memset(&input, 0, sizeof(input));
@@ -78,6 +60,20 @@ static void show_error(void) {
     }
     free(pixels);
     og_window_destroy(window);
+}
+
+/* Destroying the updater waits for its worker, and a request on a dead
+ * connection can hold that worker for two minutes. Give it a moment to stop;
+ * otherwise leave it running and let the process end underneath it. Everything
+ * the updater writes is verified again before use, so stopping it is safe. */
+static void close_updater(App *a) {
+    if (!a->updater) return;
+    og_update_cancel(a->updater);
+    double limit = og_time() + .5;
+    while (og_update_busy(a->updater) && og_time() < limit) og_sleep_ms(5);
+    updater_stuck = og_update_busy(a->updater);
+    if (!updater_stuck) og_update_destroy(a->updater);
+    a->updater = NULL;
 }
 
 static int game_main(int argc, char **argv) {
@@ -151,14 +147,24 @@ static int game_main(int argc, char **argv) {
 
     char exe[CL_PATH];
     bool managed = detect_installation(a, exe, sizeof(exe));
-    a->use_managed = managed || a->opt.install_dir[0] || a->opt.managed_child[0];
+    if (managed && !a->opt.managed_child[0]) og_update_keep_running(a->install_dir);
+    app_init_compat(a);
 
     bool utility = a->opt.identity_backup[0] || a->opt.identity_restore[0] || a->opt.export_assets[0];
+    if (!utility) {
+        LaunchUpdate launch = app_launch_update(a);
+        if (launch == LAUNCH_QUIT) goto cleanup;
+        if (launch == LAUNCH_UPDATED) managed = detect_installation(a, exe, sizeof(exe));
+    }
+    a->use_managed = managed || a->opt.install_dir[0] || a->opt.managed_child[0];
     if (managed && !utility && !a->opt.no_relaunch && !a->opt.managed_child[0]) {
         OgUpdateRelease *r = (OgUpdateRelease *)og_alloc(sizeof(*r));
         if (r && active_release(a, r) && !same_path(exe, r->executable)) {
             if (og_file_exists(r->executable) && spawn_managed(a, r->executable, argc, argv, false)) {
                 og_free(r);
+                close_updater(a);
+                app_close_launch_window(a);
+                app_free_compat(a);
                 og_free(a);
                 return 0;
             }
@@ -200,7 +206,6 @@ static int game_main(int argc, char **argv) {
         goto cleanup;
     }
 
-    app_init_compat(a);
     og_path(a->assets.live_dir, sizeof(a->assets.live_dir), a->data_dir, "live");
     {
         char paths[3][CL_PATH];
@@ -244,6 +249,7 @@ static int game_main(int argc, char **argv) {
         if (!cl_stream_init(&a->stream)) goto fail;
         if (!a->opt.headless) {
             a->window = og_window_create("OpenGame", a->opt.width, a->opt.height);
+            app_close_launch_window(a);
             if (!a->window) { report_error("Could not create game window.\n"); goto fail; }
             a->ui.in.focused = true;
         }
@@ -434,7 +440,8 @@ cleanup:
     }
     if (a->discovery) og_discovery_close(a->discovery);
     cl_peer_bridge_detach();
-    if (a->updater) og_update_destroy(a->updater);
+    close_updater(a);
+    app_close_launch_window(a);
     if (a->audio_open) og_audio_close();
     if (a->window) og_window_destroy(a->window);
     cl_stream_free(&a->stream, NULL);
@@ -460,6 +467,7 @@ cleanup:
 }
 
 int main(int argc, char **argv) {
+    og_command_line(&argc, &argv);
     if (argc > 1) og_console_attach();
 #ifdef __APPLE__
     /* Older versions of macOS Finder pass a process serial number. */
@@ -472,5 +480,10 @@ int main(int argc, char **argv) {
 #endif
     int result = game_main(argc, argv);
     if (result != 0 && graphical_run) show_error();
+    if (updater_stuck) {
+        /* Skip exit handlers, which would tear down libraries still in use. */
+        fflush(NULL);
+        _Exit(result);
+    }
     return result;
 }

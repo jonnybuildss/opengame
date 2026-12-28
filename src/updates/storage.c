@@ -239,6 +239,7 @@ bool up_resolve_key(const uint8_t *public_key, uint8_t out[32]) {
         if (public_key && !og_equal(public_key, compiled, 32)) return false;
         public_key = compiled;
     }
+    if (!public_key) return og_update_trusted_key(out);
     if (!up_key_valid(public_key)) return false;
     memcpy(out, public_key, 32);
     return true;

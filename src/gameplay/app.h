@@ -97,6 +97,7 @@ typedef struct {
 
     OgIdentity identity;
     OgWindow *window;
+    OgWindow *launch_window; /* shows update progress until window exists */
     OgSession *session;
     OgDiscovery *discovery;
     OgUpdater *updater;
@@ -169,6 +170,9 @@ typedef struct {
 
     OgLocalRelease local;
     OgSessionCompat compat;
+    /* Verifies releases stored on this computer. Desktop releases sign their
+     * updates while compat.network, which other players see, stays unsigned. */
+    OgNetwork releases;
     uint8_t policy_raw[OG_POLICY_MAX_BYTES];
     size_t policy_len;
     OgSecurityPolicy policy;
@@ -187,6 +191,7 @@ void app_attach_asset_check(App *a);
 void app_free_compat(App *a);
 void app_compat_poll(App *a);
 bool app_install_update(App *a);
+bool app_install_at_launch(App *a);
 bool app_rollback(App *a);
 bool app_coordinate_upgrade(App *a);
 bool app_resume_session(App *a);
@@ -210,6 +215,8 @@ bool app_quick_play(App *a);
 
 /* UI primitives */
 const uint8_t *cl_font_glyph(unsigned c);
+void cl_font_draw(uint32_t *pixels, int width, int height, int x, int y,
+                  const char *text, size_t len, int scale, uint32_t color);
 const char *ui_tr(AppUI *ui, const char *text);
 void ui_rect(AppUI *ui, int x, int y, int w, int h, uint32_t color, unsigned alpha);
 void ui_round(AppUI *ui, int x, int y, int w, int h, int radius, uint32_t color, unsigned alpha);
@@ -254,6 +261,7 @@ void app_respawn(App *a);
 bool app_identity_backup(App *a, const char *path, const char *passphrase);
 bool app_identity_restore(App *a, const char *path, const char *passphrase, bool force);
 
+bool app_create_updater(App *a);
 void app_init_updater(App *a);
 void app_refresh_target(App *a);
 void app_config_saved(App *a);

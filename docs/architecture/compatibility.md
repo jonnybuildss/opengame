@@ -100,12 +100,13 @@ are left unchanged.
 - Updates are checked and downloaded in the background. When automatic
   downloads are enabled, asset-only updates are installed and applied
   immediately. Runtime updates are installed automatically at the main menu or
-  when marked as security updates, and otherwise wait for the player.
+  when marked as security updates, and otherwise the next time the game is opened.
 - Managed assets are checked against their signed manifest before being
   hot-reloaded. A new managed release is hot-reloaded only when its runtime
   files are unchanged and its content is supported. Invalid assets leave the
   previous asset in place.
-- Up to four installed releases are retained. If a host or a save is
+- Up to four installed releases are retained, plus any that a player has opened
+  directly. In signed networks, if a host or a save is
   incompatible with the running release, the client selects the newest verified
   installed release that is compatible and restarts into it.
 - Restarting from a multiplayer world saves progress and writes a short-lived
@@ -136,7 +137,8 @@ are left unchanged.
 - The release key is pinned at build time. Replacing it creates a new network
   identifier, and existing worlds would need an explicit migration.
 - Builds produced without `OG_UPDATE_PUBLIC_KEY`, including the default CI
-  builds, run on the development network.
+  builds and the public desktop downloads, run on the development network. The
+  key in `OG_DESKTOP_UPDATE_PUBLIC_KEY` signs updates but not peers.
 - The appended manifest trailer is unsuitable for executables that carry an
   operating-system code signature, such as signed macOS applications. Use
   `release.ogm` or a managed installation for those.

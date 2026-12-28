@@ -757,6 +757,50 @@ static void test_hot_update_and_polling(void) {
     puts("hot updates, bandwidth and polling: ok");
 }
 
+/* Old versions are removed, except one that a player has opened directly. */
+static void test_cleanup(void) {
+    char install[UP_PATH], source[UP_PATH], path[UP_PATH], keep[UP_PATH];
+    char ids[7][UP_ID];
+    path_of(install, temp, "cleanup-install");
+    path_of(source, temp, "cleanup-source");
+    clear_resources();
+    Package p = make_package("3.0.0", 0, source);
+    initialize(install, source, &p);
+    free_package(&p);
+    /* This test does not run from an installed version. */
+    CHECK(!og_update_keep_running(install));
+
+    OgUpdateConfig c = config_for(install);
+    og_copy(c.source_url, sizeof(c.source_url), "https://mirror.test");
+    c.mirror_url[0] = 0;
+    for (unsigned i = 1; i < OG_ARRAY_LEN(ids); i++) {
+        char version[16];
+        snprintf(version, sizeof(version), "3.0.%u", i);
+        p = make_package(version, i, NULL);
+        publish(&p, "https://mirror.test");
+        /* An updater also protects every version it has used itself. */
+        OgUpdater *u = og_update_create(&c);
+        CHECK(u);
+        CHECK(check(u, true).state == OG_UPDATE_AVAILABLE);
+        CHECK(download(u).state == OG_UPDATE_STAGED);
+        CHECK(og_update_install(u));
+        og_update_destroy(u);
+        free_package(&p);
+
+        OgUpdateRelease active;
+        CHECK(og_update_active_release(install, signing.public_key, &active));
+        CHECK(!strcmp(active.version, version) && og_copy(ids[i], UP_ID, active.id));
+        CHECK(up_release_path(path, install, ids[i], NULL));
+        path_of(keep, path, "keep");
+        if (i == 1) write_file(keep, "", 0);
+    }
+    for (unsigned i = 1; i < OG_ARRAY_LEN(ids); i++) {
+        CHECK(up_release_path(path, install, ids[i], NULL));
+        CHECK(up_exists(path) == (i != 2));
+    }
+    puts("cleanup of old versions: ok");
+}
+
 int main(void) {
     up_test_http = mock_http_get;
     uint8_t random[8];
@@ -771,6 +815,7 @@ int main(void) {
     test_manifests();
     test_lifecycle();
     test_hot_update_and_polling();
+    test_cleanup();
 
     clear_resources();
     og_wipe(&signing, sizeof(signing));

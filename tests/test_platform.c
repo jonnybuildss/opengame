@@ -727,7 +727,17 @@ static void test_window(void) {
     } else {
         printf("Clipboard unavailable; skipping clipboard checks.\n");
     }
+
+    /* The game opens its own window before closing the one that showed an update. */
+    OgWindow *next = og_window_create("opengame second window", 320, 200);
+    CHECK(next != NULL);
     og_window_destroy(w);
+    memset(&input, 0, sizeof(input));
+    og_window_poll(next, &input);
+    CHECK(!input.quit);
+    og_window_size(next, &width, &height);
+    CHECK(width > 0 && height > 0);
+    og_window_destroy(next);
 }
 
 static bool make_temp(void) {

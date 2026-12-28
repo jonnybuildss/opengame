@@ -28,6 +28,14 @@ cmake -S . -B build -DOG_UPDATE_PUBLIC_KEY=<64-character-hex-ed25519-public-key>
 
 Without a configured key, the game runs on the development network and refuses to install updates. Keep the corresponding private signing key offline and outside the repository.
 
+This key also identifies the multiplayer network, so builds with different keys cannot play together. The public desktop downloads use another key that only verifies updates and leaves the network unchanged:
+
+```sh
+cmake -S . -B build "-DOG_DESKTOP_UPDATE_PUBLIC_KEY=$(cat tools/desktop-update.pub)"
+```
+
+Set only one of the two keys. A game built this way installs and starts the latest public release when it is newer than `OG_VERSION`. Run it with `--no-relaunch` to test the build itself.
+
 Independent forks should configure their own network:
 
 ```sh
@@ -88,15 +96,21 @@ git push origin v0.2.1
 The Release workflow takes the version from the tag, builds and tests all
 three platforms, then signs the universal Mac app on a separate runner. It
 waits for Apple to accept the app, staples the ticket and verifies the final
-ZIP after extraction. Publication requires all checks to pass. If a runner
+ZIP after extraction. It then signs an update manifest for each platform.
+Publication requires all checks to pass. If a runner
 or Apple is temporarily unavailable, rerun the failed jobs for the same tag.
 Ordinary pushes to `main` run CI without publishing.
 
-The `macos-signing` GitHub Actions environment should allow release tags
-matching `v*.*.*`. Only trusted maintainers should be able to create those tags.
-Store these values as environment secrets and keep all key files outside Git.
+Publishing also updates players: every copy since version 0.2.1 installs the
+release the next time it is opened. As a last step, the workflow opens an older
+copy on each platform and checks that it updates itself from GitHub.
 
-| Secret | Value |
+The `macos-signing` and `desktop-updates` GitHub Actions environments should
+allow release tags matching `v*.*.*`. Only trusted maintainers should be able to
+create those tags. Store these values as environment secrets and keep all key
+files outside Git.
+
+| Secret in `macos-signing` | Value |
 | --- | --- |
 | `MACOS_CERTIFICATE_P12_BASE64` | Base64 of the encrypted Developer ID Application certificate and private key, including the Apple intermediate certificate |
 | `MACOS_CERTIFICATE_PASSWORD` | Password for that PKCS#12 export |
@@ -106,12 +120,23 @@ Store these values as environment secrets and keep all key files outside Git.
 
 To check a signing credential change, manually run **Release** on a release
 tag containing this workflow. A manual run produces test artifacts and skips
-publishing. To test before the first such tag, temporarily allow `main` in the
-environment and run the workflow there. That test uses version `0.0.0`.
-Remove the temporary branch rule after testing.
+publishing and update signing. To test before the first such tag, temporarily
+allow `main` in the environment and run the workflow there. That test uses
+version `0.0.0`. Remove the temporary branch rule after testing.
 
-Apple signing is separate from the in-game update manifests described in the
-[update guide](architecture/updates.md).
+| Secret in `desktop-updates` | Value |
+| --- | --- |
+| `DESKTOP_UPDATE_KEY_BASE64` | Base64 of the private key that matches `tools/desktop-update.pub`, created with `og-release keygen` |
+
+Keep a backup of the update key offline. GitHub never shows a stored secret
+again, and installed copies accept updates from this key only. If it is lost,
+every player has to download the game again. Anyone who obtains it can sign
+software that players' computers install.
+
+The [update guide](architecture/updates.md) describes the manifests.
+`tools/create-updates.sh` lets players update from any earlier version, even
+after a change to the network protocol or save format. A release must still be
+able to read the saves that earlier versions wrote.
 
 ## Multiplayer
 

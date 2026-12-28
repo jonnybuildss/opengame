@@ -186,6 +186,8 @@ static OgContribution contribution(const ClSettings *s) {
 }
 
 static void update_config(App *a, OgUpdateConfig *c) {
+    /* The defaults carry the key compiled into this executable. Settings can
+     * change where updates come from, never who may sign them. */
     og_update_config_defaults(c, a->install_dir);
     if (a->settings.update_source[0]) og_copy(c->source_url, sizeof(c->source_url), a->settings.update_source);
     og_copy(c->mirror_url, sizeof(c->mirror_url), a->settings.update_mirror);
@@ -195,21 +197,14 @@ static void update_config(App *a, OgUpdateConfig *c) {
     c->poll_seconds = (unsigned)a->settings.update_poll;
     c->download_kbps = (uint32_t)a->settings.download_kbps;
     c->upload_kbps = (uint32_t)a->settings.upload_kbps;
-    /* Trust comes exclusively from the key compiled into this executable. */
-    c->has_key = false;
-    memset(c->public_key, 0, sizeof(c->public_key));
-#ifdef OG_UPDATE_PUBLIC_KEY
-    if (og_hex_decode(OG_UPDATE_PUBLIC_KEY, c->public_key, 32) && !og_is_zero(c->public_key, 32))
-        c->has_key = true;
-#endif
 }
 
-/* Shared initialization hook used by main.c. */
-void app_init_updater(App *a) {
+bool app_create_updater(App *a) {
+    if (a->updater) return true;
     if (a->opt.no_updates) {
         a->update.state = OG_UPDATE_DISABLED;
         og_copy(a->update.message, sizeof(a->update.message), "Updates disabled by command line");
-        return;
+        return false;
     }
     OgUpdateConfig c;
     update_config(a, &c);
@@ -217,9 +212,17 @@ void app_init_updater(App *a) {
     if (!a->updater) {
         a->update.state = OG_UPDATE_ERROR;
         og_copy(a->update.message, sizeof(a->update.message), "Could not initialize updater");
-        return;
     }
-    if (a->settings.auto_update) app_update_check(a, false);
+    return a->updater != NULL;
+}
+
+/* Shared initialization hook used by main.c. */
+void app_init_updater(App *a) {
+    /* Opening the game may have started a check already. Keep that updater: it
+     * can still be downloading, and a second one could not take its lock. */
+    bool checked = a->updater != NULL;
+    if (!app_create_updater(a)) return;
+    if (a->settings.auto_update && !checked) app_update_check(a, false);
     a->last_update_check = og_time();
 }
 

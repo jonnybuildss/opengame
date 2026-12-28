@@ -791,6 +791,9 @@ bool og_spawn(const char *executable, const char *const *args, size_t argc) {
                                 DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT,
                                 NULL, NULL, &si, &pi) != 0;
             if (ok) {
+                /* The player opened this process. Pass on its right to bring a
+                 * window to the front, or the new one may open behind others. */
+                AllowSetForegroundWindow(pi.dwProcessId);
                 CloseHandle(pi.hThread);
                 CloseHandle(pi.hProcess);
             }

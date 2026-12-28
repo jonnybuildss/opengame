@@ -7,7 +7,7 @@ endfunction()
 
 og_add_test(test_core test_core.c)
 
-foreach(fragment platform client multiplayer updates)
+foreach(fragment platform client multiplayer updates launch)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${fragment}.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/${fragment}.cmake")
   endif()

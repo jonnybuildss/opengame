@@ -21,4 +21,12 @@ bool resize_renderer(App *a);
 bool active_release(App *a, OgUpdateRelease *release);
 void app_reload(App *a, bool force);
 
+typedef enum {
+    LAUNCH_CONTINUE, /* run the version that is already here */
+    LAUNCH_UPDATED,  /* a newer version is now the active one */
+    LAUNCH_QUIT      /* the player closed the window */
+} LaunchUpdate;
+LaunchUpdate app_launch_update(App *a);
+void app_close_launch_window(App *a);
+
 #endif
