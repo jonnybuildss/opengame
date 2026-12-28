@@ -6,6 +6,7 @@
 typedef struct OgBuildUI OgBuildUI;
 
 bool building_input(App *a);
+bool building_flying(const App *a);
 void building_tick(App *a, double dt);
 void building_render(App *a, bool water_pass);
 void building_hud(App *a);

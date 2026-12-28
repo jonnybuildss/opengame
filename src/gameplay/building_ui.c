@@ -103,6 +103,17 @@ static int actor_index(const OgWorld *w, const OgMember *m) {
     return (int)(m - w->members);
 }
 
+bool building_flying(const App *a) {
+    if (!a || !a->building || !a->building->active || !a->session ||
+        !a->player_ready || a->opt.dedicated || a->screen != SCR_PLAY ||
+        a->city.driving) return false;
+    OgWorld *w = og_session_world(a->session);
+    OgMember *m = city_member((App *)a);
+    int actor = actor_index(w, m);
+    if (!w || !w->build || actor < 0 || m->life.driving) return false;
+    return og_build_mode(w, actor) == OG_BUILD_MODE_CREATIVE;
+}
+
 static bool build_action(App *a, OgAction *act, ClSoundId sound) {
     if (!a->session) return false;
     app_submit_position(a);
@@ -627,7 +638,7 @@ void building_hud(App *a) {
         ui_rect(u, (vw - pw) / 2, cy - 24, pw, 20, 0x172b28, 200);
         ui_text(u, (vw - pw) / 2 + 8, cy - 20, prompt, 0xf4f5e9, 1.15f);
     }
-    const char *help = "B build mode | G place/use | X break/dig/collect | R rotate | Z undo | C build menu | 1-9 blocks";
+    const char *help = "B build | G place/use | X break | R rotate | Z undo | Q pick | C menu | Creative: Space up, Shift down";
     int hw = OG_MIN(vw - 16, ui_text_width(u, help, 1.0f) + 12);
     ui_rect(u, (vw - hw) / 2, y0 - 72, hw, 18, 0x10231f, 160);
     ui_text(u, (vw - hw) / 2 + 6, y0 - 69, help, 0xdce6d9, 1.0f);

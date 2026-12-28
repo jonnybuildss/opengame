@@ -1120,10 +1120,11 @@ void app_tick(App *a, double dt) {
             a->jump_queued = false;
             double len = sqrt(forward*forward + side*side);
             if (len > 0) { forward /= len; side /= len; }
+            bool flying = building_flying(a);
             bool sprint = held(a, CL_ACT_SPRINT) && (!m || m->life.energy > 0);
-            double speed = sprint ? 7.0 : 3.6;
+            double speed = flying ? 6.0 : (sprint ? 7.0 : 3.6);
             bool swimming = a->body.position.y < -.3;
-            if (swimming) speed *= .65;
+            if (swimming && !flying) speed *= .65;
             double fx = sin(a->yaw), fz = cos(a->yaw);
             double rx = -cos(a->yaw), rz = sin(a->yaw);
             double mx = (fx*forward + rx*side) * speed;
@@ -1131,10 +1132,36 @@ void app_tick(App *a, double dt) {
             a->previous_position = a->body.position;
             bool was_grounded = a->body.grounded;
             double fall = a->body.velocity.y;
-            if (w) og_body_step(w, &a->body, mx, mz, jump, dt);
-            if (swimming && jump && a->body.position.y < .1)
+            if (flying && w) {
+                OgVec3 p = a->body.position, q = p;
+                q.x += mx * dt;
+                if (og_coord_valid((int32_t)floor(q.x), (int32_t)floor(q.z)) &&
+                    !og_body_blocked(w, q, .3, 1.75)) p.x = q.x;
+                q = p;
+                q.z += mz * dt;
+                if (og_coord_valid((int32_t)floor(q.x), (int32_t)floor(q.z)) &&
+                    !og_body_blocked(w, q, .3, 1.75)) p.z = q.z;
+                double dy = 0;
+                bool up = jump;
+                if (up) dy = 4.0 * dt;
+                else if (held(a, CL_ACT_SPRINT)) dy = -4.0 * dt;
+                if (dy != 0) {
+                    q = p;
+                    q.y += dy;
+                    double ground = og_world_height(w, q.x, q.z);
+                    if (q.y < ground + .35) q.y = ground + .35;
+                    if (q.y > 2000) q.y = 2000;
+                    if (!og_body_blocked(w, q, .3, 1.75)) p.y = q.y;
+                }
+                a->body.position = p;
+                a->body.velocity.x = a->body.velocity.y = a->body.velocity.z = 0;
+                a->body.grounded = false;
+            } else if (w) {
+                og_body_step(w, &a->body, mx, mz, jump, dt);
+            }
+            if (swimming && !flying && jump && a->body.position.y < .1)
                 a->body.velocity.y = OG_MAX(a->body.velocity.y, 4.0);
-            if (jump && was_grounded && !a->body.grounded)
+            if (jump && was_grounded && !a->body.grounded && !flying)
                 cl_audio_play(&a->audio, CL_SND_JUMP, .55f, 0);
             if (!was_grounded && a->body.grounded && fall < -5)
                 cl_audio_play(&a->audio, CL_SND_LAND, .55f, 0);

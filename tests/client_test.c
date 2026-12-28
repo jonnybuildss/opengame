@@ -1,5 +1,6 @@
 #include "../src/gameplay/app.h"
 #include "../src/gameplay/building_ui.h"
+#include "../include/og/building.h"
 
 static int failures, checks;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -388,6 +389,18 @@ static void test_game(void) {
     a->ui.in.pressed[OG_KEY_ESCAPE] = true;
     CHECK(building_input(a));
     CHECK(a->screen == SCR_PLAY);
+    /* Creative build mode allows flying up with jump held. */
+    int builder = og_world_member(w, a->identity.public_key);
+    CHECK(builder >= 0);
+    if (builder >= 0) {
+        w->build->members[builder].mode = OG_BUILD_MODE_CREATIVE;
+        double before_y = a->body.position.y;
+        a->ui.in.down[a->settings.keys[CL_ACT_JUMP]] = true;
+        for (int i = 0; i < 20; i++) app_tick(a, 1.0 / 60);
+        a->ui.in.down[a->settings.keys[CL_ACT_JUMP]] = false;
+        CHECK(a->body.position.y > before_y + .5);
+        w->build->members[builder].mode = OG_BUILD_MODE_SURVIVAL;
+    }
     a->ui.in.pressed['B'] = true;
     CHECK(building_input(a));
 
