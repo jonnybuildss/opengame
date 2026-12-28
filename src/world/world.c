@@ -1,4 +1,5 @@
 #include "og/world.h"
+#include "og/city.h"
 #include "og/platform.h"
 
 bool og_world_alloc(OgWorld *w) {
@@ -54,6 +55,7 @@ int og_world_add_member(OgWorld *w, const uint8_t key[32], const char *name, uin
     m->inventory[OG_MAT_WOOD] = 32;
     m->inventory[OG_MAT_STONE] = 32;
     m->inventory[OG_MAT_BRICK] = 32;
+    og_life_init(&m->life);
     w->revision++;
     return i;
 }
@@ -175,6 +177,14 @@ bool og_world_validate(const OgWorld *w) {
             if (memcmp(m->key, w->members[j].key, 32) == 0) return false;
         for (int k = 0; k < OG_MAT_COUNT; k++)
             if (m->inventory[k] > 1000000) return false;
+        if (!og_life_valid(&m->life)) return false;
+        if (m->life.has_car) {
+            for (int j = 0; j < i; j++) {
+                const OgLife *o = &w->members[j].life;
+                if (o->has_car && o->car_x == m->life.car_x && o->car_z == m->life.car_z &&
+                    o->car_slot == m->life.car_slot) return false;
+            }
+        }
     }
     for (int i = 0; i < w->invite_count; i++) {
         const OgInvite *v = &w->invites[i];
@@ -264,6 +274,7 @@ bool og_world_encode(const OgWorld *w, OgWriter *o) {
         og_put_f32(o, m->yaw); og_put_f32(o, m->pitch);
         og_put_u32(o, m->ip);
         og_put_u16(o, m->port);
+        og_life_encode(o, &m->life);
     }
     og_put_u16(o, w->invite_count);
     for (int i = 0; i < w->invite_count; i++) {
@@ -297,7 +308,7 @@ bool og_world_decode(OgWorld *w, const uint8_t *data, size_t len) {
     char magic[4];
     og_get(&r, magic, 4);
     uint16_t version = og_get_u16(&r);
-    if (memcmp(magic, "OGWS", 4) != 0 || (version != 1 && version != OG_SAVE_VERSION)) goto fail;
+    if (memcmp(magic, "OGWS", 4) != 0 || (version < 1 || version > OG_SAVE_VERSION)) goto fail;
     og_get(&r, t->id, 16);
     og_get_str(&r, t->name, sizeof(t->name));
     t->seed = og_get_u64(&r);
@@ -325,6 +336,8 @@ bool og_world_decode(OgWorld *w, const uint8_t *data, size_t len) {
         m->yaw = og_get_f32(&r); m->pitch = og_get_f32(&r);
         m->ip = og_get_u32(&r);
         m->port = og_get_u16(&r);
+        if (version >= 3) og_life_decode(&r, &m->life);
+        else og_life_init(&m->life);
     }
     t->invite_count = og_get_u16(&r);
     if (!r.ok || t->invite_count > OG_MAX_INVITES) goto fail;

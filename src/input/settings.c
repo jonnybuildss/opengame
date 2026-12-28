@@ -45,7 +45,7 @@ const ClSettingDef *cl_setting_defs(size_t *count) {
 
 void cl_settings_defaults(ClSettings *s) {
     memset(s, 0, sizeof(*s));
-    s->render_distance = 4;
+    s->render_distance = 6;
     s->resolution = 75;
     s->dynamic_resolution = 1;
     s->fps_limit = 60;

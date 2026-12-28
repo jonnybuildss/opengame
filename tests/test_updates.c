@@ -152,8 +152,8 @@ static Package make_package(const char *version, unsigned generation, const char
     og_copy(m->version, sizeof(m->version), version);
     og_copy(m->platform, sizeof(m->platform), og_platform_name());
     og_copy(m->executable, sizeof(m->executable), "opengame.exe");
-    m->protocol_min = m->protocol_max = 1;
-    m->upgrade_protocol_min = m->upgrade_protocol_max = 1;
+    m->protocol_min = m->protocol_max = OG_PROTOCOL_MIN;
+    m->upgrade_protocol_min = m->upgrade_protocol_max = OG_PROTOCOL_MAX;
     m->content_version = OG_CONTENT_VERSION;
     m->save_read_min = 1;
     m->save_read_max = m->save_write = OG_SAVE_VERSION;
@@ -632,9 +632,9 @@ static void test_lifecycle(void) {
 
     /* Reject incompatible save and protocol metadata. */
     Package incompatible = make_package("1.2.0", 2, NULL);
-    incompatible.m->save_read_min = 3;
-    incompatible.m->save_read_max = 3;
-    incompatible.m->save_write = 3;
+    incompatible.m->save_read_min = OG_SAVE_VERSION + 1;
+    incompatible.m->save_read_max = OG_SAVE_VERSION + 1;
+    incompatible.m->save_write = OG_SAVE_VERSION + 1;
     incompatible.m->migration = OG_MIGRATION_BACKUP;
     resign_package(&incompatible);
     publish_github(&incompatible);
@@ -644,16 +644,16 @@ static void test_lifecycle(void) {
     incompatible.m->save_read_min = 1;
     incompatible.m->save_read_max = incompatible.m->save_write = OG_SAVE_VERSION;
     incompatible.m->migration = OG_MIGRATION_NONE;
-    incompatible.m->protocol_min = incompatible.m->protocol_max = 2;
-    incompatible.m->upgrade_protocol_min = incompatible.m->upgrade_protocol_max = 2;
+    incompatible.m->protocol_min = incompatible.m->protocol_max = OG_PROTOCOL_MAX + 1;
+    incompatible.m->upgrade_protocol_min = incompatible.m->upgrade_protocol_max = OG_PROTOCOL_MAX + 1;
     resign_package(&incompatible);
     publish_github(&incompatible);
     publish(&incompatible, "https://mirror.test");
     CHECK(check(u, true).state == OG_UPDATE_ERROR);
 
     /* A newer compatible release can be installed after rollback. */
-    incompatible.m->protocol_min = incompatible.m->protocol_max = 1;
-    incompatible.m->upgrade_protocol_min = incompatible.m->upgrade_protocol_max = 1;
+    incompatible.m->protocol_min = incompatible.m->protocol_max = OG_PROTOCOL_MIN;
+    incompatible.m->upgrade_protocol_min = incompatible.m->upgrade_protocol_max = OG_PROTOCOL_MAX;
     incompatible.m->save_read_max = incompatible.m->save_write = OG_SAVE_VERSION + 1;
     incompatible.m->migration = OG_MIGRATION_BACKUP;
     incompatible.m->security_update = true;

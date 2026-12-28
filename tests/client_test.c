@@ -353,6 +353,7 @@ static void test_game(void) {
     a->selected = OG_MAT_WOOD;
     OgMember *member = &w->members[og_world_member(w, a->identity.public_key)];
     uint32_t wood = member->inventory[OG_MAT_WOOD];
+    a->yaw = -1.5707963f; /* toward the road, -x */
     a->pitch = -1.0f;
     bool placed = app_interact(a, true);
     CHECK(placed);

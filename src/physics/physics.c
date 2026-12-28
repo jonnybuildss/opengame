@@ -1,4 +1,5 @@
 #include "og/physics.h"
+#include "og/city.h"
 
 /* Small thread-local cache avoids regenerating terrain for every collision query. */
 #if defined(_MSC_VER)
@@ -77,11 +78,26 @@ bool og_aabb_intersect(OgAABB a, OgAABB b) {
 /* Visit solid boxes overlapping a query box. */
 typedef bool (*BoxVisitor)(void *user, OgAABB b, const OgObject *object, int32_t x, int32_t y, int32_t z);
 
+typedef struct { BoxVisitor visit; void *user; bool stopped; } CityVisit;
+
+static bool city_visit(void *user, OgAABB b) {
+    CityVisit *c = (CityVisit *)user;
+    if (!c->visit(c->user, b, NULL, (int32_t)floor(b.min.x), 0, (int32_t)floor(b.min.z))) {
+        c->stopped = true;
+        return false;
+    }
+    return true;
+}
+
 static void visit_boxes(const OgWorld *w, OgAABB q, BoxVisitor visit, void *user) {
+    CityVisit cv = {visit, user, false};
+    /* City collisions are derived directly from the deterministic layout. */
+    og_city_visit(w, q, city_visit, &cv);
+    if (cv.stopped) return;
     int32_t x0 = (int32_t)floor(q.min.x), x1 = (int32_t)floor(q.max.x);
     int32_t y0 = (int32_t)floor(q.min.y), y1 = (int32_t)floor(q.max.y);
     int32_t z0 = (int32_t)floor(q.min.z), z1 = (int32_t)floor(q.max.z);
-    for (int32_t x = x0; x <= x1; x++)
+    for (int32_t x = x0; w->edit_count && x <= x1; x++)
         for (int32_t z = z0; z <= z1; z++)
             for (int32_t y = y0; y <= y1; y++)
                 if (og_world_solid(w, x, y, z))
@@ -95,7 +111,7 @@ static void visit_boxes(const OgWorld *w, OgAABB q, BoxVisitor visit, void *user
             for (int i = 0; i < t->object_count; i++) {
                 const OgObject *o = &t->objects[i];
                 if (o->x < x0 - 5 || o->x > x1 + 5 || o->z < z0 - 5 || o->z > z1 + 5) continue;
-                if (og_world_edit(w, OG_EDIT_OBJECT, o->x, 0, o->z)) continue;
+                if (w->edit_count && og_world_edit(w, OG_EDIT_OBJECT, o->x, 0, o->z)) continue;
                 OgAABB boxes[8];
                 int n = og_object_boxes(o, boxes);
                 for (int k = 0; k < n; k++) {

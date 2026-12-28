@@ -12,3 +12,5 @@ foreach(fragment platform client multiplayer updates)
     include("${CMAKE_CURRENT_SOURCE_DIR}/${fragment}.cmake")
   endif()
 endforeach()
+
+og_add_test(test_city city_test.c)

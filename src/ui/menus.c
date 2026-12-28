@@ -102,6 +102,10 @@ static void string_setting(App *a, const char *label, char *value, size_t cap) {
 
 static void main_menu(App *a) {
     ui_panel(a, "OpenGame");
+    if (ui_button(a, a->world_count > 0 ? "Continue" : "Play")) {
+        app_quick_play(a);
+        return;
+    }
     if (ui_button(a, "Create world")) open_screen(a, SCR_CREATE);
     if (a->screen != SCR_MAIN) return;
     if (ui_button(a, "Load world")) open_screen(a, SCR_LOAD);
@@ -160,7 +164,7 @@ static void load_menu(App *a) {
 static void pause_menu(App *a) {
     ui_panel(a, "Paused");
     static const struct { const char *name; AppScreen screen; } items[] = {
-        {"Resume", SCR_PLAY}, {"Inventory", SCR_INVENTORY},
+        {"Resume", SCR_PLAY}, {"Phone", SCR_PHONE}, {"Map", SCR_MAP},
         {"Multiplayer", SCR_MULTIPLAYER}, {"Save management", SCR_SAVES},
         {"Settings", SCR_SETTINGS}, {"Resource contribution", SCR_RESOURCES},
         {"Updates", SCR_UPDATES}, {"Identity", SCR_IDENTITY}
@@ -235,16 +239,18 @@ static void settings_menu(App *a) {
 
 static void controls_menu(App *a) {
     static const char *names[CL_ACT_COUNT] = {
-        "Move forward", "Move backward", "Move left", "Move right", "Jump", "Sprint",
-        "Dig / collect / remove", "Place block", "Chat", "Inventory", "Diagnostics",
-        "Pause", "Previous material", "Next material", "Pick targeted material",
+        "Move forward / accelerate", "Move backward / brake / reverse", "Move / steer left",
+        "Move / steer right", "Jump / handbrake", "Sprint",
+        "Enter / exit car", "", "Chat", "Talk / interact", "Diagnostics",
+        "Pause", "", "", "",
         "Return to spawn", "Fullscreen"
     };
     char buf[160], key[32];
     ui_panel(a, "Controls");
-    ui_label(a, "Left mouse: dig, collect or remove. Right mouse: place. Middle mouse: pick material. Number keys and wheel: select material.");
+    ui_label(a, "V: switch camera. M: city map. Tab or P: phone. Mouse: look around.");
     ui_label(a, "Choose an action, then press its new key. Assigning a used key swaps the two bindings.");
     for (int i = 0; i < CL_ACT_COUNT; i++) {
+        if (!names[i][0]) continue;
         F("%s: %s", names[i], a->ui.binding == i ? "Press a key..." :
           cl_key_name(a->settings.keys[i], key, sizeof(key)));
         if (ui_button(a, buf)) a->ui.binding = i;
@@ -318,8 +324,8 @@ static void multiplayer_menu(App *a) {
         if (w) {
             int c = ui_choice(a, "World access", access_names[OG_CLAMP(w->access, 0, 3)]);
             if (c) simple_action(a, OG_ACT_SET_ACCESS, (uint32_t)((w->access + c + 4) % 4));
-            static const char *perms[] = {"Allow building", "Allow collecting", "Allow trading"};
-            for (int i = 0; i < 3; i++) {
+            static const char *perms[] = {"Allow world modifications", "Allow collecting natural objects", "Allow trading"};
+            for (int i = 2; i < 3; i++) {
                 unsigned bit = 1u << i;
                 if (ui_choice(a, perms[i], (w->default_permissions & bit) ? "On" : "Off"))
                     simple_action(a, OG_ACT_SET_PERMISSIONS, w->default_permissions ^ bit);
@@ -413,18 +419,6 @@ static void players_menu(App *a) {
     } else if (ui_button(a, "Ban player")) {
         confirm(a, CONFIRM_BAN, F("Ban player %.32s from this world?", m->name));
         return;
-    }
-    ui_label(a, F("Selected material: %s", cl_material_name((unsigned)a->selected)));
-    if (ui_button(a, "Give one selected material")) {
-        act.type = OG_ACT_TRANSFER; act.material = (uint8_t)a->selected; act.amount = 1;
-        action(a, &act);
-    }
-    if (a->target.hit && a->target.kind == OG_EDIT_BLOCK) {
-        if (ui_button(a, "Give ownership of targeted block")) {
-            act.type = OG_ACT_GIVE_OWNERSHIP;
-            act.x = a->target.x; act.y = a->target.y; act.z = a->target.z;
-            action(a, &act);
-        }
     }
     ui_field(a, "Add friend by public key", a->friend_key, sizeof(a->friend_key), false);
     if (ui_button(a, "Add friend key")) {
@@ -686,28 +680,6 @@ static void confirm_menu(App *a) {
     }
 }
 
-static void inventory_menu(App *a) {
-    char buf[160];
-    ui_panel(a, "Inventory");
-    OgMember *m = NULL;
-    OgWorld *w = a->session ? og_session_world(a->session) : NULL;
-    if (w) {
-        const OgIdentity *id = og_session_identity(a->session);
-        int i = id ? og_world_member(w, id->public_key) : -1;
-        if (i >= 0) m = &w->members[i];
-    }
-    for (int i = 1; i < OG_MAT_COUNT; i++) {
-        F("%s%s: %u", a->selected == i ? "> " : "", ui_tr(&a->ui, cl_material_name((unsigned)i)),
-          m ? (unsigned)m->inventory[i] : 0);
-        if (ui_button(a, buf)) {
-            a->selected = i;
-            app_screen(a, SCR_PLAY);
-            return;
-        }
-    }
-    if (ui_button(a, "Resume")) app_screen(a, SCR_PLAY);
-}
-
 static void chat_menu(App *a) {
     ui_panel(a, "Chat");
     for (int i = 0; i < 8; i++) if (a->chat[i][0]) ui_label(a, a->chat[i]);
@@ -797,9 +769,6 @@ static void hud(App *a) {
     AppUI *u = &a->ui;
     int vw = (int)((float)a->renderer.width/u->scale);
     int vh = (int)((float)a->renderer.height/u->scale);
-    char buf[256];
-    OgWorld *w = a->session ? og_session_world(a->session) : NULL;
-
     if (!a->player_ready) {
         const char *s = a->session ? og_session_status(a->session) : "";
         ui_rect(u, vw/2-220, vh/2-40, 440, 80, 0x18332f, 235);
@@ -808,114 +777,6 @@ static void hud(App *a) {
         return;
     }
 
-    ClEntities *e = &a->entities;
-    for (uint32_t i = 0; i < e->count; i++) {
-        if (!(e->mask[i] & CL_COMP_CHARACTER)) continue;
-        OgVec3 p = e->position[i]; p.y += 2.05;
-        float x, y;
-        if (cl_renderer_project(&a->renderer, p, &x, &y)) {
-            int tx = (int)(x/u->scale), ty = (int)(y/u->scale);
-            int tw = ui_text_width(u, e->name[i], 1.5f);
-            ui_rect(u, tx-tw/2-4, ty-3, tw+8, 17, 0x10221f, 170);
-            ui_text(u, tx-tw/2, ty, e->name[i], 0xffffff, 1.5f);
-        }
-    }
-
-    if (a->settings.diagnostics) diagnostics(a);
-    else if (w) {
-        F("%s   %.0f, %.0f, %.0f", w->name, a->body.position.x, a->body.position.y, a->body.position.z);
-        int tw = ui_text_width(u, buf, 1.5f);
-        ui_rect(u, 8, 8, tw+16, 25, 0x102820, 180);
-        ui_text(u, 16, 15, buf, 0xfff1cc, 1.5f);
-    }
-
-    int cx = vw/2, cy = vh/2;
-    ui_rect(u, cx-7, cy-1, 15, 3, 0x10201c, 160);
-    ui_rect(u, cx-1, cy-7, 3, 15, 0x10201c, 160);
-    ui_rect(u, cx-6, cy, 13, 1, 0xffffff, 256);
-    ui_rect(u, cx, cy-6, 1, 13, 0xffffff, 256);
-
-    if (a->target.hit) {
-        const OgHit *h = &a->target;
-        const char *name = cl_material_name(h->material);
-        if (h->kind == OG_EDIT_OBJECT) {
-            switch (h->object.type) {
-            case OG_OBJ_TREE: name = "Tree"; break;
-            case OG_OBJ_ROCK: name = "Rock"; break;
-            case OG_OBJ_HOUSE: name = "House"; break;
-            case OG_OBJ_GRASS: name = "Vegetation"; break;
-            case OG_OBJ_FLOWER: name = "Flower"; break;
-            case OG_OBJ_FURNITURE: name = "Furniture"; break;
-            default: break;
-            }
-        }
-        name = ui_tr(u, name);
-        int tw = ui_text_width(u, name, 1.5f);
-        ui_text(u, cx-tw/2+1, cy+15, name, 0x10201c, 1.5f);
-        ui_text(u, cx-tw/2, cy+14, name, 0xffffff, 1.5f);
-    }
-
-    OgMember *m = NULL;
-    if (w) {
-        const OgIdentity *id = og_session_identity(a->session);
-        int i = id ? og_world_member(w, id->public_key) : -1;
-        if (i >= 0) m = &w->members[i];
-    }
-    int slots = 9;
-    int sw = OG_MIN(64, (vw-16)/slots);
-    int total = sw*slots;
-    int x0 = (vw-total)/2, y0 = vh-66;
-    int first = a->selected <= 9 ? 1 : a->selected-8;
-    for (int j = 0; j < slots; j++) {
-        int mat = first+j;
-        int x = x0+j*sw;
-        bool selected = mat == a->selected;
-        ui_rect(u, x, y0, sw-3, 56, selected ? 0xe6bd70 : 0x18332f, selected ? 256 : 210);
-        if (selected) ui_rect(u, x+2, y0+2, sw-7, 52, 0x365e50, 256);
-        ui_rect(u, x+sw/2-10, y0+12, 18, 18, a->assets.materials.items[mat].color, 256);
-        char key[4] = {(char)('1'+j), 0, 0, 0};
-        ui_text(u, x+5, y0+4, key, 0xdce6d9, 1);
-        F("%u", m ? (unsigned)m->inventory[mat] : 0);
-        int tw = ui_text_width(u, buf, 1.5f);
-        ui_text(u, x+(sw-3-tw)/2, y0+37, buf, 0xffffff, 1.5f);
-    }
-    F("%s", ui_tr(u, cl_material_name((unsigned)a->selected)));
-    int tw = ui_text_width(u, buf, 1.5f);
-    ui_rect(u, cx-tw/2-8, y0-24, tw+16, 20, 0x18332f, 190);
-    ui_text(u, cx-tw/2, y0-20, buf, 0xfff1cc, 1.5f);
-
-    char k1[32], k2[32], k3[32];
-    F("%s: inventory   %s: chat   %s: menu",
-      cl_key_name(a->settings.keys[CL_ACT_INVENTORY], k1, sizeof(k1)),
-      cl_key_name(a->settings.keys[CL_ACT_CHAT], k2, sizeof(k2)),
-      cl_key_name(a->settings.keys[CL_ACT_PAUSE], k3, sizeof(k3)));
-    tw = ui_text_width(u, buf, 1.25f);
-    if (vw > total + 20 && tw < vw-16) {
-        /* Place control hints at the upper right when they fit beside the world name. */
-        ui_rect(u, vw-tw-16, vh-91-20, tw+8, 0, 0, 0);
-    }
-    int hint_y = y0-44;
-    ui_text(u, vw-tw-10, hint_y, buf, 0x10201c, 1.25f);
-    ui_text(u, vw-tw-11, hint_y-1, buf, 0xffffff, 1.25f);
-
-    int chat_y = y0-48;
-    for (int i = 7; i >= 0; i--) {
-        if (!a->chat[i][0]) continue;
-        if (a->now-a->chat_time[i] > 15) continue;
-        int width = ui_text_width(u, a->chat[i], 1.5f);
-        ui_rect(u, 8, chat_y-3, OG_MIN(width+12, vw-16), 19, 0x102820, 190);
-        ui_text(u, 14, chat_y, a->chat[i], 0xffffff, 1.5f);
-        chat_y -= 21;
-    }
-    if (a->hosting || a->joined) {
-        OgSessionStats s;
-        memset(&s, 0, sizeof(s));
-        og_session_stats(a->session, &s);
-        F("Multiplayer - %u connected", s.connected_peers);
-        int width = ui_text_width(u, buf, 1.5f);
-        ui_rect(u, vw-width-24, 8, 16+width, 25, 0x18332f, 200);
-        ui_text(u, vw-width-16, 15, buf, 0xfff1cc, 1.5f);
-    }
 }
 
 void ui_draw(App *a) {
@@ -925,7 +786,14 @@ void ui_draw(App *a) {
     case SCR_MAIN: main_menu(a); break;
     case SCR_CREATE: create_menu(a); break;
     case SCR_LOAD: load_menu(a); break;
-    case SCR_PLAY: hud(a); break;
+    case SCR_PLAY:
+        if (!a->player_ready) hud(a);
+        else {
+            city_hud(a);
+            if (a->settings.diagnostics) diagnostics(a);
+        }
+        break;
+    case SCR_MAP: case SCR_PHONE: case SCR_DIALOGUE: city_menu(a); break;
     case SCR_PAUSE: pause_menu(a); break;
     case SCR_SETTINGS: settings_menu(a); break;
     case SCR_CONTROLS: controls_menu(a); break;
@@ -935,7 +803,7 @@ void ui_draw(App *a) {
     case SCR_UPDATES: updates_menu(a); break;
     case SCR_SAVES: saves_menu(a); break;
     case SCR_IDENTITY: identity_menu(a); break;
-    case SCR_INVENTORY: inventory_menu(a); break;
+    case SCR_INVENTORY: a->screen = SCR_PHONE; a->city.phone_tab = 3; city_menu(a); break;
     case SCR_CHAT: chat_menu(a); break;
     case SCR_CONFIRM: confirm_menu(a); break;
     }

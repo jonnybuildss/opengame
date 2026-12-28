@@ -42,27 +42,49 @@ Restoring over an existing identity requires `--force`.
 
 ## Controls
 
+The main menu's **Play** button creates a city automatically. **Continue** opens
+the most recently played world.
+
 | Action | Default |
 | --- | --- |
-| Move | W, A, S, D |
+| Walk / accelerate, brake and reverse | W, A, S, D |
 | Look | Mouse |
-| Jump / sprint | Space / Shift |
-| Dig, collect or remove | Left mouse or F |
-| Place selected material | Right mouse or G |
-| Pick targeted material | Middle mouse or C |
-| Select material | 1-9, mouse wheel, Q, R |
-| Inventory | E |
+| Jump / car handbrake | Space |
+| Sprint | Shift |
+| Talk, shop, deliver, rest | E |
+| Enter / exit car | F |
+| Switch third-person / first-person camera | V |
+| City map | M |
+| Phone | Tab or P |
 | Chat | T or Enter |
 | Diagnostics | F3 |
 | Save | F5 |
-| Return to spawn | H |
+| Return to starting point | H |
 | Fullscreen | F11 |
 | Pause | Escape |
 
-Keyboard bindings can be changed in Settings > Controls. Menus support mouse,
-arrow keys, Tab, Enter and Escape. Multiplayer authority may reject a return to
-spawn; the local game remains subject to the session's movement validation.
+Movement, interaction, vehicle, chat and other main controls can be changed in
+Settings > Controls. Menus support mouse, arrow keys, Tab, Enter and Escape.
 
+## City life
+
+Each world contains a continuous city of 64 blocks, 640 meters across, surrounded
+by countryside. The city has four-lane streets with parking lanes, sidewalks,
+apartments, offices, shops, cafes, restaurants and parks. Businesses and some
+apartment lobbies can be entered through their open doors.
+
+Players start with $150. Enter a business and talk to its shopkeeper to buy food,
+coffee or flowers. Food and coffee restore energy; flowers can be given to
+pedestrians. Complete deliveries to earn money. Accept deliveries from the phone,
+shopkeepers or pedestrians, then follow the yellow marker to the destination.
+Resting in an apartment lobby restores energy.
+
+The phone contains the map, contacts and chat, activities and belongings. Click
+the full map to set a waypoint. A full day and night cycle lasts 48 minutes.
+
+Up to 32 pedestrians and 16 traffic cars are simulated near each client. These
+ambient characters are local to each client; player characters and player-driven
+cars are replicated.
 ## Rendering and streaming
 
 The software renderer uses camera-relative coordinates, so large world
@@ -79,9 +101,10 @@ after 750 ms. Screenshot mode generates all required chunks immediately if the
 session has no result. Chunk meshes are cached and rebuilt only when relevant
 world edits or assets change. Chunks outside the render distance are unloaded.
 
-House walls, tree trunks, rocks and furniture use the collision boxes returned
-by `og_object_boxes`. Foliage, vegetation and decorative details do not add
-collision. The handcart near the starting settlement is scenery only.
+City buildings, furniture and street furniture use collision boxes derived from
+the same deterministic city layout used for rendering. Countryside tree trunks
+and rocks use `og_object_boxes`. Foliage and decorative details do not add
+collision.
 
 ## Data directory
 
@@ -212,4 +235,5 @@ performed in software.
 - Vegetation and other decorative geometry may differ from collision geometry.
 - The built-in bitmap font folds accented Latin characters to base letters;
   other scripts are displayed as question marks.
-- Vehicles, NPCs and other milestone 6 features are not implemented.
+- Ambient pedestrians and traffic are simulated locally and are not shared between players.
+- Each player retains one moved car; taking a different car returns the previous one to its original parking space.

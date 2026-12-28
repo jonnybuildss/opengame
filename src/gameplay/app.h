@@ -2,11 +2,13 @@
 #define OG_CLIENT_APP_H
 
 #include "og/client.h"
+#include "city_game.h"
 
 typedef enum {
     SCR_MAIN, SCR_CREATE, SCR_LOAD, SCR_PLAY, SCR_PAUSE, SCR_SETTINGS,
     SCR_CONTROLS, SCR_MULTIPLAYER, SCR_PLAYERS, SCR_RESOURCES, SCR_UPDATES,
-    SCR_SAVES, SCR_IDENTITY, SCR_INVENTORY, SCR_CHAT, SCR_CONFIRM
+    SCR_SAVES, SCR_IDENTITY, SCR_INVENTORY, SCR_CHAT, SCR_CONFIRM,
+    SCR_MAP, SCR_PHONE, SCR_DIALOGUE
 } AppScreen;
 
 typedef struct {
@@ -34,6 +36,9 @@ typedef struct {
     int screen; /* initial menu for screenshots */
     bool join_public, relay_server;
     int relay_clients, relay_bandwidth;
+    char preview[24];
+    float hour;
+    bool has_hour;
 } AppOptions;
 
 #define UI_MAX_WIDGETS 160
@@ -159,12 +164,28 @@ typedef struct {
 
     OgDiscovered discovered[OG_MAX_DISCOVERED];
     size_t discovered_count;
+    CityGame city;
 } App;
+
+/* City gameplay, ambient simulation and interfaces. */
+void city_reset(App *a);
+void city_free(App *a);
+void city_start(App *a);
+void city_tick(App *a, double dt);
+void city_camera(App *a, OgVec3 feet, ClCamera *cam);
+void city_render_entities(App *a, OgVec3 feet);
+void city_hud(App *a);
+void city_menu(App *a);
+bool city_input(App *a);
+float city_hour(App *a);
+OgMember *city_member(App *a);
+bool app_quick_play(App *a);
 
 /* UI primitives */
 const uint8_t *cl_font_glyph(unsigned c);
 const char *ui_tr(AppUI *ui, const char *text);
 void ui_rect(AppUI *ui, int x, int y, int w, int h, uint32_t color, unsigned alpha);
+void ui_round(AppUI *ui, int x, int y, int w, int h, int radius, uint32_t color, unsigned alpha);
 int ui_text_width(AppUI *ui, const char *text, float size);
 void ui_text(AppUI *ui, int x, int y, const char *text, uint32_t color, float size);
 void ui_begin(App *a);

@@ -1,4 +1,5 @@
 #include "delta.h"
+#include "og/city.h"
 
 OgWorld *og_world_new(void) {
     OgWorld *w = (OgWorld *)og_alloc(sizeof(OgWorld));
@@ -30,9 +31,10 @@ void og_member_encode(OgWriter *w, const OgMember *m) {
     og_put_f32(w, m->yaw); og_put_f32(w, m->pitch);
     og_put_u32(w, m->ip);
     og_put_u16(w, m->port);
+    og_life_encode(w, &m->life);
 }
 
-void og_member_decode(OgReader *r, OgMember *m) {
+static void og_member_decode_legacy(OgReader *r, OgMember *m) {
     memset(m, 0, sizeof(*m));
     og_get(r, m->key, 32);
     og_get_str(r, m->name, sizeof(m->name));
@@ -44,6 +46,12 @@ void og_member_decode(OgReader *r, OgMember *m) {
     m->yaw = og_get_f32(r); m->pitch = og_get_f32(r);
     m->ip = og_get_u32(r);
     m->port = og_get_u16(r);
+    og_life_init(&m->life);
+}
+
+void og_member_decode(OgReader *r, OgMember *m) {
+    og_member_decode_legacy(r, m);
+    og_life_decode(r, &m->life);
 }
 
 static bool same_member(const OgMember *a, const OgMember *b) {
@@ -52,7 +60,8 @@ static bool same_member(const OgMember *a, const OgMember *b) {
         a->x != b->x || a->y != b->y || a->z != b->z ||
         a->yaw != b->yaw || a->pitch != b->pitch || a->ip != b->ip || a->port != b->port)
         return false;
-    return memcmp(a->inventory, b->inventory, sizeof(a->inventory)) == 0;
+    return memcmp(a->inventory, b->inventory, sizeof(a->inventory)) == 0 &&
+           og_life_equal(&a->life, &b->life);
 }
 
 static bool same_edit(const OgEdit *a, const OgEdit *b) {
@@ -108,7 +117,7 @@ bool og_delta_encode(const OgWorld *a, const OgWorld *b, OgWriter *out, bool *ch
     if (edits || a->edit_count != b->edit_count) flags |= D_EDITS;
 
     if (changed) *changed = flags != 0;
-    og_put_u8(out, 1);
+    og_put_u8(out, 2);
     og_put_u16(out, flags);
     if (flags & D_ID) {
         og_put(out, b->id, 16); og_put_str(out, b->name); og_put_u64(out, b->seed);
@@ -199,7 +208,7 @@ bool og_delta_apply(OgWorld *w, const uint8_t *data, size_t len) {
     uint32_t removed_count = 0;
     bool rebuild = false;
 
-    if (version != 1 || (flags & ~511u)) goto fail;
+    if ((version != 1 && version != 2) || (flags & ~511u)) goto fail;
     if (flags & D_ID) {
         og_get(&r, w->id, 16); og_get_str(&r, w->name, sizeof(w->name)); w->seed = og_get_u64(&r);
     }
@@ -222,7 +231,10 @@ bool og_delta_apply(OgWorld *w, const uint8_t *data, size_t len) {
         for (int i = before->member_count; i < count; i++)
             if (!(mask & (1u << i))) goto fail;
         for (int i = 0; i < count; i++)
-            if (mask & (1u << i)) og_member_decode(&r, &w->members[i]);
+            if (mask & (1u << i)) {
+                if (version == 1) og_member_decode_legacy(&r, &w->members[i]);
+                else og_member_decode(&r, &w->members[i]);
+            }
         w->member_count = count;
     }
     if (flags & D_INVITES) {

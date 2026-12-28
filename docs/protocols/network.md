@@ -7,6 +7,9 @@ is decoded field by field.
 
 ## Handshake
 
+The current protocol is version 2 and requires content version 2. Earlier
+versions generated a different world and cannot join a city world.
+
 1. The initiator sends a 600-byte Hello containing a random connection identifier,
    supported protocol range, content version, Ed25519 identity, ephemeral X25519
    public key, world identifier, and connection purpose.
@@ -71,7 +74,10 @@ that detects a gap requests a complete snapshot.
 ## Movement
 
 The client submits a position and orientation. The coordinator checks speed,
-terrain height, and collisions along the path. Valid movement is distributed in
+terrain height, and collisions along the path. Walking movement is limited to
+12 meters per second. A player who has entered a car may move at up to
+36 meters per second, with bounded bursts; the car itself is limited to
+32 meters per second. Valid movement is distributed in
 unreliable snapshots to players within 160 meters. Snapshots encode small
 movements as centimeter deltas from an acknowledged baseline and periodically
 send absolute positions. Receivers interpolate remote players over 100

@@ -265,6 +265,7 @@ static OgWorld *new_world(void) {
 }
 
 static void reset_player(App *a) {
+    city_reset(a);
     a->player_ready = false;
     a->accumulator = 0;
     a->jump_queued = false;
@@ -292,7 +293,48 @@ static void attach_session(App *a, OgSession *s, OgPersistence *p, const char *r
         write_world_metadata(a, relative);
         a->metadata_written = true;
     }
+    {
+        char path[CL_PATH];
+        if (world_path(a, "last-world.txt", path))
+            og_file_write_atomic(path, relative, strlen(relative), false);
+    }
     app_screen(a, SCR_PLAY);
+}
+
+bool app_quick_play(App *a) {
+    if (a->session) return false;
+    app_refresh_worlds(a);
+    char path[CL_PATH];
+    uint8_t *data = NULL;
+    size_t len = 0;
+    if (world_path(a, "last-world.txt", path) && og_file_read(path, &data, &len, 95)) {
+        char last[96];
+        memcpy(last, data, len);
+        last[len] = 0;
+        og_free(data);
+        for (int i = 0; i < a->world_count; i++) {
+            if (!strcmp(a->worlds[i].dir, last)) {
+                char dir[96];
+                og_copy(dir, sizeof(dir), last);
+                if (app_load(a, dir)) return true;
+                break;
+            }
+        }
+    }
+    app_refresh_worlds(a);
+    for (int i = 0; i < a->world_count; i++) {
+        char dir[96];
+        og_copy(dir, sizeof(dir), a->worlds[i].dir);
+        if (app_load(a, dir)) return true;
+    }
+    if (a->world_count > 0) {
+        /* Preserve existing saves if none could be opened. */
+        app_notice(a, "Could not open a saved world. Use Create world to start a new city.");
+        return false;
+    }
+    uint64_t seed = 0;
+    if (!og_random(&seed, sizeof(seed))) seed = 42;
+    return app_create(a, "My City", seed);
 }
 
 static bool unique_world_name(App *a, const char *name) {
@@ -444,12 +486,27 @@ bool app_host(App *a) {
 }
 
 static void submit_position(App *a) {
+    if (a->city.returning) {
+        OgMember *m = city_member(a);
+        OgWorld *w = a->session ? og_session_world(a->session) : NULL;
+        if (m && w) {
+            OgVec3 p = og_city_safe_position(w, og_world_spawn(w));
+            if (hypot(m->x - p.x, m->z - p.z) > 1.0 && a->city.return_time < 3.0) return;
+        }
+        a->city.returning = false;
+    }
     if (a->session && a->player_ready && !a->opt.dedicated)
-        og_session_move(a->session, a->body.position, a->yaw, a->pitch);
+        og_session_move(a->session, a->body.position,
+                        a->city.driving ? a->city.car_yaw : a->city.body_yaw, a->pitch);
 }
 
 bool app_save(App *a) {
     if (!a->session) return true;
+    if (a->city.preview_saved) {
+        /* Screenshot previews do not change the saved player. */
+        a->last_save = og_time();
+        return true;
+    }
     submit_position(a);
     OgSessionStats stats;
     memset(&stats, 0, sizeof(stats));
@@ -474,6 +531,16 @@ bool app_save(App *a) {
 
 bool app_close_world(App *a) {
     if (!a->session) return true;
+    if (a->city.preview_saved) {
+        OgMember *m = city_member(a);
+        if (m) {
+            *m = a->city.preview_original;
+            a->body.position = (OgVec3){m->x, m->y, m->z};
+            a->previous_position = a->body.position;
+        }
+        a->city.preview_saved = false;
+        a->city.driving = m ? m->life.driving != 0 : false;
+    }
     OgSessionStats stats;
     memset(&stats, 0, sizeof(stats));
     og_session_stats(a->session, &stats);
@@ -682,6 +749,10 @@ static OgMember *local_member(App *a) {
 void app_respawn(App *a) {
     OgWorld *w = a->session ? og_session_world(a->session) : NULL;
     if (!w) return;
+    if (a->city.driving) {
+        app_notice(a, "Get out of the car before returning to the starting point.");
+        return;
+    }
     OgVec3 p = og_world_spawn(w);
     /* Search nearby positions if the spawn point has been built over. */
     if (og_body_blocked(w, p, .3, 1.75)) {
@@ -694,8 +765,18 @@ void app_respawn(App *a) {
                     if (!og_body_blocked(w, q, .3, 1.75)) { p = q; found = true; break; }
                 }
     }
+    p = og_city_safe_position(w, og_world_spawn(w));
+    OgAction act;
+    memset(&act, 0, sizeof(act));
+    act.type = OG_ACT_RETURN_HOME;
+    if (!og_session_action(a->session, &act)) {
+        app_notice(a, "Could not return to the starting point.");
+        return;
+    }
     og_body_init(&a->body, p);
     a->previous_position = p;
+    a->city.returning = true;
+    a->city.return_time = 0;
 }
 
 static void initialize_player(App *a) {
@@ -708,25 +789,66 @@ static void initialize_player(App *a) {
     if (!w) return;
     OgMember *m = local_member(a);
     if (!m) return;
-    OgVec3 p = {m->x, m->y, m->z};
-    if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z) ||
-        og_body_blocked(w, p, .3, 1.75)) {
-        app_respawn(a);
-    } else {
-        double ground = og_world_height(w, p.x, p.z);
-        if (p.y < ground) p.y = ground;
-        og_body_init(&a->body, p);
-        a->previous_position = p;
-    }
+    OgVec3 p = og_city_safe_position(w, (OgVec3){m->x, m->y, m->z});
+    if (m->life.driving) p = (OgVec3){m->x, m->y, m->z};
+    og_body_init(&a->body, p);
+    a->previous_position = p;
     a->yaw = m->yaw;
     a->pitch = m->pitch;
     if (w->tick == 0 && a->yaw == 0 && a->pitch == 0) {
-        a->yaw = .785398f;
-        a->pitch = -.06f;
+        a->yaw = -.20f;
+        a->pitch = -.08f;
     }
     if (a->opt.has_yaw) { a->yaw = a->opt.yaw; a->opt.has_yaw = false; }
     if (a->opt.has_pitch) { a->pitch = a->opt.pitch; a->opt.has_pitch = false; }
+    if (a->opt.screenshot[0]) {
+        const char *view = a->opt.preview;
+        if (view[0]) {
+            a->city.preview_saved = true;
+            a->city.preview_original = *m;
+        }
+        OgVec3 q = a->body.position;
+        bool move = true;
+        if (!strcmp(view, "street")) {
+            q = (OgVec3){5.5, 8, 12.0};
+            a->yaw = -.10f;
+        } else if (!strcmp(view, "interior")) {
+            OgBuilding b;
+            if (og_city_building(w->seed, 0, 0, 0, &b)) {
+                q = og_city_point(&b, -0.5, 4.5);
+                a->yaw = og_city_inward_yaw(&b);
+            }
+        } else if (!strcmp(view, "park")) {
+            q = (OgVec3){120, 8, 20};
+            a->yaw = 0;
+        } else if (!strcmp(view, "countryside")) {
+            q = (OgVec3){0, 0, 355};
+            a->yaw = 3.14159265f;
+        } else if (!strcmp(view, "drive")) {
+            OgCar car;
+            if (og_city_parked_car(w->seed, 0, 0, 0, &car)) {
+                m->life.has_car = 1; m->life.driving = 1;
+                m->life.car_x = 0; m->life.car_z = 0; m->life.car_slot = 0;
+                q = (OgVec3){-1.85, 8, 30};
+                a->yaw = 0;
+                m->x = q.x; m->y = q.y; m->z = q.z; m->yaw = 0;
+            }
+        } else move = false;
+        if (move) {
+            q.y = og_world_height(w, q.x, q.z);
+            og_body_init(&a->body, q);
+            a->previous_position = q;
+            a->pitch = -.08f;
+        }
+        if (a->opt.has_yaw) { a->yaw = a->opt.yaw; }
+        if (a->opt.has_pitch) { a->pitch = a->opt.pitch; }
+        if (!strcmp(view, "map")) app_screen(a, SCR_MAP);
+        if (!strcmp(view, "phone")) app_screen(a, SCR_PHONE);
+        a->city.has_hour_override = a->opt.has_hour;
+        a->city.hour_override = a->opt.hour;
+    }
     a->player_ready = true;
+    city_start(a);
     if (!a->metadata_written) {
         write_world_metadata(a, a->current_world);
         a->metadata_written = true;
@@ -906,44 +1028,75 @@ void app_tick(App *a, double dt) {
     initialize_player(a);
     if (a->player_ready && !a->opt.dedicated) {
         OgWorld *w = og_session_world(a->session);
-        double forward = 0, side = 0;
-        bool jump = false;
-        if (a->screen == SCR_PLAY && (a->ui.in.focused || !a->window)) {
-            forward = (held(a, CL_ACT_FORWARD) ? 1 : 0) - (held(a, CL_ACT_BACK) ? 1 : 0);
-            side = (held(a, CL_ACT_RIGHT) ? 1 : 0) - (held(a, CL_ACT_LEFT) ? 1 : 0);
-            jump = held(a, CL_ACT_JUMP) || a->jump_queued;
+        OgMember *m = local_member(a);
+        bool driving = a->city.driving || (m && m->life.driving);
+        if (driving) {
+            a->previous_position = a->body.position;
+            a->jump_queued = false;
+            city_tick(a, dt);
+            submit_position(a);
+        } else {
+            double forward = 0, side = 0;
+            bool jump = false;
+            if (a->screen == SCR_PLAY && (a->ui.in.focused || !a->window)) {
+                forward = (held(a, CL_ACT_FORWARD) ? 1 : 0) - (held(a, CL_ACT_BACK) ? 1 : 0);
+                side = (held(a, CL_ACT_RIGHT) ? 1 : 0) - (held(a, CL_ACT_LEFT) ? 1 : 0);
+                jump = held(a, CL_ACT_JUMP) || a->jump_queued;
+            }
+            a->jump_queued = false;
+            double len = sqrt(forward*forward + side*side);
+            if (len > 0) { forward /= len; side /= len; }
+            bool sprint = held(a, CL_ACT_SPRINT) && (!m || m->life.energy > 0);
+            double speed = sprint ? 7.0 : 3.6;
+            bool swimming = a->body.position.y < -.3;
+            if (swimming) speed *= .65;
+            double fx = sin(a->yaw), fz = cos(a->yaw);
+            double rx = -cos(a->yaw), rz = sin(a->yaw);
+            double mx = (fx*forward + rx*side) * speed;
+            double mz = (fz*forward + rz*side) * speed;
+            a->previous_position = a->body.position;
+            bool was_grounded = a->body.grounded;
+            double fall = a->body.velocity.y;
+            if (w) og_body_step(w, &a->body, mx, mz, jump, dt);
+            if (swimming && jump && a->body.position.y < .1)
+                a->body.velocity.y = OG_MAX(a->body.velocity.y, 4.0);
+            if (jump && was_grounded && !a->body.grounded)
+                cl_audio_play(&a->audio, CL_SND_JUMP, .55f, 0);
+            if (!was_grounded && a->body.grounded && fall < -5)
+                cl_audio_play(&a->audio, CL_SND_LAND, .55f, 0);
+            double dx = a->body.position.x - a->previous_position.x;
+            double dz = a->body.position.z - a->previous_position.z;
+            if (a->body.grounded) {
+                a->step_distance += sqrt(dx*dx + dz*dz);
+                if (a->step_distance > 1.8) {
+                    a->step_distance = 0;
+                    cl_audio_play(&a->audio, CL_SND_STEP, .4f, 0);
+                }
+            }
+            city_tick(a, dt);
+            submit_position(a);
         }
-        a->jump_queued = false;
-        double len = sqrt(forward*forward + side*side);
-        if (len > 0) { forward /= len; side /= len; }
-        double speed = held(a, CL_ACT_SPRINT) ? 7.0 : 4.2;
-        bool swimming = a->body.position.y < -.3;
-        if (swimming) speed *= .65;
-        double fx = sin(a->yaw), fz = cos(a->yaw);
-        double rx = -cos(a->yaw), rz = sin(a->yaw);
-        double mx = (fx*forward + rx*side) * speed;
-        double mz = (fz*forward + rz*side) * speed;
-        a->previous_position = a->body.position;
-        bool was_grounded = a->body.grounded;
-        double fall = a->body.velocity.y;
-        if (w) og_body_step(w, &a->body, mx, mz, jump, dt);
-        if (swimming && jump && a->body.position.y < .1) {
-            a->body.velocity.y = OG_MAX(a->body.velocity.y, 4.0);
-        }
-        if (jump && was_grounded && !a->body.grounded)
-            cl_audio_play(&a->audio, CL_SND_JUMP, .55f, 0);
-        if (!was_grounded && a->body.grounded && fall < -5)
-            cl_audio_play(&a->audio, CL_SND_LAND, .55f, 0);
-        double dx = a->body.position.x - a->previous_position.x;
-        double dz = a->body.position.z - a->previous_position.z;
-        if (a->body.grounded) {
-            a->step_distance += sqrt(dx*dx + dz*dz);
-            if (a->step_distance > 1.8) {
-                a->step_distance = 0;
-                cl_audio_play(&a->audio, CL_SND_STEP, .4f, 0);
+    }
+    if (a->city.returning) a->city.return_time += dt;
+    if (a->player_ready && !a->opt.dedicated && !a->city.pending_vehicle && !a->city.returning) {
+        /* Recover if the authority rejected movement, without fighting normal
+         * network latency. */
+        OgMember *m = local_member(a);
+        if (m) {
+            double dx = m->x - a->body.position.x, dy = m->y - a->body.position.y;
+            double dz = m->z - a->body.position.z;
+            double error = sqrt(dx * dx + dy * dy + dz * dz);
+            if (error > (a->city.driving ? 8.0 : 4.0)) a->city.correction_time += dt;
+            else a->city.correction_time = 0;
+            if (a->city.correction_time > .5) {
+                OgVec3 p = {m->x, m->y, m->z};
+                og_body_init(&a->body, p);
+                a->previous_position = p;
+                a->city.car_speed = 0;
+                if (a->city.driving) a->city.car_yaw = m->yaw;
+                a->city.correction_time = 0;
             }
         }
-        submit_position(a);
     }
     sync_entities(a, dt);
     a->ticks++;
@@ -955,18 +1108,18 @@ void app_render(App *a, double alpha) {
     OgWorld *w = a->session ? og_session_world(a->session) : NULL;
     if (w && a->player_ready) {
         alpha = OG_CLAMP(alpha, 0, 1);
+        OgVec3 feet = {
+            a->previous_position.x + (a->body.position.x-a->previous_position.x)*alpha,
+            a->previous_position.y + (a->body.position.y-a->previous_position.y)*alpha,
+            a->previous_position.z + (a->body.position.z-a->previous_position.z)*alpha
+        };
         ClCamera cam;
-        cam.position.x = a->previous_position.x + (a->body.position.x-a->previous_position.x)*alpha;
-        cam.position.y = a->previous_position.y + (a->body.position.y-a->previous_position.y)*alpha;
-        cam.position.z = a->previous_position.z + (a->body.position.z-a->previous_position.z)*alpha;
-        cam.position.y += 1.6;
-        if (a->settings.head_bob && a->body.grounded) {
-            double vx = a->body.velocity.x, vz = a->body.velocity.z;
-            if (vx*vx + vz*vz > .1)
-                cam.position.y += sin(a->step_distance / 1.8 * 3.141592653589793) * .025;
-        }
-        cam.yaw = a->yaw; cam.pitch = a->pitch;
-        cam.fov = (float)a->settings.fov;
+        city_camera(a, feet, &cam);
+        float hour = city_hour(a);
+        if (hour >= 7 && hour < 18) r->night = 0;
+        else if (hour >= 18 && hour < 20) r->night = (hour-18)/2;
+        else if (hour >= 5 && hour < 7) r->night = 1-(hour-5)/2;
+        else r->night = 1;
         float distance = (float)(a->settings.render_distance * 16 + 8);
         cl_renderer_begin(r, &cam, distance, a->now);
         if (cam.position.y < 0) {
@@ -983,35 +1136,33 @@ void app_render(App *a, double alpha) {
                     cl_renderer_mesh(r, &c->mesh, offset, 0, &a->assets.materials, pass == 1);
                 }
             }
-            if (pass == 0) {
-                ClEntities *e = &a->entities;
-                uint64_t visible[CL_MAX_ENTITIES];
-                size_t n = cl_entities_query(e, cam.position, distance, CL_COMP_CHARACTER,
-                                             visible, CL_MAX_ENTITIES);
-                for (size_t j = 0; j < n; j++) {
-                    int i = cl_entity_find(e, visible[j]);
-                    if (i < 0) continue;
-                    cl_build_character(&a->character, (uint32_t)e->id[i], e->animation[i]);
-                    cl_renderer_mesh(r, &a->character, e->position[i], e->yaw[i], &a->assets.materials, false);
-                }
-            }
+            if (pass == 0) city_render_entities(a, feet);
         }
         cl_renderer_end(r);
     } else {
-        /* Menu backdrop: a stylized landscape drawn with layered silhouettes. */
+        /* Menu backdrop: an original city skyline at dusk. */
         for (int y = 0; y < r->height; y++) {
             float t = (float)y / (float)r->height;
             for (int x = 0; x < r->width; x++) {
                 float u = (float)x / (float)r->width;
-                uint32_t color;
-                int rr = (int)(112 + 85*t), gg = (int)(166 + 55*t), bb = (int)(190 + 32*t);
-                color = ((uint32_t)rr << 16) | ((uint32_t)gg << 8) | (uint32_t)bb;
-                float h1 = .43f + .10f*sinf(u*7.0f + .5f) + .06f*sinf(u*15.0f);
-                float h2 = .57f + .08f*sinf(u*5.0f + 2.0f) + .04f*cosf(u*12.0f);
-                float h3 = .72f + .07f*cosf(u*6.0f + .3f) + .03f*sinf(u*17.0f);
-                if (t > h1) color = 0x8eafa5;
-                if (t > h2) color = 0x648f79;
-                if (t > h3) color = 0x3e705b;
+                int rr = (int)(30 + 190*t), gg = (int)(55 + 120*t), bb = (int)(100 + 65*t);
+                uint32_t color = ((uint32_t)rr << 16) | ((uint32_t)gg << 8) | (uint32_t)bb;
+                int col = (int)(u * 28);
+                uint64_t h = og_mix64((uint64_t)col + 71);
+                float top = .25f + (float)(h % 100) / 300.0f;
+                if (t > top) {
+                    color = 0x52677e;
+                    if ((x / 5) % 3 == 0 && (y / 7) % 3 == 0) color = 0x71869a;
+                }
+                int front = (int)(u * 19 + .4f);
+                uint64_t q = og_mix64((uint64_t)front + 191);
+                float top2 = .48f + (float)(q % 100) / 350.0f;
+                if (t > top2) {
+                    color = 0x29394d;
+                    if ((x % 12) > 4 && (x % 12) < 8 && (y % 14) > 4 && (y % 14) < 9)
+                        color = ((x/12 + y/14 + front) % 3 == 0) ? 0xd8bd86 : 0x3b5068;
+                }
+                if (t > .88f) color = 0x202a36;
                 r->pixels[(size_t)y*(size_t)r->width + (size_t)x] = color;
             }
         }

@@ -116,7 +116,7 @@ static void test_basic(void) {
     OgSession *h = sessions[0];
 
     /* Local actions use the same simulation before hosting starts. */
-    OgAction place = action(OG_ACT_PLACE, 2, 8, 0);
+    OgAction place = action(OG_ACT_PLACE, 14, 8, 18);
     place.material = OG_MAT_WOOD;
     CHECK(og_session_action(h, &place));
     CHECK(h->world->members[0].inventory[OG_MAT_WOOD] == 31);
@@ -150,7 +150,7 @@ static void test_basic(void) {
 
     int bi = member(h, &b), ci = member(h, &c);
     CHECK(bi >= 0 && ci >= 0);
-    CHECK(block_is(p, 2, 8, 0, OG_MAT_WOOD));
+    CHECK(block_is(p, 14, 8, 18, OG_MAT_WOOD));
 
     /* Movement and rejection of teleporting and collisions. */
     OgVec3 start = {p->world->members[bi].x, p->world->members[bi].y, p->world->members[bi].z};
@@ -167,54 +167,61 @@ static void test_basic(void) {
     pump(0.2);
     CHECK(fabs(h->world->members[bi].x - start.x) < 0.02);
 
-    OgVec3 inside = {2.5, 8, 0.5};
+    OgVec3 inside = {14.5, 8, 18.5};
     og_session_move(p, inside, 0, 0);
     pump(0.2);
     CHECK(!og_body_blocked(h->world, (OgVec3){h->world->members[bi].x,
           h->world->members[bi].y, h->world->members[bi].z}, .3, 1.75));
 
     /* Client placement, ownership, transfer, digging, and collecting. */
-    OgAction bp = action(OG_ACT_PLACE, 0, 8, 2);
+    OgAction bp = action(OG_ACT_PLACE, 12, 8, 20);
     bp.material = OG_MAT_STONE;
     CHECK(og_session_action(p, &bp));
-    BlockWait bw = {q, 0, 8, 2, OG_MAT_STONE};
+    BlockWait bw = {q, 12, 8, 20, OG_MAT_STONE};
     CHECK(wait_for(wait_block, &bw, 3));
 
-    OgAction visitor = action(OG_ACT_PLACE, -1, 8, 0);
+    OgAction visitor = action(OG_ACT_PLACE, 11, 8, 18);
     visitor.material = OG_MAT_WOOD;
     CHECK(!og_session_action(q, &visitor));
 
-    OgAction remove = action(OG_ACT_REMOVE, 0, 8, 2);
+    OgAction remove = action(OG_ACT_REMOVE, 12, 8, 20);
     /* Alice is owner and may remove Bob's block; Bob cannot remove Alice's. */
-    OgAction steal = action(OG_ACT_REMOVE, 2, 8, 0);
+    OgAction steal = action(OG_ACT_REMOVE, 14, 8, 18);
     CHECK(!og_session_action(p, &steal));
 
-    OgAction own = action(OG_ACT_GIVE_OWNERSHIP, 0, 8, 2);
+    OgAction own = action(OG_ACT_GIVE_OWNERSHIP, 12, 8, 20);
     memcpy(own.target, a.public_key, 32);
     CHECK(og_session_action(p, &own));
     pump(0.2);
-    const OgEdit *e = og_world_edit(h->world, OG_EDIT_BLOCK, 0, 8, 2);
+    const OgEdit *e = og_world_edit(h->world, OG_EDIT_BLOCK, 12, 8, 20);
     CHECK(e && e->owner == 0);
 
     CHECK(og_session_action(h, &remove));
     pump(0.2);
-    CHECK(block_is(p, 0, 8, 2, OG_MAT_AIR));
+    CHECK(block_is(p, 12, 8, 20, OG_MAT_AIR));
 
-    OgAction dig = action(OG_ACT_DIG, -1, 0, 1);
+    OgAction dig = action(OG_ACT_DIG, 11, 0, 19);
     CHECK(og_session_action(p, &dig));
     pump(0.2);
-    e = og_world_edit(h->world, OG_EDIT_TERRAIN, -1, 0, 1);
+    e = og_world_edit(h->world, OG_EDIT_TERRAIN, 11, 0, 19);
     CHECK(e && e->height == 7);
 
-    /* Find a nearby collectible procedural object. */
+    /* Find a collectible procedural object in the surrounding countryside. */
     OgTerrain terrain;
     bool collected = false;
-    for (int cx = -1; cx <= 1 && !collected; cx++) {
+    for (int cx = 22; cx <= 24 && !collected; cx++) {
         for (int cz = -1; cz <= 1 && !collected; cz++) {
             og_generate_terrain(&terrain, h->world->seed, cx, cz);
             for (int i = 0; i < terrain.object_count && !collected; i++) {
                 OgObject *o = &terrain.objects[i];
                 if (o->type == OG_OBJ_HOUSE) continue;
+                /* Set up the host near the countryside object for this collection test. */
+                OgMember *host = &h->world->members[0];
+                host->x = o->x + .5; host->z = o->z + 2.5;
+                host->y = og_world_height(h->world, host->x, host->z);
+                h->replicated->members[0].x = host->x;
+                h->replicated->members[0].y = host->y;
+                h->replicated->members[0].z = host->z;
                 /* Move the host toward the object in validated steps. */
                 OgMember *m = &h->world->members[0];
                 for (int step = 0; step < 200; step++) {
@@ -242,7 +249,7 @@ static void test_basic(void) {
     }
     CHECK(collected);
 
-    OgAction transfer = action(OG_ACT_TRANSFER, 0, 0, 0);
+    OgAction transfer = action(OG_ACT_TRANSFER, 12, 0, 18);
     transfer.material = OG_MAT_BRICK;
     transfer.amount = 3;
     memcpy(transfer.target, c.public_key, 32);
@@ -251,7 +258,7 @@ static void test_basic(void) {
     pump(0.2);
     CHECK(h->world->members[ci].inventory[OG_MAT_BRICK] == before + 3);
 
-    OgAction chat = action(OG_ACT_CHAT, 0, 0, 0);
+    OgAction chat = action(OG_ACT_CHAT, 12, 0, 18);
     og_copy(chat.text, sizeof(chat.text), "Hello everyone");
     CHECK(og_session_action(p, &chat));
     pump(0.2);
@@ -297,7 +304,7 @@ static void test_basic(void) {
     CHECK(!memcmp(og_session_identity(p)->public_key, b2.public_key, 32));
 
     /* Ban Carol. */
-    OgAction ban = action(OG_ACT_BAN, 0, 0, 0);
+    OgAction ban = action(OG_ACT_BAN, 12, 0, 18);
     memcpy(ban.target, c.public_key, 32);
     CHECK(og_session_action(h, &ban));
     pump(0.3);
@@ -342,10 +349,10 @@ static void test_migration(bool graceful) {
     og_session_set_contribution(sessions[1], &contribution);
     CHECK(sessions[1]->persistence != NULL);
 
-    OgAction place = action(OG_ACT_PLACE, 1, 8, 1);
+    OgAction place = action(OG_ACT_PLACE, 13, 8, 19);
     place.material = OG_MAT_BRICK;
     CHECK(og_session_action(sessions[0], &place));
-    BlockWait bw = {sessions[2], 1, 8, 1, OG_MAT_BRICK};
+    BlockWait bw = {sessions[2], 13, 8, 19, OG_MAT_BRICK};
     CHECK(wait_for(wait_block, &bw, 3));
     pump(0.2);
 
@@ -374,11 +381,11 @@ static void test_migration(bool graceful) {
     } else {
         OgSession *host = stats(sessions[1]).coordinator ? sessions[1] : sessions[2];
         OgSession *client = host == sessions[1] ? sessions[2] : sessions[1];
-        CHECK(block_is(host, 1, 8, 1, OG_MAT_BRICK));
-        OgAction next = action(OG_ACT_PLACE, -1, 8, 1);
+        CHECK(block_is(host, 13, 8, 19, OG_MAT_BRICK));
+        OgAction next = action(OG_ACT_PLACE, 11, 8, 19);
         next.material = OG_MAT_WOOD;
         CHECK(og_session_action(client, &next));
-        BlockWait next_wait = {host, -1, 8, 1, OG_MAT_WOOD};
+        BlockWait next_wait = {host, 11, 8, 19, OG_MAT_WOOD};
         CHECK(wait_for(wait_block, &next_wait, 3));
     }
 
@@ -462,19 +469,19 @@ static void test_transport(void) {
     p.tamper = 4;
     p.dropped = 0;
 
-    OgAction place = action(OG_ACT_PLACE, 1, 8, 0);
+    OgAction place = action(OG_ACT_PLACE, 13, 8, 18);
     place.material = OG_MAT_WOOD;
     CHECK(og_session_action(sessions[0], &place));
     proxy_pump(&p, 1.5);
     CHECK(stats(sessions[0]).packets_rejected + stats(sessions[1]).packets_rejected > rejected);
-    CHECK(block_is(sessions[1], 1, 8, 0, OG_MAT_WOOD));
+    CHECK(block_is(sessions[1], 13, 8, 18, OG_MAT_WOOD));
 
     p.replay = 3;
     p.dropped = 2;
-    place.x = -1;
+    place.x = 11;
     CHECK(og_session_action(sessions[0], &place));
     proxy_pump(&p, 1.5);
-    CHECK(block_is(sessions[1], -1, 8, 0, OG_MAT_WOOD));
+    CHECK(block_is(sessions[1], 11, 8, 18, OG_MAT_WOOD));
 
     CHECK(net_negotiate(1, 3, 2, 4) == 3);
     CHECK(net_negotiate(1, 1, 2, 3) == 0);
@@ -591,7 +598,7 @@ static void test_discovery(void) {
     if (d) n = og_discovery_list(d, list, OG_MAX_DISCOVERED);
     CHECK(n == 0);
 
-    OgAction access = action(OG_ACT_SET_ACCESS, 0, 0, 0);
+    OgAction access = action(OG_ACT_SET_ACCESS, 12, 0, 18);
     access.amount = OG_ACCESS_PUBLIC;
     CHECK(og_session_action(sessions[0], &access));
     sessions[0]->last_announce = 0;
@@ -625,12 +632,12 @@ static void test_quorum(void) {
     CHECK(og_session_set_quorum(sessions[0], true));
     pump(0.3);
 
-    OgAction place = action(OG_ACT_PLACE, 1, 8, 0);
+    OgAction place = action(OG_ACT_PLACE, 13, 8, 18);
     place.material = OG_MAT_WOOD;
     CHECK(og_session_action(sessions[0], &place));
-    place.x = -1;
+    place.x = 11;
     CHECK(og_session_action(sessions[0], &place));
-    BlockWait bw = {sessions[2], -1, 8, 0, OG_MAT_WOOD};
+    BlockWait bw = {sessions[2], 11, 8, 18, OG_MAT_WOOD};
     CHECK(wait_for(wait_block, &bw, 3));
 
     /* Isolate the coordinator from both other members. */
@@ -641,7 +648,7 @@ static void test_quorum(void) {
     }
     pump(0.1);
     CHECK(!stats(h).writable);
-    place.x = 1; place.z = 1;
+    place.x = 13; place.z = 19;
     CHECK(!og_session_action(h, &place));
 
     destroy(1);

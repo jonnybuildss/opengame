@@ -8,6 +8,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+# Embed the MSVC runtime so players can run the executable without installing it.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 option(OG_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(OG_BUILD_TESTS "Build tests and benchmarks" ON)
 option(OG_WERROR "Treat compiler warnings as errors" OFF)
@@ -84,6 +87,32 @@ og_harden(og_engine)
 add_executable(opengame src/gameplay/main.c)
 target_link_libraries(opengame PRIVATE og_engine)
 og_harden(opengame)
+if(WIN32)
+  set_target_properties(opengame PROPERTIES WIN32_EXECUTABLE TRUE)
+  if(MSVC)
+    target_link_options(opengame PRIVATE /ENTRY:mainCRTStartup)
+  else()
+    target_link_options(opengame PRIVATE -mwindows)
+  endif()
+endif()
+
+if(WIN32)
+  set(OG_PACKAGE_PLATFORM windows)
+elseif(APPLE)
+  set(OG_PACKAGE_PLATFORM macos)
+else()
+  set(OG_PACKAGE_PLATFORM linux)
+endif()
+add_custom_target(package-game
+  COMMAND ${CMAKE_COMMAND}
+    "-DBINARY=$<TARGET_FILE:opengame>"
+    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/packages"
+    "-DPLATFORM=${OG_PACKAGE_PLATFORM}"
+    "-DVERSION=0.1.0"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/package.cmake"
+  DEPENDS opengame
+  VERBATIM)
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/CMakeLists.txt")
   add_subdirectory(tools)

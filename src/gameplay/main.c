@@ -1,10 +1,92 @@
 #include "runtime.h"
-int main(int argc, char **argv) {
+#include <stdarg.h>
+
+static char last_error[768];
+static bool graphical_run = true;
+
+static void report_error(const char *format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    vsnprintf(last_error, sizeof(last_error), format, ap);
+    va_end(ap);
+    fputs(last_error, stderr);
+}
+
+static void draw_text(uint32_t *pixels, int width, int height, int x, int y,
+                      const char *text, size_t len, int scale, uint32_t color) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if ((c & 0xc0) == 0x80) continue;
+        const uint8_t *glyph = cl_font_glyph(c < 128 ? c : '?');
+        for (int row = 0; row < 7; row++)
+            for (int col = 0; col < 5; col++)
+                if (glyph[row] & (1u << (4 - col)))
+                    for (int dy = 0; dy < scale; dy++)
+                        for (int dx = 0; dx < scale; dx++) {
+                            int px = x + col * scale + dx, py = y + row * scale + dy;
+                            if (px >= 0 && px < width && py >= 0 && py < height)
+                                pixels[(size_t)py * width + (size_t)px] = color;
+                        }
+        x += 6 * scale;
+    }
+}
+
+static void show_error(void) {
+    const int width = 720, height = 320;
+    char message[1400], dir[CL_PATH], path[CL_PATH];
+    const char *error = last_error[0] ? last_error : "OpenGame could not start or continue.\n";
+    snprintf(message, sizeof(message), "%s", error);
+    if (og_data_dir(dir, sizeof(dir)) && og_mkdirs(dir) &&
+        og_path(path, sizeof(path), dir, "last-error.txt"))
+        og_file_write_atomic(path, error, strlen(error), true);
+
+    OgWindow *window = og_window_create("OpenGame - Error", width, height);
+    if (!window) return;
+    uint32_t *pixels = (uint32_t *)malloc((size_t)width * height * sizeof(uint32_t));
+    if (!pixels) { og_window_destroy(window); return; }
+    for (int i = 0; i < width * height; i++) pixels[i] = 0x18332f;
+    const char *title = "OpenGame encountered a problem";
+    draw_text(pixels, width, height, 24, 24, title, strlen(title), 2, 0xfff1cc);
+
+    int y = 70;
+    const char *p = message;
+    while (*p && y < height - 55) {
+        size_t n = 0;
+        while (p[n] && p[n] != '\n' && n < 56) n++;
+        size_t consumed = n;
+        if (p[n] && p[n] != '\n') {
+            size_t space = n;
+            while (space > 0 && p[space] != ' ') space--;
+            if (space > 0) { n = space; consumed = space + 1; }
+        }
+        draw_text(pixels, width, height, 24, y, p, n, 2, 0xffffff);
+        p += consumed;
+        if (*p == '\n') p++;
+        y += 23;
+    }
+    const char *close = "Press Enter or Escape to close.";
+    draw_text(pixels, width, height, 24, height - 36, close, strlen(close), 1, 0xc5d9c9);
+
+    OgInput input;
+    memset(&input, 0, sizeof(input));
+    for (;;) {
+        og_window_poll(window, &input);
+        if (input.quit || input.pressed[OG_KEY_ESCAPE] || input.pressed[OG_KEY_ENTER] ||
+            input.mouse_pressed[0]) break;
+        og_window_present(window, pixels, width, height);
+        og_sleep_ms(30);
+    }
+    free(pixels);
+    og_window_destroy(window);
+}
+
+static int game_main(int argc, char **argv) {
     AppOptions *options = (AppOptions *)calloc(1, sizeof(AppOptions));
     if (!options) return 1;
     char error[256];
     if (!cli_parse(options, argc, argv, error, sizeof(error))) {
-        fprintf(stderr, "%s\nUse --help for usage.\n", error);
+        report_error("%s\nUse --help for usage.\n", error);
+        graphical_run = false;
         free(options);
         return 2;
     }
@@ -15,6 +97,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    graphical_run = !options->headless && !options->relay_server && !options->screenshot[0];
     App *a = (App *)og_calloc(1, sizeof(App));
     if (!a) { free(options); return 1; }
     a->opt = *options;
@@ -43,7 +126,7 @@ int main(int argc, char **argv) {
     } else if (!og_data_dir(a->data_dir, sizeof(a->data_dir))) goto fail;
 
     if (!og_mkdirs(a->data_dir)) {
-        fprintf(stderr, "Could not create data directory: %s\n", a->data_dir);
+        report_error("Could not create data directory: %s\n", a->data_dir);
         goto fail;
     }
     if (!og_path(a->settings_path, sizeof(a->settings_path), a->data_dir, "settings.cfg") ||
@@ -55,7 +138,7 @@ int main(int argc, char **argv) {
         else og_path(a->install_dir, sizeof(a->install_dir), a->data_dir, "install");
     }
     if (strlen(a->install_dir) >= sizeof(((OgUpdateConfig *)0)->install_dir)) {
-        fprintf(stderr, "Installation directory path is too long.\n");
+        report_error("Installation directory path is too long.\n");
         goto fail;
     }
 
@@ -72,7 +155,7 @@ int main(int argc, char **argv) {
                 og_free(a);
                 return 0;
             }
-            fprintf(stderr, "Could not launch the active managed version; continuing with this executable.\n");
+            report_error("Could not launch the active managed version; continuing with this executable.\n");
         }
         og_free(r);
     }
@@ -84,13 +167,13 @@ int main(int argc, char **argv) {
                   app_identity_restore(a, a->opt.identity_restore, pass, a->opt.force_restore);
         og_wipe(pass, sizeof(pass));
         if (ok) printf("Identity restored.\n");
-        else fprintf(stderr, "Identity restoration failed.\n");
+        else report_error("Identity restoration failed.\n");
         result = ok ? 0 : 1;
         goto cleanup;
     }
 
     if (!og_identity_load(&a->identity, a->identity_path, a->opt.name[0] ? a->opt.name : "Explorer")) {
-        fprintf(stderr, "Could not load player identity. The existing identity was not overwritten.\n");
+        report_error("Could not load player identity. The existing identity was not overwritten.\n");
         goto fail;
     }
     if (a->opt.name[0] && strcmp(a->identity.name, a->opt.name)) {
@@ -105,7 +188,7 @@ int main(int argc, char **argv) {
                   app_identity_backup(a, a->opt.identity_backup, pass);
         og_wipe(pass, sizeof(pass));
         if (ok) printf("Encrypted identity backup written.\n");
-        else fprintf(stderr, "Identity backup failed.\n");
+        else report_error("Identity backup failed.\n");
         result = ok ? 0 : 1;
         goto cleanup;
     }
@@ -131,7 +214,7 @@ int main(int argc, char **argv) {
     uint64_t cache_limit = (uint64_t)a->settings.disk_mb * 1024 * 1024 / 16;
     if (cache_limit > 16*1024*1024) cache_limit = 16*1024*1024;
     if (!cl_assets_init(&a->assets, a->data_dir, !a->opt.no_cache, cache_limit)) {
-        fprintf(stderr, "Could not initialize game assets.\n");
+        report_error("Could not initialize game assets.\n");
         goto fail;
     }
     cl_audio_init(&a->audio, a->assets.sounds);
@@ -141,7 +224,7 @@ int main(int argc, char **argv) {
     if (a->opt.export_assets[0]) {
         app_reload(a, false);
         bool ok = cl_assets_export(&a->assets, a->opt.export_assets);
-        if (!ok) fprintf(stderr, "Asset export failed.\n");
+        if (!ok) report_error("Asset export failed.\n");
         else printf("Assets exported to %s\n", a->opt.export_assets);
         result = ok ? 0 : 1;
         goto cleanup;
@@ -151,7 +234,7 @@ int main(int argc, char **argv) {
         if (!cl_stream_init(&a->stream)) goto fail;
         if (!a->opt.headless) {
             a->window = og_window_create("OpenGame", a->opt.width, a->opt.height);
-            if (!a->window) { fprintf(stderr, "Could not create game window.\n"); goto fail; }
+            if (!a->window) { report_error("Could not create game window.\n"); goto fail; }
             a->ui.in.focused = true;
         }
         if (!resize_renderer(a)) goto fail;
@@ -175,12 +258,15 @@ int main(int argc, char **argv) {
     else if (a->opt.join[0]) {
         started = a->opt.join_public ? app_join_public(a, a->opt.join) : app_join(a, a->opt.join);
     }
-    if (!started) goto fail;
+    if (!started) {
+        report_error("Could not open the selected world.\n");
+        goto fail;
+    }
     if (a->opt.host && !app_host(a)) goto fail;
     if (a->opt.print_invite) {
         if (!og_session_invite(a->session, OG_ROLE_MEMBER, 3600,
                                a->generated_invite, sizeof(a->generated_invite))) {
-            fprintf(stderr, "Could not create invitation.\n");
+            report_error("Could not create invitation.\n");
             goto fail;
         }
         printf("%s\n", a->generated_invite);
@@ -257,10 +343,9 @@ int main(int argc, char **argv) {
                 if (a->session && a->player_ready) {
                     cl_stream_update(&a->stream, a->session, &a->assets, a->body.position,
                                      a->settings.render_distance, 6.0, final_screenshot);
-                    app_refresh_target(a);
                 }
                 if (!resize_renderer(a)) {
-                    fprintf(stderr, "Could not allocate rendering buffers within the memory budget.\n");
+                    report_error("Could not allocate rendering buffers within the memory budget.\n");
                     result = 1;
                     break;
                 }
@@ -291,13 +376,13 @@ int main(int argc, char **argv) {
                 if (a->opt.join[0] && !a->player_ready && !a->opt.has_frames) {
                     /* Wait for a joining session before capturing, with a timeout. */
                     if (end-start < 15) continue;
-                    fprintf(stderr, "Timed out waiting for multiplayer world.\n");
+                    report_error("Timed out waiting for multiplayer world.\n");
                     result = 1;
                     break;
                 }
                 if (!cl_write_image(a->opt.screenshot, a->renderer.pixels,
                                     a->renderer.width, a->renderer.height)) {
-                    fprintf(stderr, "Could not write screenshot.\n");
+                    report_error("Could not write screenshot.\n");
                     result = 1;
                 } else printf("Screenshot written to %s\n", a->opt.screenshot);
                 break;
@@ -341,11 +426,12 @@ cleanup:
     cl_stream_free(&a->stream, NULL);
     cl_renderer_free(&a->renderer);
     cl_mesh_free(&a->character);
+    city_free(a);
     cl_assets_free(&a->assets);
 
     if (a->restart_requested && result == 0) {
         if (!spawn_managed(a, a->active_exe, argc, argv, true)) {
-            fprintf(stderr, "Could not restart into the updated version.\n");
+            report_error("Could not restart into the updated version.\n");
             result = 1;
         }
     }
@@ -355,5 +441,21 @@ cleanup:
     og_wipe(a->generated_invite, sizeof(a->generated_invite));
     og_wipe(a->invitation, sizeof(a->invitation));
     og_free(a);
+    return result;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1) og_console_attach();
+#ifdef __APPLE__
+    /* Older versions of macOS Finder pass a process serial number. */
+    int kept = 1;
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "-psn_", 5) != 0) argv[kept++] = argv[i];
+    }
+    argc = kept;
+    argv[argc] = NULL;
+#endif
+    int result = game_main(argc, argv);
+    if (result != 0 && graphical_run) show_error();
     return result;
 }

@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "og/city.h"
 
 void put_vec(OgWriter *w, OgVec3 v) {
     og_put_f64(w, v.x); og_put_f64(w, v.y); og_put_f64(w, v.z);
@@ -143,6 +144,196 @@ static bool object_reward(uint8_t type, uint8_t *material, uint32_t *amount) {
 
 #define FAIL(msg) do { *reason = (msg); return false; } while (0)
 
+static bool delivery_reachable(const OgBuilding *b, OgVec3 p) {
+    if (og_city_inside(b, p)) return true;
+    OgVec3 door = og_city_point(b, 0, -1.0);
+    return hypot(p.x - door.x, p.z - door.z) <= 4.0 && fabs(p.y - door.y) < 2.5;
+}
+
+static bool choose_delivery(const OgWorld *w, int actor, OgBuilding *out, uint16_t *reward) {
+    const OgMember *m = &w->members[actor];
+    double best = 1e30;
+    bool found = false;
+    uint64_t salt = og_mix64((uint64_t)m->life.deliveries * 7919u + (uint64_t)actor * 131u + 17u);
+    for (int32_t bx = OG_CITY_MIN; bx <= OG_CITY_MAX; bx++) {
+        for (int32_t bz = OG_CITY_MIN; bz <= OG_CITY_MAX; bz++) {
+            for (int slot = 0; slot < 4; slot++) {
+                OgBuilding b;
+                if (!og_city_building(w->seed, bx, bz, slot, &b) || !og_city_business(&b)) continue;
+                double d = hypot(b.x - m->x, b.z - m->z);
+                if (d < 65) continue;
+                uint64_t h = og_city_hash(w->seed ^ salt, bx * 4 + slot, bz, 991);
+                double score = (double)(h % 10000) / 10000.0;
+                if (d > 280) score += 2.0 + d / 1000.0;
+                if (score < best) {
+                    best = score; *out = b; found = true;
+                    *reward = (uint16_t)OG_MIN(200, 30 + (int)(d / 4));
+                }
+            }
+        }
+    }
+    return found;
+}
+
+static bool validate_life(OgSession *s, int actor, const OgAction *a, const char **reason) {
+    OgWorld *w = s->world;
+    OgMember *m = &w->members[actor];
+    OgLife *l = &m->life;
+    OgVec3 p = {m->x, m->y, m->z};
+    switch (a->type) {
+    case OG_ACT_ENTER_CAR: {
+        OgCar c;
+        if (l->driving) FAIL("You are already driving");
+        if (!og_city_car(w, a->x, a->z, a->y, &c)) FAIL("That car is not available");
+        if (c.driving) FAIL("Someone else is driving that car");
+        if (hypot(c.position.x - p.x, c.position.z - p.z) > 3.8 ||
+            fabs(c.position.y - p.y) > 2.5) FAIL("Move closer to the car");
+        OgVec3 from = {p.x, p.y + 1, p.z};
+        OgVec3 dir = {c.position.x - p.x, 0, c.position.z - p.z};
+        double len = hypot(dir.x, dir.z);
+        if (len > .1) {
+            OgHit hit = og_world_raycast(w, from, dir, len);
+            if (hit.hit && hit.distance < len - .1) FAIL("The car is behind an obstacle");
+        }
+        return true;
+    }
+    case OG_ACT_EXIT_CAR: {
+        OgVec3 out;
+        if (!l->driving) FAIL("You are not driving");
+        if (!og_car_exit(w, p, m->yaw, &out)) FAIL("There is no safe place to exit here");
+        return true;
+    }
+    case OG_ACT_BUY: {
+        OgBuilding b;
+        if (l->driving) FAIL("Exit the car first");
+        if (!og_city_building(w->seed, a->x, a->z, a->y, &b) || !og_city_business(&b))
+            FAIL("There is no shop here");
+        if (a->amount > 1) FAIL("Unknown item");
+        OgVec3 k = og_city_shopkeeper(&b);
+        if (!og_city_inside(&b, p) || hypot(k.x - p.x, k.z - p.z) > 4.5)
+            FAIL("Move closer to the shopkeeper");
+        int item = og_city_business_item(&b, (int)a->amount);
+        if (item < 0) FAIL("Unknown item");
+        if (l->cash < (uint32_t)og_city_item_price(item)) FAIL("Not enough cash");
+        if (l->items[item] >= 99) FAIL("You cannot carry any more of this item");
+        return true;
+    }
+    case OG_ACT_USE_ITEM:
+        if (a->amount >= OG_LIFE_ITEMS || !l->items[a->amount]) FAIL("You do not have that item");
+        if (a->amount != OG_ITEM_FLOWERS && l->energy >= 100) FAIL("You are already full of energy");
+        return true;
+    case OG_ACT_START_DELIVERY: {
+        OgBuilding b; uint16_t reward;
+        if (l->delivery) FAIL("Finish or cancel your current delivery first");
+        if (!choose_delivery(w, actor, &b, &reward)) FAIL("No delivery is available");
+        return true;
+    }
+    case OG_ACT_COMPLETE_DELIVERY: {
+        OgBuilding b;
+        if (!l->delivery) FAIL("You have no active delivery");
+        if (l->driving) FAIL("Exit the car to hand over the delivery");
+        if (!og_city_building(w->seed, l->dest_x, l->dest_z, l->dest_slot, &b))
+            FAIL("Invalid delivery destination");
+        if (!delivery_reachable(&b, p)) FAIL("Go to the delivery destination first");
+        if (l->cash + l->reward > 10000000) FAIL("Cash limit reached");
+        return true;
+    }
+    case OG_ACT_CANCEL_DELIVERY:
+        if (!l->delivery) FAIL("You have no active delivery");
+        return true;
+    case OG_ACT_RETURN_HOME:
+        if (l->driving) FAIL("Exit the car first");
+        return true;
+    case OG_ACT_REST: {
+        if (l->driving) FAIL("Exit the car first");
+        int32_t bx = (int32_t)floor(p.x / OG_CITY_BLOCK), bz = (int32_t)floor(p.z / OG_CITY_BLOCK);
+        for (int slot = 0; slot < 4; slot++) {
+            OgBuilding b;
+            if (og_city_building(w->seed, bx, bz, slot, &b) && b.type == OG_BLD_APARTMENT &&
+                b.enterable && og_city_inside(&b, p)) return true;
+        }
+        FAIL("Rest in an apartment lobby");
+    }
+    default:
+        FAIL("Unknown action");
+    }
+}
+
+static void execute_life(OgSession *s, int actor, const OgAction *a) {
+    OgWorld *w = s->world;
+    OgMember *m = &w->members[actor];
+    OgLife *l = &m->life;
+    switch (a->type) {
+    case OG_ACT_ENTER_CAR: {
+        OgCar c;
+        og_city_car(w, a->x, a->z, a->y, &c);
+        if (c.owner >= 0 && c.owner != actor) {
+            OgLife *o = &w->members[c.owner].life;
+            o->has_car = 0; o->driving = 0;
+        }
+        l->has_car = 1;
+        l->driving = 1;
+        l->car_x = c.bx; l->car_z = c.bz; l->car_slot = (uint8_t)c.slot;
+        l->park_x = c.position.x; l->park_y = c.position.y; l->park_z = c.position.z;
+        l->park_yaw = c.yaw;
+        m->x = c.position.x; m->y = c.position.y; m->z = c.position.z;
+        m->yaw = c.yaw;
+        break;
+    }
+    case OG_ACT_EXIT_CAR: {
+        OgVec3 p = {m->x, m->y, m->z}, out = p;
+        og_car_exit(w, p, m->yaw, &out);
+        l->driving = 0;
+        l->park_x = p.x; l->park_y = p.y; l->park_z = p.z;
+        l->park_yaw = m->yaw;
+        m->x = out.x; m->y = out.y; m->z = out.z;
+        break;
+    }
+    case OG_ACT_BUY: {
+        OgBuilding b;
+        og_city_building(w->seed, a->x, a->z, a->y, &b);
+        int item = og_city_business_item(&b, (int)a->amount);
+        l->cash -= (uint32_t)og_city_item_price(item);
+        l->items[item]++;
+        break;
+    }
+    case OG_ACT_USE_ITEM: {
+        static const int restore[OG_LIFE_ITEMS] = {25, 60, 40, 0};
+        l->items[a->amount]--;
+        l->energy = (uint8_t)OG_MIN(100, l->energy + restore[a->amount]);
+        break;
+    }
+    case OG_ACT_START_DELIVERY: {
+        OgBuilding b; uint16_t reward = 0;
+        choose_delivery(w, actor, &b, &reward);
+        l->delivery = 1;
+        l->dest_x = b.bx; l->dest_z = b.bz; l->dest_slot = (uint8_t)b.slot;
+        l->reward = reward;
+        break;
+    }
+    case OG_ACT_COMPLETE_DELIVERY:
+        l->cash += l->reward;
+        l->delivery = 0;
+        l->reward = 0;
+        if (l->deliveries < 10000000) l->deliveries++;
+        l->energy = (uint8_t)(l->energy > 8 ? l->energy - 8 : 0);
+        break;
+    case OG_ACT_CANCEL_DELIVERY:
+        l->delivery = 0;
+        l->reward = 0;
+        break;
+    case OG_ACT_REST:
+        l->energy = 100;
+        break;
+    case OG_ACT_RETURN_HOME: {
+        OgVec3 p = og_city_safe_position(w, og_world_spawn(w));
+        m->x = p.x; m->y = p.y; m->z = p.z;
+        break;
+    }
+    default: break;
+    }
+}
+
 bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reason) {
     const char *dummy;
     if (!reason) reason = &dummy;
@@ -152,8 +343,9 @@ bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reas
     if (actor < 0 || actor >= w->member_count) FAIL("Unknown player");
     OgMember *m = &w->members[actor];
     if (m->banned || m->role == OG_ROLE_NONE) FAIL("Player has no access");
-    if (a->type < OG_ACT_PLACE || a->type > OG_ACT_ROTATE_KEY) FAIL("Unknown action");
+    if (a->type < OG_ACT_PLACE || a->type > OG_ACT_RETURN_HOME) FAIL("Unknown action");
     if (!og_text_valid(a->text, sizeof(a->text), true)) FAIL("Invalid text");
+    if (a->type >= OG_ACT_ENTER_CAR) return validate_life(s, actor, a, reason);
 
     int target = og_world_member(w, a->target);
     OgMember *t = target >= 0 ? &w->members[target] : NULL;
@@ -383,6 +575,15 @@ bool game_execute(OgSession *s, int actor, const OgAction *a) {
         return true;
     }
 
+    if (a->type >= OG_ACT_ENTER_CAR && a->type <= OG_ACT_RETURN_HOME) {
+        execute_life(s, actor, a);
+        if (a->type == OG_ACT_ENTER_CAR || a->type == OG_ACT_EXIT_CAR) {
+            PlayerRuntime *p = &s->players[actor];
+            p->move_budget = OG_MIN(p->move_budget, 2.0);
+            p->from = p->to = (OgVec3){m->x, m->y, m->z};
+        }
+    }
+
     switch (a->type) {
     case OG_ACT_PLACE:
         e.x = a->x; e.y = a->y; e.z = a->z;
@@ -470,7 +671,7 @@ bool game_execute(OgSession *s, int actor, const OgAction *a) {
         for (int i = 0; i < w->invite_count; i++) w->invites[i].revoked = true;
         break;
     default:
-        ok = false;
+        ok = a->type >= OG_ACT_ENTER_CAR && a->type <= OG_ACT_RETURN_HOME;
         break;
     }
 
@@ -513,7 +714,10 @@ bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch) {
     double elapsed = p->last_move > 0 ? now - p->last_move : 0.1;
     if (elapsed < 0) elapsed = 0;
     p->last_move = now;
-    p->move_budget = OG_MIN(12.0, p->move_budget + elapsed * 12.0);
+    bool driving = m->life.driving != 0;
+    double rate = driving ? 36.0 : 12.0;
+    double capacity = driving ? 30.0 : 12.0;
+    p->move_budget = OG_MIN(capacity, p->move_budget + elapsed * rate);
 
     OgVec3 old = {m->x, m->y, m->z};
     double dx = pos.x - old.x, dz = pos.z - old.z, dy = pos.y - old.y;
@@ -523,13 +727,27 @@ bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch) {
     if (dy < 0 && -dy > 4.0 + elapsed * 60.0) return false;
 
     double dist = distance3(old, pos);
-    int steps = (int)ceil(dist / 0.2);
+    int steps = (int)ceil(dist / (driving ? 0.5 : 0.2));
     if (steps > 200) return false;
-    for (int i = 1; i <= steps; i++) {
-        double t = (double)i / steps;
-        OgVec3 q = {old.x + dx * t, old.y + dy * t, old.z + dz * t};
-        if (og_body_blocked(w, q, .3, 1.75)) return false;
-        if (q.y + 0.35 < og_world_height(w, q.x, q.z)) return false;
+    if (driving) {
+        float turn = remainderf(yaw - m->yaw, 6.28318530718f);
+        /* Bound turning as well as translation, allowing for packet loss. */
+        if (fabsf(turn) > 1.2f + (float)OG_MIN(elapsed, 2.0) * 3.0f) return false;
+        for (int i = 1; i <= steps; i++) {
+            double t = (double)i / steps;
+            OgVec3 q = {old.x + dx * t, old.y + dy * t, old.z + dz * t};
+            double ground = og_world_height(w, q.x, q.z);
+            if (fabs(q.y - ground) > 1.0) return false;
+            if (og_car_blocked(w, q, m->yaw + turn * (float)t, actor)) return false;
+        }
+        if (steps == 0 && yaw != m->yaw && og_car_blocked(w, pos, yaw, actor)) return false;
+    } else {
+        for (int i = 1; i <= steps; i++) {
+            double t = (double)i / steps;
+            OgVec3 q = {old.x + dx * t, old.y + dy * t, old.z + dz * t};
+            if (og_body_blocked(w, q, .3, 1.75)) return false;
+            if (q.y + 0.35 < og_world_height(w, q.x, q.z)) return false;
+        }
     }
 
     p->move_budget -= cost;

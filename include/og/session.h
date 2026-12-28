@@ -23,7 +23,16 @@ typedef enum {
     OG_ACT_FRIEND,        /* target, amount = 0/1 */
     OG_ACT_CHAT,
     OG_ACT_REVOKE_INVITES,
-    OG_ACT_ROTATE_KEY     /* target = new public key; session supplies proof */
+    OG_ACT_ROTATE_KEY,    /* target = new public key; session supplies proof */
+    OG_ACT_ENTER_CAR,     /* x,z = parking block; y = parking slot */
+    OG_ACT_EXIT_CAR,
+    OG_ACT_BUY,           /* x,z = building block; y = slot; amount = choice */
+    OG_ACT_USE_ITEM,      /* amount = everyday item */
+    OG_ACT_START_DELIVERY,
+    OG_ACT_COMPLETE_DELIVERY,
+    OG_ACT_CANCEL_DELIVERY,
+    OG_ACT_REST,          /* rest inside an apartment lobby */
+    OG_ACT_RETURN_HOME    /* return to the starting sidewalk */
 } OgActionType;
 
 typedef struct {

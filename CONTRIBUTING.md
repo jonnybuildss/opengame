@@ -5,7 +5,7 @@ Community contributions are welcome through GitHub issues and pull requests.
 1. Open an issue before starting a large change so the design can be discussed.
 2. Create a branch and keep each pull request focused.
 3. Follow [the coding standards](docs/architecture/coding-standards.md).
-4. Add or update tests for behavior changes. Run the build and test suite described in [README.md](README.md).
+4. Add or update tests for behavior changes. Run the build and test suite described in [build instructions](docs/BUILDING.md).
 5. Document significant architectural decisions in `docs/decisions/`.
 6. Justify any new dependency, including its size, maintenance status, and license. Update [docs/dependencies.md](docs/dependencies.md).
 7. Submit only original work or work you have the right to contribute. By submitting a contribution, you dedicate it to the public domain under CC0 1.0, to the extent permitted by law.

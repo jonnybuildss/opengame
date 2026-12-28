@@ -1,4 +1,5 @@
 #include "og/client.h"
+#include "city_render.h"
 
 #define HASH_MASK 1023
 
@@ -155,27 +156,12 @@ static void object_mesh(ClMesh *m, const OgObject *o, int32_t bx, int32_t bz,
     case OG_OBJ_HOUSE:
         house(m, o, bx, bz);
         break;
-    case OG_OBJ_TREE: {
-        local_box(m, &boxes[0], bx, bz, OG_MAT_WOOD, 115);
-        uint32_t start = m->tri_count;
-        float scale = .85f + (float)(o->variant % 7) * .045f;
-        cl_mesh_append(m, &assets->models[CL_MODEL_CANOPY], x, y, z, scale, o->variant & 3, 0);
-        int delta = (int)(h % 31) - 15;
-        for (uint32_t i = start; i < m->tri_count; i++)
-            m->tris[i].tint = (uint8_t)OG_CLAMP((int)m->tris[i].tint + delta, 0, 255);
+    case OG_OBJ_TREE:
+        (void)h;
+        cl_build_tree(m, assets, x, y, z, o->variant);
         break;
-    }
     case OG_OBJ_ROCK:
-        if (n) {
-            local_box(m, &boxes[0], bx, bz, OG_MAT_STONE, (uint8_t)(112 + o->variant % 30));
-            /* Small moss patch on the upper surface. */
-            if (o->variant & 1) {
-                float yy = (float)boxes[0].max.y + .008f;
-                float p0[3] = {x - .35f, yy, z - .25f}, p1[3] = {x - .3f, yy, z + .3f};
-                float p2[3] = {x + .3f, yy, z + .2f}, p3[3] = {x + .2f, yy, z - .3f};
-                quad(m, p0, p1, p2, p3, OG_MAT_GRASS, 115, 0);
-            }
-        }
+        if (n) cl_build_rock(m, x, y, z, o->variant);
         break;
     case OG_OBJ_FURNITURE:
         if (n) {
@@ -237,6 +223,7 @@ static bool terrain_mesh(ClMesh *m, const OgWorld *w, const OgTerrain *t) {
         for (int x = 0; x < OG_CHUNK_SIZE; x++) {
             int ia = z * N + x, ib = ia + 1, ic = ia + N, id = ic + 1;
             int idx[2][3] = {{ia, id, ib}, {ia, ic, id}};
+            if (og_city_contains(bx + x + .5, bz + z + .5)) continue;
             uint8_t mat = t->materials[z * OG_CHUNK_SIZE + x];
             if (mat == OG_MAT_AIR || mat >= OG_MAT_COUNT) mat = OG_MAT_GRASS;
             if (edited[z][x] || edited[z][x + 1] || edited[z + 1][x] || edited[z + 1][x + 1]) {
@@ -244,7 +231,7 @@ static bool terrain_mesh(ClMesh *m, const OgWorld *w, const OgTerrain *t) {
                 if (mat != OG_MAT_ROAD) mat = h <= 0 ? OG_MAT_SAND : OG_MAT_SOIL;
             }
             uint64_t h = og_mix64(((uint64_t)(uint32_t)(bx + x) << 32) ^ (uint32_t)(bz + z) ^ t->seed);
-            uint8_t tint = (uint8_t)(121 + h % 15);
+            uint8_t tint = (uint8_t)(125 + h % 7);
             for (int j = 0; j < 2; j++) {
                 float p[3][3];
                 ClTri *tr = &m->tris[m->tri_count++];
@@ -308,12 +295,8 @@ bool cl_build_chunk(ClMesh *out, const OgWorld *w, const OgTerrain *t,
         object_mesh(&m, &obj, bx, bz, assets, low_spec);
     }
 
-    /* Parked scenery beside the starting settlement. */
-    if (t->cx == 0 && t->cz == 0) {
-        float vx = 4.5f, vz = 4.0f;
-        float vy = (float)og_world_height(w, vx, vz);
-        cl_mesh_append(&m, &assets->models[CL_MODEL_VEHICLE], vx, vy, vz, 1, 0, 0);
-    }
+    cl_city_ground(&m, w, t);
+    cl_city_chunk(&m, w, t, assets, low_spec);
 
     for (uint32_t i = 0; i < w->edit_count; i++) {
         const OgEdit *e = &w->edits[i];
@@ -351,25 +334,6 @@ bool cl_build_chunk(ClMesh *out, const OgWorld *w, const OgTerrain *t,
     cl_mesh_free(out);
     *out = m;
     return true;
-}
-
-void cl_build_character(ClMesh *m, uint32_t variant, float animation) {
-    cl_mesh_free(m);
-    float swing = sinf(animation) * .16f;
-    uint8_t shirt = (variant & 1) ? OG_MAT_ROOF : OG_MAT_CLOTH;
-    uint8_t tint = (uint8_t)(110 + (variant % 5) * 12);
-    cl_mesh_box(m, -.23f, 0, -.12f + swing, -.04f, .72f, .12f + swing, OG_MAT_WOOD, 85, 63);
-    cl_mesh_box(m, .04f, 0, -.12f - swing, .23f, .72f, .12f - swing, OG_MAT_WOOD, 85, 63);
-    cl_mesh_box(m, -.29f, .70f, -.18f, .29f, 1.32f, .18f, shirt, tint, 63);
-    cl_mesh_box(m, -.46f, .76f, -.12f - swing, -.29f, 1.28f, .12f - swing, shirt, tint, 63);
-    cl_mesh_box(m, .29f, .76f, -.12f + swing, .46f, 1.28f, .12f + swing, shirt, tint, 63);
-    cl_mesh_box(m, -.21f, 1.32f, -.20f, .21f, 1.73f, .20f, OG_MAT_SAND, 140, 63);
-    cl_mesh_box(m, -.23f, 1.64f, -.22f, .23f, 1.78f, .22f, OG_MAT_WOOD, 90, 63);
-    cl_mesh_box(m, -.23f, 1.40f, -.22f, .23f, 1.68f, -.16f, OG_MAT_WOOD, 90, 63);
-    cl_mesh_box(m, -.12f, 1.49f, .20f, -.05f, 1.55f, .22f, OG_MAT_WOOD, 60, 63);
-    cl_mesh_box(m, .05f, 1.49f, .20f, .12f, 1.55f, .22f, OG_MAT_WOOD, 60, 63);
-    cl_mesh_box(m, -.20f, .80f, -.32f, .20f, 1.25f, -.18f, OG_MAT_LEAVES, 110, 63);
-    cl_mesh_shrink(m);
 }
 
 /* Recompute signatures in place. Each chunk stores its previous signature;

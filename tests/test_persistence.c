@@ -1,4 +1,5 @@
 #include "og/persistence.h"
+#include "og/city.h"
 #include "og/platform.h"
 
 static int failures, checks;
@@ -77,6 +78,21 @@ static void write_legacy(const char *dir, const OgWorld *world) {
     /* Remove the version-2 quorum byte from the canonical world encoding. */
     size_t offset = 4 + 2 + 16 + 2 + strlen(world->name) + 8 + 32 + 32 + 8 + 8 + 32 + 8 + 3;
     CHECK(offset < raw.len);
+    /* Remove version-3 everyday-life data from each member. */
+    size_t pos = offset + 1 + 2;
+    for (int i = 0; i < world->member_count; i++) {
+        pos += 32;
+        size_t name_len = (size_t)raw.data[pos] | ((size_t)raw.data[pos + 1] << 8);
+        pos += 2 + name_len;
+        pos += 3 + OG_MAT_COUNT * 4 + 8 * 3 + 4 * 2 + 4 + 2;
+        OgWriter life;
+        og_writer_init(&life, 1024);
+        og_life_encode(&life, &world->members[i].life);
+        CHECK(pos + life.len <= raw.len);
+        memmove(raw.data + pos, raw.data + pos + life.len, raw.len - pos - life.len);
+        raw.len -= life.len;
+        og_writer_free(&life);
+    }
     memmove(raw.data + offset, raw.data + offset + 1, raw.len - offset - 1);
     raw.len--;
     raw.data[4] = 1; raw.data[5] = 0;
