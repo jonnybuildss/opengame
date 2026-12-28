@@ -165,6 +165,50 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         clean(k->name, sizeof(k->name), "Company");
         return true;
     }
+    case CIV_OP_WHOLESALE: {
+        if (a->x < 0 || a->x >= CIV_COMPANIES || !c->companies[a->x].active) NO("Unknown company");
+        CivCompany *k = &c->companies[a->x];
+        const Industry *ind = &industries[k->industry];
+        if (k->country != here) NO("Travel to that company's country");
+        if (ind->in_a < 0 || !p->goods[ind->in_a]) NO("You have nothing this company needs");
+        uint32_t qty = OG_MIN((uint32_t)p->goods[ind->in_a], OG_MAX(amt, 1u));
+        uint64_t value = (uint64_t)qty * n->price[ind->in_a] * 95 / 100;
+        if (value > k->cash) NO("The company cannot afford that much");
+        k->cash -= (uint32_t)value;
+        p->goods[ind->in_a] = (uint16_t)(p->goods[ind->in_a] - qty);
+        n->stock[ind->in_a] = OG_MIN(STOCK_MAX, n->stock[ind->in_a] + qty);
+        earn(p, here, value);
+        skill(p, CIV_SKILL_TRADE, 1);
+        return true;
+    }
+    case CIV_OP_LOBBY: {
+        CivCountry *home = &c->countries[p->citizenship];
+        if (a->x < 0 || a->x > 4) NO("Unknown law");
+        if (home->ruler != CIV_NONE) NO("A player leads this country");
+        if (!spend(p, p->citizenship, local(c, p->citizenship, 2000))) NO("Lobbying costs 2000");
+        if ((int)rnd(c, 100) < 20 + p->skills[CIV_SKILL_POLITICS] / 2 + home->corruption / 2) {
+            home->laws ^= (uint8_t)(1u << a->x);
+            news(c, "%s changed its %s law after lobbying.", home->name, og_civ_law(a->x));
+        }
+        skill(p, CIV_SKILL_POLITICS, 2);
+        return true;
+    }
+    case CIV_OP_PROTEST:
+        if (p->cooldown >= 5) NO("You have done enough today");
+        p->cooldown++;
+        n->approval = adj(n->approval, -2);
+        n->stability = adj(n->stability, -1);
+        skill(p, CIV_SKILL_POLITICS, 1);
+        if (rnd(c, 10) == 0) p->jail = 1;
+        return true;
+    case CIV_OP_AUDIT: {
+        CivCompany *k = owned(c, actor, a->x);
+        if (!k) NO("You do not own that company");
+        if (!spend(p, k->country, local(c, k->country, 200))) NO("An audit costs 200");
+        k->morale = adj(k->morale, 10);
+        k->strike = 0;
+        return true;
+    }
     default:
         NO("Unknown action");
     }

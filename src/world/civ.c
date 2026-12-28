@@ -460,8 +460,11 @@ static void simulate_company(OgCiv *c, int i) {
     }
     n->gdp = addm(n->gdp, revenue);
     uint32_t target = (uint32_t)OG_CLAMP((uint64_t)k->cash / 500 + (uint64_t)k->profit / 20, 1, 60000);
-    k->share_price = (uint16_t)((k->share_price * 7u + target) / 8u + 1);
+    target = target * (70u + c->cycle / 2u) / 100u;
+    k->share_price = (uint16_t)OG_MIN(60000u, (k->share_price * 7u + target) / 8u + 1);
     if (k->age < 255) k->age++;
+    if (k->wage > 16 && rnd(c, 4) == 0) k->morale = adj(k->morale, 1);
+    if (k->wage < 8 && rnd(c, 4) == 0) k->morale = adj(k->morale, -1);
 
     if (k->owner == CIV_NONE) {
         if (k->profit > 0 && k->cash > local(c, k->country, ind->cost) && k->workers < 400) k->workers += 2;

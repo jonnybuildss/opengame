@@ -304,7 +304,10 @@ void civ_menu(App *a) {
             if (act(a, "Work a shift", CIV_OP_WORK, 0, 0, 0)) return;
             if (act(a, "Quit job", CIV_OP_QUIT, 0, 0, 0)) return;
         }
-        if (company_picker(a, c, here, -1, false) && act(a, "Apply for a job here", CIV_OP_TAKE_JOB, u->company, 0, 0)) return;
+        if (company_picker(a, c, here, -1, false)) {
+            if (act(a, "Apply for a job here", CIV_OP_TAKE_JOB, u->company, 0, 0)) return;
+            if (act(a, "Sell raw materials to this company", CIV_OP_WHOLESALE, u->company, 0, 50)) return;
+        }
         ui_label_color(a, "Contracts", 0xffffff);
         if (!p->quest) {
             if (act(a, "Take a contract", CIV_OP_QUEST, 0, 0, 0)) return;
@@ -335,6 +338,7 @@ void civ_menu(App *a) {
             if (act(a, "Upgrade company", CIV_OP_UPGRADE, i, 0, 0)) return;
             if (!co->listed && act(a, "List on the stock exchange", CIV_OP_LIST, i, 0, 0)) return;
             if (act(a, "Supply raw materials you carry", CIV_OP_SUPPLY, i, 0, q)) return;
+            if (act(a, "Hold a staff meeting", CIV_OP_AUDIT, i, 0, 0)) return;
             for (int j = 0; j < CIV_COMPANIES; j++)
                 if (j != i && c->companies[j].active && c->companies[j].owner == me && c->companies[j].industry == co->industry &&
                     act(a, F("Merge with %s", c->companies[j].name), CIV_OP_MERGE, i, j, 0)) return;
@@ -436,8 +440,13 @@ void civ_menu(App *a) {
         if (home->ruler != me) {
             if (act(a, "Run for office", CIV_OP_CAMPAIGN, 0, 0, 0)) return;
             if (act(a, "Start a rebellion", CIV_OP_REBEL, 0, 0, 0)) return;
-            for (int b = 0; b < 5; b++)
-                ui_label(a, F("%s: %s", og_civ_law(b), (home->laws >> b) & 1 ? "in effect" : "off"));
+            for (int b = 0; b < 5; b++) {
+                bool on = (home->laws >> b) & 1;
+                if (home->ruler == CIV_NONE) {
+                    if (act(a, F("Lobby to %s %s", on ? "repeal" : "enact", og_civ_law(b)), CIV_OP_LOBBY, b, 0, 0)) return;
+                } else ui_label(a, F("%s: %s", og_civ_law(b), on ? "in effect" : "off"));
+            }
+            if (act(a, "Join a protest", CIV_OP_PROTEST, 0, 0, 0)) return;
             break;
         }
         int d = ui_choice(a, "Income tax", F("%u%%", home->tax));
