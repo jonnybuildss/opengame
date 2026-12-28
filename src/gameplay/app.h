@@ -97,6 +97,12 @@ typedef struct {
     float pet_yaw, police_yaw;
     bool pet_placed, police_active;
     double police_time;
+    int activity;      /* 0 none, otherwise activity kind + 1 */
+    int activity_step;
+    double activity_end;
+    OgVec3 activity_goal;
+    bool soccer;
+    OgVec3 soccer_ball, soccer_vel;
     bool meshes;
 } CivUI;
 

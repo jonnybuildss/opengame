@@ -497,6 +497,10 @@ void city_reset(App *a) {
     memset(c->pedestrians,0,sizeof(c->pedestrians));
     memset(c->traffic,0,sizeof(c->traffic));
     a->civ.travel_to=0;
+    a->civ.activity=0;
+    a->civ.soccer=false;
+    a->civ.pet_placed=false;
+    a->civ.police_active=false;
     a->civ.seen_news[0]=0;
     a->civ.page=0;
     a->civ.world_map=false;
@@ -1329,6 +1333,7 @@ static void dialogue(App *a) {
                 return;
             }
         }
+        if (ui_button(a,"Browse the commodity market")) { civ_open(a,3); return; }
         if (!m->life.delivery && ui_button(a,"Ask for a delivery job")) {
             if (simple(a,OG_ACT_START_DELIVERY,0)) app_screen(a,SCR_PLAY);
             return;
@@ -1343,6 +1348,31 @@ static void dialogue(App *a) {
             };
             og_copy(c->dialogue,sizeof(c->dialogue),info[(unsigned)(c->dialogue_line++)%4]);
             return;
+        }
+        OgWorld *w=og_session_world(a->session);
+        if (w && w->civ && w->civ->rng) {
+            int country=og_country_at(a->body.position.x,a->body.position.z);
+            CivCountry *n=&w->civ->countries[country];
+            if (ui_button(a,"Ask about politics")) {
+                snprintf(c->dialogue,sizeof(c->dialogue),"%s leads %s. %s",n->leader,n->name,
+                         n->approval>60?"Most of us think they're doing well.":n->approval<40?"People are unhappy with the government.":"Opinions are mixed.");
+                return;
+            }
+            if (ui_button(a,"Ask about the economy")) {
+                snprintf(c->dialogue,sizeof(c->dialogue),"Food costs %u %s these days. Unemployment is %.1f%%.",
+                         (unsigned)og_civ_price(w->civ,country,CIV_FOOD),n->code,n->unemployment/10.0);
+                return;
+            }
+            if (ui_button(a,"Ask about sports")) {
+                CivTeam *t=&w->civ->teams[country];
+                snprintf(c->dialogue,sizeof(c->dialogue),"I support %s. They've won %u matches this season.",t->name,t->wins);
+                return;
+            }
+            if (ui_button(a,"Make friends")) {
+                if (civ_send(a,CIV_OP_SOCIALIZE,0,0,0))
+                    og_copy(c->dialogue,sizeof(c->dialogue),"It was great talking with you. Let's meet again.");
+                return;
+            }
         }
         if (m->life.items[OG_ITEM_FLOWERS]>0 && ui_button(a,"Give flowers")) {
             if (simple(a,OG_ACT_USE_ITEM,OG_ITEM_FLOWERS))

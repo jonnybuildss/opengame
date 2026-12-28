@@ -170,6 +170,9 @@ static void country_summary(App *a, OgCiv *c, int i) {
     if (n->controller != i) ui_label_color(a, F("Occupied by %s", c->countries[n->controller].name), 0xff8080);
 }
 
+static void activity_start(App *a, int kind);
+static void soccer_start(App *a);
+
 void civ_menu(App *a) {
     OgWorld *w = a->session ? og_session_world(a->session) : NULL;
     int me = me_index(a);
@@ -436,6 +439,14 @@ void civ_menu(App *a) {
         if (t->last_opponent < CIV_TEAMS)
             ui_label(a, F("Last match: %u-%u against %s", t->last_for, t->last_against, c->teams[t->last_opponent].name));
         if (act(a, p->job == CIV_JOB_ATHLETE ? "Play a match" : "Train", CIV_OP_MATCH, 0, 0, 0)) return;
+        OgSite stadium;
+        if (og_site_near(a->body.position.x, a->body.position.z, 12, &stadium) && stadium.kind == OG_SITE_STADIUM) {
+            if (ui_button(a, "Kick a ball on the pitch")) { soccer_start(a); return; }
+        } else if (ui_button(a, "Navigate to the stadium")) {
+            og_site(here, OG_SITE_STADIUM, &stadium);
+            waypoint(a, stadium.x, stadium.z, og_site_name(OG_SITE_STADIUM));
+            return;
+        }
         if (act(a, "Try out for this team", CIV_OP_TRYOUT, u->team, 0, 0)) return;
         if (t->owner == CIV_NONE && act(a, F("Buy this team for %u %s", (unsigned)cost_of(c, t->country, 20000),
                                              c->countries[t->country].code), CIV_OP_BUY_TEAM, u->team, 0, 0)) return;
@@ -632,6 +643,12 @@ void civ_menu(App *a) {
         for (int i = 0; i < OG_COUNTRIES; i++)
             if (c->medals[i]) ui_label(a, F("%s: %u medals", c->countries[i].name, c->medals[i]));
         if (act(a, "Enter a street race", CIV_OP_RACE, 0, 0, 0)) return;
+        ui_label_color(a, "Street activities", 0xffffff);
+        if (ui_button(a, "Drive a taxi fare")) { activity_start(a, 0); return; }
+        if (ui_button(a, "Race through checkpoints")) { activity_start(a, 1); return; }
+        if (ui_button(a, "Patrol the city")) { activity_start(a, 3); return; }
+        if (ui_button(a, "Courier rush")) { activity_start(a, 4); return; }
+        if (u->activity && ui_button(a, "Stop current activity")) { u->activity = 0; a->city.waypoint = false; return; }
         uint32_t q = quantity(a);
         if (act(a, "Play at the casino", CIV_OP_CASINO, 0, 0, OG_MIN(q, 5000u))) return;
         break;
@@ -733,6 +750,102 @@ static void follow(OgWorld *w, OgVec3 *pos, float *yaw, OgVec3 target, double sp
     pos->y = og_world_height(w, pos->x, pos->z);
 }
 
+static OgVec3 random_corner(App *a, int salt) {
+    double cx, cz;
+    og_country_center(og_country_at(a->body.position.x, a->body.position.z), &cx, &cz);
+    uint64_t h = og_mix64((uint64_t)(a->now * 1000) + (uint64_t)salt * 7919u);
+    double x = cx + ((int)(h % 9) - 4) * 80.0, z = cz + ((int)((h >> 8) % 9) - 4) * 80.0;
+    if (hypot(x - a->body.position.x, z - a->body.position.z) < 80) x = cx + (x > cx ? -240 : 240);
+    return (OgVec3){x, OG_CITY_GROUND, z};
+}
+
+static void activity_next(App *a) {
+    CivUI *u = &a->civ;
+    u->activity_goal = random_corner(a, u->activity_step);
+    a->city.waypoint = true;
+    a->city.waypoint_pos = u->activity_goal;
+    static const char *const names[] = {"Taxi destination", "Race checkpoint", "", "Patrol point", "Rush drop-off"};
+    og_copy(a->city.waypoint_name, sizeof(a->city.waypoint_name), names[u->activity - 1]);
+}
+
+static void activity_start(App *a, int kind) {
+    CivUI *u = &a->civ;
+    static const double limit[] = {150, 180, 0, 240, 200};
+    u->activity = kind + 1;
+    u->activity_step = 0;
+    u->activity_end = a->now + limit[kind];
+    activity_next(a);
+    app_screen(a, SCR_PLAY);
+    app_notice(a, "Follow the marker before time runs out.");
+}
+
+static void soccer_start(App *a) {
+    OgSite s;
+    og_site(og_country_at(a->body.position.x, a->body.position.z), OG_SITE_STADIUM, &s);
+    a->civ.soccer = true;
+    a->civ.soccer_ball = (OgVec3){s.x, OG_CITY_GROUND, s.z};
+    a->civ.soccer_vel = (OgVec3){0, 0, 0};
+    app_screen(a, SCR_PLAY);
+    app_notice(a, "Run into the ball to kick it into a goal.");
+}
+
+static void activities_tick(App *a, double dt) {
+    CivUI *u = &a->civ;
+    OgVec3 me = a->body.position;
+    if (u->activity) {
+        int kind = u->activity - 1;
+        static const int steps[] = {1, 5, 0, 4, 3};
+        if (a->now > u->activity_end) {
+            u->activity = 0;
+            a->city.waypoint = false;
+            app_notice(a, "Time ran out.");
+        } else if (hypot(me.x - u->activity_goal.x, me.z - u->activity_goal.z) < 10) {
+            if ((kind == 0 || kind == 1) && !a->city.driving) {
+                app_notice(a, "You need to be driving for this.");
+            } else if (++u->activity_step >= steps[kind]) {
+                u->activity = 0;
+                a->city.waypoint = false;
+                if (civ_send(a, CIV_OP_ACTIVITY, kind, 0, 0)) app_notice(a, "Activity complete. You were paid.");
+                cl_audio_play(&a->audio, CL_SND_COLLECT, .6f, 0);
+            } else {
+                activity_next(a);
+                cl_audio_play(&a->audio, CL_SND_CLICK, .5f, 0);
+            }
+        }
+    }
+    if (u->soccer) {
+        OgSite s;
+        og_site(og_country_at(u->soccer_ball.x, u->soccer_ball.z), OG_SITE_STADIUM, &s);
+        if (hypot(me.x - s.x, me.z - s.z) > 80) { u->soccer = false; return; }
+        double dx = u->soccer_ball.x - me.x, dz = u->soccer_ball.z - me.z, d = hypot(dx, dz);
+        if (d < .9 && d > .01) {
+            double kick = 6 + hypot(a->body.velocity.x, a->body.velocity.z) * 2.2;
+            u->soccer_vel = (OgVec3){dx / d * kick, 2.5, dz / d * kick};
+            cl_audio_play(&a->audio, CL_SND_STEP, .6f, 0);
+        }
+        u->soccer_vel.y -= 9.8 * dt;
+        u->soccer_ball.x += u->soccer_vel.x * dt;
+        u->soccer_ball.y += u->soccer_vel.y * dt;
+        u->soccer_ball.z += u->soccer_vel.z * dt;
+        if (u->soccer_ball.y < OG_CITY_GROUND) { u->soccer_ball.y = OG_CITY_GROUND; u->soccer_vel.y *= -.4; }
+        double drag = OG_MAX(0, 1 - 1.2 * dt);
+        u->soccer_vel.x *= drag;
+        u->soccer_vel.z *= drag;
+        double lx = u->soccer_ball.x - s.x, lz = u->soccer_ball.z - s.z;
+        if (fabs(lx) > 32 && fabs(lz) < 3.5 && u->soccer_ball.y < OG_CITY_GROUND + 2.4) {
+            if (civ_send(a, CIV_OP_ACTIVITY, 2, 0, 0)) app_notice(a, "Goal!");
+            cl_audio_play(&a->audio, CL_SND_COLLECT, .7f, 0);
+            u->soccer_ball = (OgVec3){s.x, OG_CITY_GROUND, s.z};
+            u->soccer_vel = (OgVec3){0, 0, 0};
+        } else {
+            if (fabs(lx) > 35) u->soccer_vel.x = -u->soccer_vel.x;
+            if (fabs(lz) > 25) u->soccer_vel.z = -u->soccer_vel.z;
+            u->soccer_ball.x = s.x + OG_CLAMP(lx, -35, 35);
+            u->soccer_ball.z = s.z + OG_CLAMP(lz, -25, 25);
+        }
+    }
+}
+
 void civ_tick(App *a, double dt) {
     OgWorld *w = a->session ? og_session_world(a->session) : NULL;
     OgMember *m = city_member(a);
@@ -758,6 +871,7 @@ void civ_tick(App *a, double dt) {
         if (u->seen_news[0]) app_notice(a, "News: %s", c->news[0].text);
         og_copy(u->seen_news, sizeof(u->seen_news), c->news[0].text);
     }
+    activities_tick(a, dt);
     CivPlayer *p = &c->players[m - w->members];
     OgVec3 me = a->body.position;
     if (p->pet) {
@@ -817,6 +931,10 @@ void civ_hud(App *a) {
         }
         if (n->weather == 3 && fmod(a->now, 7.0) < .08) ui_rect(ui, 0, 0, vw, vh, 0xffffff, 70);
     } else if (n->weather == 4) ui_rect(ui, 0, 0, vw, vh, 0xffa040, 18);
+    if (a->civ.activity) {
+        const char *s = F("Time left: %.0f s", OG_MAX(0, a->civ.activity_end - a->now));
+        ui_text(ui, vw / 2 - ui_text_width(ui, s, 1.5f) / 2, 108, s, 0xffd96b, 1.5f);
+    }
     if (p->active && p->wanted)
         ui_text(ui, vw / 2 - 40, 8, F("Wanted %.*s", p->wanted, "*****"), 0xff6060, 1.5f);
     if (!a->settings.diagnostics) {
@@ -1060,7 +1178,9 @@ void civ_render(App *a, OgVec3 feet) {
             if (k == OG_SITE_FARM) { p.x = s.x - 10 + i * 5 + sin(ph) * 4; p.z = s.z - 10 + i * 4; }
             person_at(a, (unsigned)(k == OG_SITE_STADIUM ? (i & 1 ? 1 : 2) : k + 1), p, ph, t * 6 + (float)i);
         }
-        if (k == OG_SITE_STADIUM) {
+        if (k == OG_SITE_STADIUM && u->soccer) {
+            cl_renderer_mesh(&a->renderer, &u->ball, u->soccer_ball, t, &a->assets.materials, false);
+        } else if (k == OG_SITE_STADIUM) {
             OgVec3 b = {s.x + sin(t * .7f) * 24, OG_CITY_GROUND + fabs(sin(t * 3)) * .8, s.z + cos(t * .9f) * 12};
             cl_renderer_mesh(&a->renderer, &u->ball, b, t, &a->assets.materials, false);
         }

@@ -98,6 +98,46 @@ static void more_day(OgWorld *w) {
     int season = (int)((c->day / 30) % 4);
     c->cycle = (uint8_t)OG_CLAMP((int)c->cycle + (int)rnd(c, 7) - 3 + (c->cycle > 70 ? -1 : c->cycle < 30 ? 1 : 0), 0, 100);
     if (c->day % 30 == 0) news(c, "%s has arrived across the world.", og_civ_season(c->day));
+    if (rnd(c, 15) == 0) {
+        int i = (int)rnd(c, OG_COUNTRIES);
+        CivCountry *n = &c->countries[i];
+        switch (rnd(c, 8)) {
+        case 0:
+            c->cycle = adj(c->cycle, -20);
+            news(c, "Markets crashed after a panic in %s.", n->capital);
+            break;
+        case 1:
+            c->cycle = adj(c->cycle, 20);
+            news(c, "Investors are optimistic about %s.", n->name);
+            break;
+        case 2:
+            n->stock[CIV_ORE] = OG_MIN(STOCK_MAX, n->stock[CIV_ORE] + 5000);
+            news(c, "A rich ore deposit was found in %s.", n->name);
+            break;
+        case 3:
+            n->tech = adj(n->tech, 4);
+            news(c, "Scientists in %s announced a breakthrough.", n->name);
+            break;
+        case 4:
+            n->stability = adj(n->stability, -8);
+            news(c, "Protests filled the streets of %s.", n->capital);
+            break;
+        case 5:
+            n->culture_level = adj(n->culture_level, 4);
+            news(c, "A celebrated artist emerged from %s.", n->capital);
+            break;
+        case 6:
+            n->stock[CIV_FOOD] /= 2;
+            news(c, "A crop blight hit farms in %s.", n->name);
+            break;
+        default:
+            for (int j = 0; j < OG_COUNTRIES; j++)
+                if (j != i && n->relation[j] != CIV_REL_WAR)
+                    n->opinion[j] = c->countries[j].opinion[i] = adjo(n->opinion[j], 8);
+            news(c, "%s hosted an international peace summit.", n->capital);
+            break;
+        }
+    }
 
     for (int i = 0; i < OG_COUNTRIES; i++) {
         CivCountry *n = &c->countries[i];
@@ -787,6 +827,24 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         p->goods[CIV_TIMBER] = (uint16_t)(p->goods[CIV_TIMBER] - k->timber);
         p->goods[CIV_STEEL] = (uint16_t)(p->goods[CIV_STEEL] - k->steel);
         b->level++;
+        return true;
+    }
+    case CIV_OP_ACTIVITY: {
+        /* Rewards for street activities: 0 taxi fare, 1 race, 2 soccer goal, 3 patrol, 4 courier rush. */
+        static const uint32_t reward[] = {40, 150, 20, 60, 80};
+        if (a->x < 0 || a->x > 4) NO("Unknown activity");
+        if (p->cooldown >= 8) NO("You have done enough activities today");
+        p->cooldown++;
+        earn(p, here, local(c, here, reward[a->x]));
+        if (a->x == 2) {
+            skill(p, CIV_SKILL_SPORT, 2);
+            p->goals = (uint16_t)OG_MIN(60000, p->goals + 1);
+            if (p->quest == 4 && p->quest_amount) p->quest_amount--;
+        } else if (a->x == 3) {
+            n->crime = adj(n->crime, -1);
+            skill(p, CIV_SKILL_COMBAT, 1);
+        } else if (a->x == 1) p->fame = adj(p->fame, 1);
+        else skill(p, CIV_SKILL_TRADE, 1);
         return true;
     }
     case CIV_OP_FORTIFY:
