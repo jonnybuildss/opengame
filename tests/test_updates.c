@@ -152,8 +152,10 @@ static Package make_package(const char *version, unsigned generation, const char
     og_copy(m->version, sizeof(m->version), version);
     og_copy(m->platform, sizeof(m->platform), og_platform_name());
     og_copy(m->executable, sizeof(m->executable), "opengame.exe");
-    m->protocol_min = m->protocol_max = OG_PROTOCOL_MIN;
-    m->upgrade_protocol_min = m->upgrade_protocol_max = OG_PROTOCOL_MAX;
+    m->protocol_min = OG_PROTOCOL_MIN;
+    m->protocol_max = OG_PROTOCOL_MAX;
+    m->upgrade_protocol_min = OG_PROTOCOL_MIN;
+    m->upgrade_protocol_max = OG_PROTOCOL_MAX;
     m->content_version = OG_CONTENT_VERSION;
     m->save_read_min = 1;
     m->save_read_max = m->save_write = OG_SAVE_VERSION;
@@ -652,8 +654,10 @@ static void test_lifecycle(void) {
     CHECK(check(u, true).state == OG_UPDATE_ERROR);
 
     /* A newer compatible release can be installed after rollback. */
-    incompatible.m->protocol_min = incompatible.m->protocol_max = OG_PROTOCOL_MIN;
-    incompatible.m->upgrade_protocol_min = incompatible.m->upgrade_protocol_max = OG_PROTOCOL_MAX;
+    incompatible.m->protocol_min = OG_PROTOCOL_MIN;
+    incompatible.m->protocol_max = OG_PROTOCOL_MAX;
+    incompatible.m->upgrade_protocol_min = OG_PROTOCOL_MIN;
+    incompatible.m->upgrade_protocol_max = OG_PROTOCOL_MAX;
     incompatible.m->save_read_max = incompatible.m->save_write = OG_SAVE_VERSION + 1;
     incompatible.m->migration = OG_MIGRATION_BACKUP;
     incompatible.m->security_update = true;

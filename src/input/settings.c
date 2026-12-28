@@ -70,6 +70,7 @@ void cl_settings_defaults(ClSettings *s) {
     s->download_kbps = 1024;
     s->worker_threads = 1;
     s->auto_update = 1;
+    s->auto_download = 1;
     s->update_poll = 3600;
     static const int keys[CL_ACT_COUNT] = {
         'W', 'S', 'A', 'D', OG_KEY_SPACE, OG_KEY_SHIFT,

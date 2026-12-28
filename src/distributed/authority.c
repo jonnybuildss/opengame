@@ -49,6 +49,12 @@ void authority_save_replica(OgSession *s, bool force) {
         char manifest0[1024], manifest1[1024];
         og_path(manifest0, sizeof(manifest0), s->directory, "og-manifest-0");
         og_path(manifest1, sizeof(manifest1), s->directory, "og-manifest-1");
+        OgWorldBinding binding;
+        int bound = og_binding_read(s->directory, &binding);
+        if (bound < 0 || (bound > 0 && !og_equal(binding.network, s->network.id, 32))) {
+            session_status(s, "Replica directory belongs to another network");
+            return;
+        }
         if (og_file_exists(manifest0) || og_file_exists(manifest1)) {
             OgWorld *old = og_world_new();
             if (!old) return;
@@ -64,6 +70,7 @@ void authority_save_replica(OgSession *s, bool force) {
         } else {
             s->persistence = og_persistence_create(s->directory, s->world, limit);
         }
+        if (s->persistence && !bound) compat_bind_world(s, s->directory);
         if (!s->persistence) {
             session_status(s, "Could not create persistent world replica");
             return;
@@ -334,6 +341,8 @@ void authority_handoff(OgSession *s) {
     }
 
     OgMember *m = &s->world->members[og_world_member(s->world, best.key)];
+    memcpy(s->successor, best.key, 32);
+    s->successor_addr = (OgAddr){m->ip ? m->ip : best.addr.ip, m->port ? m->port : best.addr.port};
     OgWriter w;
     msg_init(&w, M_HANDOFF);
     og_put(&w, best.key, 32);

@@ -55,6 +55,10 @@ replicas fail or if a coordinator fails before replication completes.
 
 ## Remaining risks
 
+- Signed release manifests are public and can be replayed by a modified
+  client. They identify a claimed release and do not prove runtime integrity,
+  so every remote client is treated as potentially modified.
+
 - A direct numeric address without a pinned key trusts the first responding host.
 - A malicious coordinator can disclose private-world data.
 - Redundant verification can accept an incorrect result if independent workers

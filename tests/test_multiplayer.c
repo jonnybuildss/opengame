@@ -49,6 +49,12 @@ static OgSessionConfig config(void) {
     c.port = 0;
     c.loopback_only = true;
     c.discovery = false;
+    static OgSessionCompat dev;
+    if (!dev.network.name[0]) {
+        og_network_init(&dev.network, "opengame", NULL);
+        og_release_local(&dev.release);
+    }
+    c.compat = &dev;
     return c;
 }
 
@@ -587,7 +593,9 @@ static void test_discovery(void) {
     sessions[0] = og_session_create(w, NULL, &a, &cfg);
     CHECK(og_session_host(sessions[0], 0));
 
-    OgDiscovery *d = og_discovery_open();
+    OgNetwork dev_net;
+    og_network_init(&dev_net, "opengame", NULL);
+    OgDiscovery *d = og_discovery_open_network(&dev_net);
     CHECK(d != NULL);
     OgDiscovered list[OG_MAX_DISCOVERED];
     size_t n = 0;

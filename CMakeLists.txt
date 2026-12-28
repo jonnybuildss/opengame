@@ -15,6 +15,21 @@ option(OG_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(OG_BUILD_TESTS "Build tests and benchmarks" ON)
 option(OG_WERROR "Treat compiler warnings as errors" OFF)
 set(OG_UPDATE_PUBLIC_KEY "" CACHE STRING "Hex-encoded Ed25519 public key for official updates")
+set(OG_NETWORK_NAME "opengame" CACHE STRING "Multiplayer network name; forks must choose their own")
+set(OG_UPDATE_URL "" CACHE STRING "Update source URL for this network")
+set(OG_VERSION "0.2.0" CACHE STRING "Release version of this build")
+if(OG_UPDATE_PUBLIC_KEY)
+  string(LENGTH "${OG_UPDATE_PUBLIC_KEY}" og_key_length)
+  if(NOT og_key_length EQUAL 64 OR NOT OG_UPDATE_PUBLIC_KEY MATCHES "^[0-9a-fA-F]+$")
+    message(FATAL_ERROR "OG_UPDATE_PUBLIC_KEY must be 64 hexadecimal characters")
+  endif()
+endif()
+if(NOT OG_NETWORK_NAME MATCHES "^[a-z0-9][a-z0-9._-]*$")
+  message(FATAL_ERROR "OG_NETWORK_NAME must use lowercase letters, digits, '.', '_' or '-'")
+endif()
+if(NOT OG_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  message(FATAL_ERROR "OG_VERSION must be major.minor.patch")
+endif()
 
 if(APPLE)
   enable_language(OBJC)
@@ -41,7 +56,11 @@ target_include_directories(og_crypto PUBLIC third_party/monocypher)
 add_library(og_engine STATIC ${OG_SOURCES})
 target_include_directories(og_engine PUBLIC include)
 target_link_libraries(og_engine PUBLIC og_crypto)
-target_compile_definitions(og_engine PUBLIC OG_UPDATE_PUBLIC_KEY="${OG_UPDATE_PUBLIC_KEY}")
+target_compile_definitions(og_engine PUBLIC
+  OG_UPDATE_PUBLIC_KEY="${OG_UPDATE_PUBLIC_KEY}"
+  OG_NETWORK_NAME="${OG_NETWORK_NAME}"
+  OG_UPDATE_URL="${OG_UPDATE_URL}"
+  OG_VERSION="${OG_VERSION}")
 
 if(WIN32)
   target_compile_definitions(og_engine PUBLIC _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
@@ -109,7 +128,7 @@ add_custom_target(package-game
     "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
     "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/packages"
     "-DPLATFORM=${OG_PACKAGE_PLATFORM}"
-    "-DVERSION=0.1.0"
+    "-DVERSION=${OG_VERSION}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/package.cmake"
   DEPENDS opengame
   VERBATIM)

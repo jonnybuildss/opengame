@@ -1,5 +1,6 @@
 #include "../src/updates/discovery.h"
 #include "monocypher.h"
+#include "og/compat.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -35,7 +36,14 @@ static void usage(void) {
          "  og-release sign --manifest <unsigned-manifest> --key <private-key-file>\n"
          "  og-release verify --manifest <manifest> --key <public-key-file-or-hex> [--source <dir> | --dist <dir>]\n"
          "  og-release init --install <dir> --source <dir> --manifest <manifest> --key <public-key-file-or-hex>\n"
+         "  og-release attach --executable <file> --manifest <manifest> --key <public-key-file-or-hex> --out <file>\n"
+         "  og-release policy --key <private-key-file> --sequence <n> --out <file> [--network <name>]\n"
+         "                    [--min-security <n>] [--min-protocol <n>] [--revoke <manifest>]\n"
          "\nCreate options:\n"
+         "  --network <name>               Multiplayer network this release belongs to\n"
+         "  --security-level <level:min>   Security level and minimum accepted peer level\n"
+         "  --content-min <version>        Oldest supported content version\n"
+         "  --save-write-min <version>     Oldest save format this release can write\n"
          "  --key <private-key-file>       Sign immediately; otherwise write an unsigned manifest\n"
          "  --platform <os-arch>           Defaults to the current platform\n"
          "  --executable <relative-path>   Defaults to opengame.exe on Windows, opengame elsewhere\n"
@@ -371,7 +379,8 @@ static int create(const Options *o) {
         m->content_version = (uint32_t)v[0];
     }
     m->save_read_min = 1;
-    m->save_read_max = m->save_write = OG_SAVE_VERSION;
+    m->save_read_max = OG_SAVE_READ_MAX;
+    m->save_write = OG_SAVE_VERSION;
     p = opt(o, "--save", NULL);
     if (p) {
         if (!numbers(p, 3, UINT32_MAX, v)) { fail("invalid --save"); goto done; }
@@ -388,6 +397,32 @@ static int create(const Options *o) {
         goto done;
     }
     m->security_update = opt(o, "--security", NULL) != NULL;
+
+    p = opt(o, "--network", OG_NETWORK_NAME);
+    if (!up_network_valid(p) || !og_copy(m->network, sizeof(m->network), p)) {
+        fail("invalid --network");
+        goto done;
+    }
+    m->security_level = OG_SECURITY_LEVEL;
+    m->min_security_level = OG_MIN_SECURITY_LEVEL;
+    p = opt(o, "--security-level", NULL);
+    if (p) {
+        if (!numbers(p, 2, UINT32_MAX, v)) { fail("invalid --security-level"); goto done; }
+        m->security_level = (uint32_t)v[0];
+        m->min_security_level = (uint32_t)v[1];
+    }
+    m->content_min = OG_MIN((uint32_t)OG_CONTENT_MIN, m->content_version);
+    p = opt(o, "--content-min", NULL);
+    if (p) {
+        if (!number(p, UINT32_MAX, &v[0])) { fail("invalid --content-min"); goto done; }
+        m->content_min = (uint32_t)v[0];
+    }
+    m->save_write_min = m->save_write;
+    p = opt(o, "--save-write-min", NULL);
+    if (p) {
+        if (!number(p, UINT32_MAX, &v[0])) { fail("invalid --save-write-min"); goto done; }
+        m->save_write_min = (uint32_t)v[0];
+    }
 
     if (!og_copy(s->root, sizeof(s->root), source) || up_is_link(source)) {
         fail("invalid source directory");
@@ -541,6 +576,64 @@ done:
     return result;
 }
 
+static int attach(const Options *o) {
+    const char *exe = opt(o, "--executable", NULL), *path = opt(o, "--manifest", NULL);
+    const char *out = opt(o, "--out", NULL);
+    uint8_t key[32];
+    if (!exe || !path || !out || !load_public(opt(o, "--key", NULL), key))
+        return fail("attach requires --executable, --manifest, --key and --out");
+    uint8_t *data = NULL;
+    size_t len = 0;
+    if (!up_read(path, &data, &len, OG_UPDATE_MANIFEST_MAX)) return fail("unable to read manifest");
+    bool ok = og_release_attach(exe, data, len, key, out);
+    up_free(data);
+    if (!ok) return fail("unable to attach manifest to executable");
+    printf("Wrote %s with an attached release manifest\n", out);
+    return 0;
+}
+
+static int policy(const Options *o) {
+    const char *out = opt(o, "--out", NULL);
+    OgSecurityPolicy p;
+    memset(&p, 0, sizeof(p));
+    uint64_t v = 0;
+    if (!out || !number(opt(o, "--sequence", NULL), UINT64_MAX, &p.sequence) || !p.sequence)
+        return fail("policy requires --key, --sequence and --out");
+    if (!number(opt(o, "--min-security", "1"), UINT32_MAX, &v)) return fail("invalid --min-security");
+    p.min_security_level = (uint32_t)v;
+    if (!number(opt(o, "--min-protocol", "0"), UINT16_MAX, &v)) return fail("invalid --min-protocol");
+    p.min_protocol = (uint16_t)v;
+    OgIdentity id;
+    memset(&id, 0, sizeof(id));
+    if (!load_private(opt(o, "--key", NULL), &id)) return fail("unable to load private key");
+    OgNetwork n;
+    int result = 1;
+    uint8_t *data = NULL;
+    size_t len = 0;
+    if (!og_network_init(&n, opt(o, "--network", OG_NETWORK_NAME), id.public_key)) {
+        fail("invalid --network");
+        goto done;
+    }
+    const char *revoke = opt(o, "--revoke", NULL);
+    if (revoke) {
+        if (!up_read(revoke, &data, &len, OG_UPDATE_MANIFEST_MAX)) { fail("unable to read --revoke"); goto done; }
+        og_hash(p.revoked[0], data, len);
+        p.revoked_count = 1;
+        up_free(data);
+        data = NULL;
+    }
+    if (!og_policy_sign(&p, &n, &id, &data, &len) || !og_file_write_atomic(out, data, len, false)) {
+        fail("unable to write security policy");
+        goto done;
+    }
+    printf("Wrote security policy %llu for %s\n", (unsigned long long)p.sequence, n.name);
+    result = 0;
+done:
+    up_free(data);
+    og_wipe(&id, sizeof(id));
+    return result;
+}
+
 static int run(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "help")) {
         usage();
@@ -553,7 +646,9 @@ static int run(int argc, char **argv) {
     static const char *const allowed[] = {
         "--source", "--out", "--version", "--key", "--platform", "--executable",
         "--protocol", "--upgrade-protocol", "--content", "--save", "--migration",
-        "--expires", "--security", "--manifest", "--dist", "--install"
+        "--expires", "--security", "--manifest", "--dist", "--install",
+        "--network", "--security-level", "--content-min", "--save-write-min",
+        "--sequence", "--min-security", "--min-protocol", "--revoke"
     };
     Options o;
     memset(&o, 0, sizeof(o));
@@ -576,6 +671,8 @@ static int run(int argc, char **argv) {
     if (!strcmp(argv[1], "sign")) return sign_manifest(&o);
     if (!strcmp(argv[1], "verify")) return verify_or_init(&o, false);
     if (!strcmp(argv[1], "init")) return verify_or_init(&o, true);
+    if (!strcmp(argv[1], "attach")) return attach(&o);
+    if (!strcmp(argv[1], "policy")) return policy(&o);
     return fail("unknown command; use --help");
 }
 

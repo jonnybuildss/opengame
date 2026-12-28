@@ -139,8 +139,9 @@ first, then user settings, then live overrides. During play, a changed file is
 applied when detected. Removing an asset override restores the lower-priority
 asset. Removing a configuration file retains the current settings.
 
-Managed release content is enabled when the executable runs from a managed
-installation or when `--install-dir` is specified.
+Managed release content is enabled when a managed installation is detected or
+when `--install-dir` is specified. Managed files are verified against their
+signed manifest before they are applied.
 
 Generate editable examples with:
 
@@ -204,10 +205,12 @@ to recognize a custom managed installation.
   arguments and `--managed-child <install-dir>`.
 - A process launched with `--managed-child` never forwards again.
 - `--no-relaunch` disables forwarding.
-- Portable executables outside the managed installation run directly.
+- A standalone executable forwards to `<data>/install` when that installation
+  holds a release at least as new as the executable, or a rollback from one.
+  Otherwise it runs directly.
 - If forwarding fails, the current executable continues.
 - Restarting from the Updates menu saves and closes the world, then launches the
-  active version and reopens a local world.
+  active version and reopens the local world or rejoins the multiplayer world.
 
 ## Peer-to-peer updates
 

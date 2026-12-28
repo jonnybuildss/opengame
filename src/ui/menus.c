@@ -449,6 +449,12 @@ static void updates_menu(App *a) {
     char buf[1024];
     ui_panel(a, "Updates");
     ui_label(a, F("Current version: %s", OG_VERSION));
+    if (a->compat.network.name[0]) {
+        ui_label(a, F("Network: %s (%s)", a->compat.network.name,
+                      a->compat.network.signed_releases ? "signed releases" : "development builds"));
+        if (a->compat.network.signed_releases && !a->local.verified)
+            ui_label_color(a, a->local.error, 0xffd080);
+    }
     ui_label(a, F("Status: %s", update_state(a->update.state)));
     if (a->update.version[0]) ui_label(a, F("Release: %s", a->update.version));
     if (a->update.message[0]) ui_label(a, a->update.message);
@@ -460,21 +466,26 @@ static void updates_menu(App *a) {
     if (ui_button_enabled(a, "Check for updates", enabled)) app_update_check(a, true);
     if (ui_button_enabled(a, "Download update", enabled && a->update.state == OG_UPDATE_AVAILABLE))
         if (!og_update_download(a->updater)) app_notice(a, "Could not start update download.");
-    if (ui_button_enabled(a, "Install verified update", enabled && a->update.state == OG_UPDATE_STAGED)) {
-        if (app_save(a)) {
-            if (og_update_install(a->updater)) app_notice(a, "Update installed. Restart to run the new executable.");
-            else app_notice(a, "Update installation failed.");
-        }
+    if (ui_button_enabled(a, "Install verified update", enabled && a->update.state == OG_UPDATE_STAGED))
+        app_install_update(a);
+    if (a->session && (a->hosting || a->joined)) {
+        OgUpgradeStatus u;
+        og_session_upgrade_status(a->session, &u);
+        if (u.phase == OG_UPGRADE_PREPARING || u.phase == OG_UPGRADE_ROLLING)
+            ui_label(a, F("Coordinated upgrade to %s: %u of %u ready", u.target, u.ready, u.total));
+        bool can = enabled && (a->hosting ? (a->update.state == OG_UPDATE_STAGED || a->update.restart_required)
+                                          : u.phase == OG_UPGRADE_PREPARING);
+        if (ui_button_enabled(a, a->hosting ? "Upgrade all players together" : "Join coordinated upgrade", can))
+            app_coordinate_upgrade(a);
+        if (a->hosting && u.phase == OG_UPGRADE_PREPARING && ui_button(a, "Cancel coordinated upgrade"))
+            og_session_upgrade_abort(a->session);
     }
     if (ui_button_enabled(a, "Cancel update operation", enabled)) og_update_cancel(a->updater);
     if (ui_button_enabled(a, "Save and restart into active version", enabled && a->update.restart_required)) {
         if (app_restart_updated(a)) return;
     }
     if (ui_button_enabled(a, "Roll back to previous version", enabled)) {
-        if (app_save(a)) {
-            if (og_update_rollback(a->updater)) app_notice(a, "Previous version activated. Restart to use it.");
-            else app_notice(a, "Rollback failed.");
-        }
+        if (app_rollback(a)) return;
     }
     setting(a, "auto_update", "Automatic update checks", 1);
     setting(a, "auto_download", "Automatic downloads", 1);

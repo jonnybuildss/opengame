@@ -245,9 +245,18 @@ static bool get_bool(OgReader *r) {
     return v != 0;
 }
 
+#define EXT_CONTENT 1
+#define EXT_REQUIRED 0x8000u
+
 bool og_world_encode(const OgWorld *w, OgWriter *o) {
+    return og_world_encode_format(w, o, OG_SAVE_VERSION);
+}
+
+bool og_world_encode_format(const OgWorld *w, OgWriter *o, uint16_t format) {
+    if (format != OG_SAVE_VERSION && format != OG_SAVE_EXTENDED) return false;
+    if (w->extension_len > sizeof(w->extensions)) return false;
     og_put(o, "OGWS", 4);
-    og_put_u16(o, OG_SAVE_VERSION);
+    og_put_u16(o, format);
     og_put(o, w->id, 16);
     og_put_str(o, w->name);
     og_put_u64(o, w->seed);
@@ -297,10 +306,67 @@ bool og_world_encode(const OgWorld *w, OgWriter *o) {
     }
     og_put_u32(o, w->edit_count);
     for (uint32_t i = 0; i < w->edit_count; i++) og_edit_encode(o, &w->edits[i]);
+    if (format == OG_SAVE_EXTENDED) {
+        og_put_u16(o, EXT_CONTENT);
+        og_put_u16(o, 4);
+        og_put_u32(o, w->content_version ? w->content_version : OG_CONTENT_VERSION);
+        og_put(o, w->extensions, w->extension_len);
+    }
     return o->ok;
 }
 
+/* Returns 1 ok, 0 malformed, -1 unsupported required extension. */
+static int decode_extensions(OgWorld *t, OgReader *r) {
+    bool content_seen = false;
+    while (r->ok && r->pos < r->len) {
+        size_t start = r->pos;
+        uint16_t tag = og_get_u16(r);
+        uint16_t n = og_get_u16(r);
+        if (!r->ok || n > r->len - r->pos) return 0;
+        if (tag == EXT_CONTENT || tag == (EXT_CONTENT | EXT_REQUIRED)) {
+            if (n != 4 || content_seen) return 0;
+            content_seen = true;
+            uint32_t c = og_get_u32(r);
+            if (!c) return 0;
+            if (c < OG_CONTENT_MIN || c > OG_CONTENT_VERSION) return -1;
+            t->content_version = c;
+        } else if (tag & EXT_REQUIRED) {
+            return -1;
+        } else {
+            r->pos += n;
+            size_t total = r->pos - start;
+            if (total > sizeof(t->extensions) - t->extension_len) return -1;
+            memcpy(t->extensions + t->extension_len, r->data + start, total);
+            t->extension_len = (uint16_t)(t->extension_len + total);
+        }
+    }
+    return r->ok ? 1 : 0;
+}
+
+static int decode_world(OgWorld *w, const uint8_t *data, size_t len);
+
 bool og_world_decode(OgWorld *w, const uint8_t *data, size_t len) {
+    return decode_world(w, data, len) == 1;
+}
+
+bool og_world_is_future(const uint8_t *data, size_t len) {
+    if (!data || len < 6 || memcmp(data, "OGWS", 4)) return false;
+    uint16_t version = (uint16_t)(data[4] | ((uint16_t)data[5] << 8));
+    if (version > OG_SAVE_READ_MAX) return true;
+    if (version != OG_SAVE_EXTENDED) return false;
+    OgWorld *tmp = (OgWorld *)og_alloc(sizeof(OgWorld));
+    if (!tmp) return false;
+    bool future = false;
+    if (og_world_alloc(tmp)) {
+        future = decode_world(tmp, data, len) < 0;
+        og_world_free(tmp);
+    }
+    og_free(tmp);
+    return future;
+}
+
+static int decode_world(OgWorld *w, const uint8_t *data, size_t len) {
+    int result = 0;
     OgWorld *t = (OgWorld *)og_alloc(sizeof(OgWorld));
     if (!t) return false;
     if (!og_world_alloc(t)) { og_free(t); return false; }
@@ -308,7 +374,7 @@ bool og_world_decode(OgWorld *w, const uint8_t *data, size_t len) {
     char magic[4];
     og_get(&r, magic, 4);
     uint16_t version = og_get_u16(&r);
-    if (memcmp(magic, "OGWS", 4) != 0 || (version < 1 || version > OG_SAVE_VERSION)) goto fail;
+    if (memcmp(magic, "OGWS", 4) != 0 || (version < 1 || version > OG_SAVE_READ_MAX)) goto fail;
     og_get(&r, t->id, 16);
     og_get_str(&r, t->name, sizeof(t->name));
     t->seed = og_get_u64(&r);
@@ -361,16 +427,21 @@ bool og_world_decode(OgWorld *w, const uint8_t *data, size_t len) {
         g->lease_tick = og_get_u64(&r);
     }
     t->edit_count = og_get_u32(&r);
-    if (!r.ok || t->edit_count > OG_MAX_EDITS || (size_t)t->edit_count * 17 != r.len - r.pos) goto fail;
+    if (!r.ok || t->edit_count > OG_MAX_EDITS || (size_t)t->edit_count * 17 > r.len - r.pos) goto fail;
+    if (version < OG_SAVE_EXTENDED && (size_t)t->edit_count * 17 != r.len - r.pos) goto fail;
     for (uint32_t i = 0; i < t->edit_count; i++) og_edit_decode(&r, &t->edits[i]);
+    if (version == OG_SAVE_EXTENDED) {
+        int ext = decode_extensions(t, &r);
+        if (ext <= 0) { result = ext; goto fail; }
+    }
     if (!og_reader_done(&r) || !og_world_validate(t) || !og_world_rebuild_index(t)) goto fail;
     t->revision = w->revision + 1;
     if (!og_world_copy(w, t)) goto fail;
     og_world_free(t);
     og_free(t);
-    return true;
+    return 1;
 fail:
     og_world_free(t);
     og_free(t);
-    return false;
+    return result;
 }

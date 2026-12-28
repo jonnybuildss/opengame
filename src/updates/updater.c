@@ -83,8 +83,15 @@ static bool config_valid(const OgUpdateConfig *c) {
            (!c->mirror_url[0] || up_url_valid(c->mirror_url));
 }
 
+const char *og_update_default_source(void) {
+    const char *custom = OG_UPDATE_URL;
+    if (custom[0]) return custom;
+    /* Independent forks never fall back to the official update channel. */
+    return strcmp(OG_NETWORK_NAME, "opengame") ? "" : OG_UPDATE_OFFICIAL_URL;
+}
+
 static const char *source_of(const OgUpdateConfig *c) {
-    return c->source_url[0] ? c->source_url : OG_UPDATE_OFFICIAL_URL;
+    return c->source_url[0] ? c->source_url : og_update_default_source();
 }
 
 static unsigned poll_interval(const OgUpdateConfig *c) {
@@ -103,7 +110,7 @@ void og_update_config_defaults(OgUpdateConfig *c, const char *install_dir) {
     if (!c) return;
     memset(c, 0, sizeof(*c));
     if (install_dir) og_copy(c->install_dir, sizeof(c->install_dir), install_dir);
-    og_copy(c->source_url, sizeof(c->source_url), OG_UPDATE_OFFICIAL_URL);
+    og_copy(c->source_url, sizeof(c->source_url), og_update_default_source());
     bool configured = false;
     c->has_key = up_compiled_key(c->public_key, &configured);
     c->automatic = true;
@@ -576,7 +583,8 @@ static void check_job(OgUpdater *u) {
 
     if (!success) {
         const char *source = source_of(&cfg);
-        success = fetch_source(u, source, false, r, base, ctx, &e, &reason);
+        if (source[0]) success = fetch_source(u, source, false, r, base, ctx, &e, &reason);
+        else reason = "No update source is configured for this network";
         if (!success && !cancelled(u) && cfg.mirror_url[0])
             success = fetch_source(u, cfg.mirror_url, true, r, base, ctx, &e, &reason);
         if (!success && !cancelled(u) && !strcmp(source, OG_UPDATE_OFFICIAL_URL))
@@ -1154,9 +1162,29 @@ static void cleanup_versions(OgUpdater *u, const UpState *s) {
     VersionList *v = og_calloc(1, sizeof(*v));
     if (!v) return;
     if (og_list_dir(dir, list_versions, v)) {
+        /* Keep two further recent releases for automatic version selection. */
+        char retained[2][UP_ID] = {{0}};
+        for (size_t k = 0; k < 2; k++) {
+            char best[32] = {0};
+            for (size_t i = 0; i < v->count; i++) {
+                const char *id = v->ids[i];
+                if (!strcmp(id, s->current) || !strcmp(id, s->previous) || !strcmp(id, retained[0])) continue;
+                const char *dash = strchr(id, '-');
+                if (!dash || (size_t)(dash - id) >= sizeof(best)) continue;
+                char ver[32] = {0};
+                memcpy(ver, id, (size_t)(dash - id));
+                if (!up_version_valid(ver) || up_version_cmp(ver, s->highest) > 0) continue;
+                if (!best[0] || up_version_cmp(ver, best) > 0) {
+                    og_copy(best, sizeof(best), ver);
+                    og_copy(retained[k], UP_ID, id);
+                }
+            }
+        }
         for (size_t i = 0; i < v->count; i++) {
             const char *id = v->ids[i];
-            bool keep = !strcmp(id, s->current) || !strcmp(id, s->previous);
+            bool keep = !strcmp(id, s->current) || !strcmp(id, s->previous) ||
+                        (retained[0][0] && !strcmp(id, retained[0])) ||
+                        (retained[1][0] && !strcmp(id, retained[1]));
             for (size_t j = 0; !keep && j < u->used_count; j++)
                 if (!strcmp(id, u->used[j])) keep = true;
             char path[UP_PATH], marker[UP_PATH];
@@ -1307,6 +1335,25 @@ done:
         og_free(r);
     }
     up_unlock(plock);
+    og_mutex_unlock(u->disk);
+    end_sync(u);
+    return ok;
+}
+
+bool og_update_staged_release(OgUpdater *u, OgUpdateRelease *out, bool *restart_required) {
+    if (!out || !begin_sync(u)) return false;
+    memset(out, 0, sizeof(*out));
+    og_mutex_lock(u->disk);
+    lock(u);
+    bool staged = u->staged;
+    unlock(u);
+    UpRelease *r = og_calloc(1, sizeof(*r));
+    Context *ctx = NULL;
+    bool ok = staged && r && clone_candidate(u, r, NULL) && (ctx = context_load(u, false)) != NULL &&
+              up_fill_release(u->config.install_dir, &ctx->state, r, out);
+    if (ok && restart_required) *restart_required = runtime_changed(ctx, &r->m);
+    context_free(ctx);
+    if (r) { up_release_free(r); og_free(r); }
     og_mutex_unlock(u->disk);
     end_sync(u);
     return ok;

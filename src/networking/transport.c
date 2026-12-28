@@ -10,6 +10,7 @@ enum {
 #define DATA_HEADER 19
 #define HELLO_SIZE 600
 #define COOKIE_OFFSET 98
+#define EXT_OFFSET (COOKIE_OFFSET + 16)
 
 typedef struct {
     OgAddr addr;
@@ -192,6 +193,11 @@ bool net_open(OgSession *s, uint16_t port) {
         if (port == 0 || og_udp_port(s->socket) == port) return true;
         return false;
     }
+    if (!s->multiplayer_allowed) {
+        session_status(s, "Multiplayer is unavailable: %s",
+                       og_compat_message(s->compat_result ? s->compat_result : OG_COMPAT_UNSIGNED));
+        return false;
+    }
     s->socket = og_udp_open(port, s->config.loopback_only, false);
     if (!s->socket) return false;
     if (s->config.use_relay) net_relay_register(s, true);
@@ -250,15 +256,20 @@ Conn *net_connect(OgSession *s, OgAddr addr, const uint8_t *pin, uint8_t purpose
     og_writer_init(&w, HELLO_SIZE);
     prefix(&w, P_HELLO);
     og_put_u64(&w, c->local_id);
-    og_put_u16(&w, OG_PROTOCOL_MIN);
-    og_put_u16(&w, OG_PROTOCOL_MAX);
-    og_put_u16(&w, OG_CONTENT_VERSION);
+    og_put_u16(&w, compat_protocol_min(s));
+    og_put_u16(&w, s->release.protocol_max);
+    og_put_u16(&w, (uint16_t)OG_MIN(s->release.content_max, 0xffffu));
     og_put(&w, s->identity.public_key, 32);
     og_put(&w, c->eph_public, 32);
     og_put(&w, s->world_id, 16);
     og_put_u8(&w, purpose);
     uint8_t zero[16] = {0};
     og_put(&w, zero, 16);
+    if (s->release.protocol_max >= OG_PROTOCOL_NETWORK) {
+        og_put(&w, "OGN1", 4);
+        og_put(&w, s->network.id, 32);
+        compat_put_info(&w, &s->release);
+    }
     while (w.ok && w.len < HELLO_SIZE) og_put_u8(&w, 0);
     if (!w.ok) {
         og_writer_free(&w);
@@ -286,6 +297,7 @@ static void cookie_for(OgSession *s, const Route *r, const uint8_t *hello, uint6
     crypto_blake2b_update(&h, b, sizeof(b));
     if (r->relayed) crypto_blake2b_update(&h, r->peer, 32);
     crypto_blake2b_update(&h, hello, COOKIE_OFFSET);
+    crypto_blake2b_update(&h, hello + EXT_OFFSET, HELLO_SIZE - EXT_OFFSET);
     crypto_blake2b_final(&h, out);
 }
 
@@ -297,9 +309,9 @@ static void send_error(OgSession *s, const Route *r, uint64_t client_id,
     og_put_u64(&w, client_id);
     og_put_u8(&w, code);
     og_put(&w, s->identity.public_key, 32);
-    og_put_u16(&w, OG_PROTOCOL_MIN);
-    og_put_u16(&w, OG_PROTOCOL_MAX);
-    og_put_u16(&w, OG_CONTENT_VERSION);
+    og_put_u16(&w, compat_protocol_min(s));
+    og_put_u16(&w, s->release.protocol_max);
+    og_put_u16(&w, (uint16_t)OG_MIN(s->content, 0xffffu));
     uint8_t h[32], sig[64];
     hash_parts(h, w.data, w.len, client_eph, 32);
     og_sign(&s->identity, "handshake-error", h, 32, sig);
@@ -355,8 +367,52 @@ static void receive_hello(OgSession *s, const Route *route, const uint8_t *data,
         return;
     }
 
-    uint16_t version = net_negotiate(min, max, OG_PROTOCOL_MIN, OG_PROTOCOL_MAX);
-    if (!version || (purpose != PURPOSE_UPDATE && content != OG_CONTENT_VERSION)) {
+    OgReleaseInfo remote;
+    memset(&remote, 0, sizeof(remote));
+    bool extended = !memcmp(data + EXT_OFFSET, "OGN1", 4);
+    if (extended) {
+        uint8_t network[32];
+        r.pos = EXT_OFFSET + 4;
+        og_get(&r, network, 32);
+        compat_get_info(&r, &remote);
+        if (!r.ok || remote.protocol_max != max || remote.protocol_min > min ||
+            !og_is_zero(data + r.pos, len - r.pos)) {
+            s->stats.packets_rejected++;
+            return;
+        }
+        if (!og_equal(network, s->network.id, 32)) {
+            send_error(s, route, cid, eph, 4);
+            return;
+        }
+        OgCompatResult cr = compat_check_peer(s, &remote, purpose);
+        if (cr != OG_COMPAT_OK) {
+            send_error(s, route, cid, eph, cr == OG_COMPAT_SECURITY || cr == OG_COMPAT_REVOKED ? 5 : 1);
+            return;
+        }
+    } else {
+        if (!og_is_zero(data + EXT_OFFSET, len - EXT_OFFSET)) {
+            s->stats.packets_rejected++;
+            return;
+        }
+        /* Legacy peers exist only on the unsigned development network. */
+        if (s->network.signed_releases || strcmp(s->network.name, "opengame") ||
+            max != OG_PROTOCOL_LEGACY || s->release.min_security_level > 1 ||
+            (purpose != PURPOSE_UPDATE && content != s->content)) {
+            send_error(s, route, cid, eph, 1);
+            return;
+        }
+        og_copy(remote.version, sizeof(remote.version), "0.1.0");
+        remote.protocol_min = remote.protocol_max = OG_PROTOCOL_LEGACY;
+        remote.content_min = remote.content_max = content;
+        remote.security_level = remote.min_security_level = 1;
+    }
+    uint16_t version = net_negotiate(min, max, compat_protocol_min(s), s->release.protocol_max);
+    if (!version) {
+        send_error(s, route, cid, eph, 1);
+        return;
+    }
+    uint32_t chosen = purpose == PURPOSE_UPDATE ? og_compat_content(&s->release, &remote) : s->content;
+    if (purpose != PURPOSE_UPDATE && (chosen < remote.content_min || chosen > remote.content_max)) {
         send_error(s, route, cid, eph, 1);
         return;
     }
@@ -401,6 +457,8 @@ static void receive_hello(OgSession *s, const Route *route, const uint8_t *data,
     memcpy(c->key, key, 32);
     c->purpose = purpose;
     c->version = version;
+    c->release = remote;
+    c->content = chosen;
     memcpy(c->hello, data, len);
     c->hello_len = len;
 
@@ -413,7 +471,7 @@ static void receive_hello(OgSession *s, const Route *route, const uint8_t *data,
     og_put_u64(&w, cid);
     og_put_u64(&w, c->local_id);
     og_put_u16(&w, version);
-    og_put_u16(&w, OG_CONTENT_VERSION);
+    og_put_u16(&w, (uint16_t)OG_MIN(chosen, 0xffffu));
     og_put(&w, s->identity.public_key, 32);
     og_put(&w, c->eph_public, 32);
     transcript(c->transcript, data, len, w.data, w.len);
@@ -472,8 +530,10 @@ static void receive_response(OgSession *s, const Route *route, const uint8_t *da
     transcript(tr, c->hello, c->hello_len, data, len - 64);
     signature_data(sd, tr, 1);
     if ((c->has_pin && !same_key(c->pinned, key)) ||
-        version < OG_PROTOCOL_MIN || version > OG_PROTOCOL_MAX ||
-        (c->purpose != PURPOSE_UPDATE && content != OG_CONTENT_VERSION) ||
+        version < compat_protocol_min(s) || version > s->release.protocol_max ||
+        (c->purpose != PURPOSE_UPDATE &&
+         (content < s->release.content_min || content > s->release.content_max ||
+          (s->ready && content != s->content))) ||
         !og_verify(key, "handshake", sd, sizeof(sd), sig)) {
         s->stats.packets_rejected++;
         return;
@@ -487,6 +547,7 @@ static void receive_response(OgSession *s, const Route *route, const uint8_t *da
     memcpy(c->key, key, 32);
     c->remote_id = sid;
     c->version = version;
+    c->content = content;
 
     signature_data(sd, tr, 2);
     og_sign(&s->identity, "handshake", sd, sizeof(sd), sig);
@@ -508,7 +569,7 @@ static void receive_response(OgSession *s, const Route *route, const uint8_t *da
         c->established = c->last_recv = og_time();
         c->last_handshake = og_time();
         conn_send_raw(s, c, c->handshake, c->handshake_len);
-        session_connected(s, c);
+        compat_connected(s, c);
     }
     og_writer_free(&w);
 }
@@ -543,7 +604,7 @@ static void receive_finish(OgSession *s, const Route *route, const uint8_t *data
     c->state = C_ESTABLISHED;
     c->established = c->last_recv = og_time();
     c->handshake_len = 0;
-    session_connected(s, c);
+    compat_connected(s, c);
 }
 
 static void receive_error(OgSession *s, const Route *route, const uint8_t *data, size_t len) {
@@ -554,7 +615,7 @@ static void receive_error(OgSession *s, const Route *route, const uint8_t *data,
     uint8_t code = og_get_u8(&r);
     uint8_t key[32], sig[64], h[32];
     og_get(&r, key, 32);
-    og_get_u16(&r); og_get_u16(&r); og_get_u16(&r);
+    uint16_t emin = og_get_u16(&r), emax = og_get_u16(&r), econtent = og_get_u16(&r);
     size_t signed_len = r.pos;
     og_get(&r, sig, 64);
     Conn *c = conn_by_id(s, id);
@@ -567,9 +628,22 @@ static void receive_error(OgSession *s, const Route *route, const uint8_t *data,
         return;
     }
     if (id == s->server_conn) {
-        if (code == 1) {
+        if (code == 1 || code == 4 || code == 5) {
             s->incompatible = true;
-            session_status(s, "Incompatible game protocol or content version");
+            s->compat_result = code == 4 ? OG_COMPAT_NETWORK : code == 5 ? OG_COMPAT_SECURITY :
+                               net_negotiate(emin, emax, s->release.protocol_min, s->release.protocol_max) ?
+                               OG_COMPAT_CONTENT : OG_COMPAT_PROTOCOL;
+            memset(&s->remote_release, 0, sizeof(s->remote_release));
+            og_copy(s->remote_release.version, sizeof(s->remote_release.version), "0.0.0");
+            s->remote_release.protocol_min = emin;
+            s->remote_release.protocol_max = emax;
+            s->remote_release.content_min = s->remote_release.content_max = econtent;
+            s->remote_release.security_level = UINT32_MAX;
+            s->remote_release.min_security_level = 1;
+            s->remote_release.release_hash[0] = 1;
+            s->have_remote_release = code != 4 && emin && emin <= emax && econtent;
+            if (code == 1) session_status(s, "Incompatible game protocol or content version");
+            else session_status(s, "%s", og_compat_message(s->compat_result));
         } else if (code == 2) {
             s->rejected = true;
             session_status(s, "The host is running a different world");
@@ -689,6 +763,8 @@ static void wr32(uint8_t *p, uint32_t v) {
 bool net_send(OgSession *s, Conn *c, const OgWriter *w, bool reliable) {
     if (!s || !c || c->state != C_ESTABLISHED || !w || !w->ok || !w->len ||
         w->len > NET_MAX_MESSAGE) return false;
+    if (!c->release_verified && w->data[0] != M_RELEASE && w->data[0] != M_RELEASE_REJECT)
+        return false;
     size_t count = (w->len + NET_FRAGMENT - 1) / NET_FRAGMENT;
     uint8_t frame[NET_INNER];
 
@@ -1110,6 +1186,10 @@ void net_flush(OgSession *s) {
         if (c->state != C_ESTABLISHED) continue;
 
         if (now - c->last_recv > PEER_TIMEOUT) {
+            net_drop(s, c, true);
+            continue;
+        }
+        if (!c->release_verified && now - c->established > 10.0) {
             net_drop(s, c, true);
             continue;
         }

@@ -76,8 +76,13 @@ hashes, so they should be shared only with trusted recipients.
 
 Version 1 checkpoint, journal, and manifest containers are readable. The world
 decoder also reads version 1 world encodings. Opening a legacy store rewrites it
-in the current format. A store written by a newer manifest or journal version is
+in the current format after copying its files to `backup-pre-migration`. A store
+written by a newer manifest, checkpoint, world encoding, or journal version is
 rejected without being overwritten.
+
+World encoding 4 adds tagged extension records. `og_persistence_convert`
+rewrites a store in encoding 3 or 4 while keeping its latest progress.
+`og-network` records the world's network and content version.
 
 ## Deletion
 

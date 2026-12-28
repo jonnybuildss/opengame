@@ -261,7 +261,7 @@ static bool unpack(uint8_t type, const uint8_t *data, size_t len, OgReader *r, u
     uint8_t hash[32], actual_hash[32];
     og_get(&h, hash, 32);
     if (!h.ok || memcmp(magic, "OGCA", 4) || version != 1 || actual != type ||
-        flags > 1 || content != OG_CONTENT_VERSION || raw > CL_ASSET_MAX ||
+        flags > 1 || content < OG_CONTENT_MIN || content > OG_CONTENT_VERSION || raw > CL_ASSET_MAX ||
         stored != len - HEADER_SIZE) return false;
     const uint8_t *payload = data + HEADER_SIZE;
     if (flags) {
@@ -766,6 +766,7 @@ static bool apply_asset(ClAssets *a, int i) {
         if (!og_file_exists(path)) continue;
         uint8_t *data = NULL; size_t len = 0;
         bool ok = og_file_read(path, &data, &len, CL_ASSET_MAX + HEADER_SIZE) &&
+                  (l == 0 || !a->verify_managed || a->verify_managed(a->verify_user, asset_name(i), data, len)) &&
                   decode_asset(a, i, data, len);
         og_free(data);
         if (!ok) {

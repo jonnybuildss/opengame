@@ -68,7 +68,7 @@ The payload contains:
 | Field | Encoding |
 | --- | --- |
 | Magic | 8 bytes, `OGREL001` |
-| Format | 16-bit, currently 1 |
+| Format | 16-bit, 1 or 2 |
 | Hash algorithm | 8-bit, 1 = BLAKE2b-256 |
 | Chunk size | 32-bit, 65536 |
 | Version, platform, executable | strings |
@@ -86,6 +86,11 @@ Each file entry contains its relative path, an 8-bit kind (runtime, asset,
 configuration, or gameplay data), a 64-bit size, a 32-byte file hash, a 32-bit
 chunk count, and one 32-byte hash per chunk. A release is limited to 32 files
 and 128 MiB in total; a manifest is limited to 256 KiB.
+
+Format 2 appends the network name and four 32-bit values after the file
+entries: security level, minimum accepted security level, oldest supported
+content version, and oldest writable save version. Format 1 manifests remain
+readable and are treated as `opengame` releases at security level 1.
 
 BLAKE2b-256 and Ed25519 come from the existing Monocypher dependency, so the
 updater adds no third-party library.
@@ -110,10 +115,10 @@ protocol range. By default, the release tool sets the upgrade range to the
 protocols supported by the new release. A maintainer can use
 `--upgrade-protocol` to authorize a transition to a different protocol.
 
-Rollback requires the previous release to read the save version written by the
-current release and to have overlapping protocol compatibility. If a migration
-makes the previous release incompatible, rollback is refused and the user must
-restore a save backup through a separate recovery procedure.
+Rollback requires the previous release to read a save version the current
+release can write, to meet the current minimum security level, and to have
+overlapping protocol compatibility. The client backs up and converts saves
+before switching. If a save cannot be converted, rollback is refused.
 
 ## Discovery, caching, and scheduling
 
@@ -192,9 +197,9 @@ updater instance. If only assets, configuration, or compatible gameplay data
 change, the game can load those files from the new active directory at a safe
 point during gameplay.
 
-Cleanup retains the current release, the previous release, and releases used
-during the current updater instance, including the directory containing the
-running executable.
+Cleanup retains the current release, the previous release, two further recent
+releases for automatic version selection, and releases used during the current
+updater instance, including the directory containing the running executable.
 
 Normal updates must be newer than both the installed version and the highest
 version previously installed. An unmanaged installation uses `OG_VERSION` as
@@ -245,9 +250,23 @@ og-release sign --manifest ./dist/opengame-linux-x86_64.manifest \
 `create` accepts `--platform`, `--executable`, `--protocol min:max`,
 `--upgrade-protocol min:max`, `--content version`,
 `--save read-min:read-max:write`, `--migration none|backup`,
-`--expires unix-seconds`, and `--security`. Files under `assets/` and `shaders/`
+`--expires unix-seconds`, `--security`, `--network name`,
+`--security-level level:min`, `--content-min version`, and
+`--save-write-min version`. Files under `assets/` and `shaders/`
 are assets, files under `config/` are configuration, files under `data/` are
 gameplay data, and all other files are runtime files.
+
+`attach` appends a signed manifest to a standalone executable, and `policy`
+signs a security policy:
+
+```sh
+og-release attach --executable ./payload/opengame \
+  --manifest ./dist/opengame-linux-x86_64.manifest \
+  --key /secure/opengame-release.pub --out ./opengame-standalone
+
+og-release policy --key /secure/opengame-release.key --sequence 1 \
+  --min-security 2 --out ./security-policy.ogp
+```
 
 Publish releases manually after maintainer review by uploading every file in
 the distribution directory to a GitHub release tagged `v<version>` or
@@ -255,8 +274,9 @@ the distribution directory to a GitHub release tagged `v<version>` or
 
 ## Limitations
 
-- The updater does not migrate world saves or perform live replacement of
-  runtime code.
+- The updater does not perform live replacement of runtime code. Save
+  conversion for rollback is handled by the client; see
+  [networks, compatibility, and upgrades](compatibility.md).
 - Peer discovery and transport are provided by the multiplayer integration.
 - The platform HTTP interface does not expose response headers, so the updater
   cannot inspect `Content-Range`; cryptographic hashes detect incorrect data.

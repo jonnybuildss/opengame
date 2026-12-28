@@ -26,7 +26,17 @@ To enable signed updates, configure the build with the official release public k
 cmake -S . -B build -DOG_UPDATE_PUBLIC_KEY=<64-character-hex-ed25519-public-key>
 ```
 
-Without a configured key, the game runs normally and refuses to install updates. Keep the corresponding private signing key offline and outside the repository.
+Without a configured key, the game runs on the development network and refuses to install updates. Keep the corresponding private signing key offline and outside the repository.
+
+Independent forks should configure their own network:
+
+```sh
+cmake -S . -B build -DOG_NETWORK_NAME=myfork \
+  -DOG_UPDATE_PUBLIC_KEY=<fork-public-key> \
+  -DOG_UPDATE_URL=https://example.org/myfork/releases
+```
+
+Set `OG_VERSION` to the release version being built.
 
 For development checks on Linux or macOS:
 
@@ -93,6 +103,7 @@ Run `./build/opengame --help` for all command-line options.
 - [Distributed simulation and authority](architecture/distributed.md)
 - [Network protocol](protocols/network.md)
 - [Updates and release tooling](architecture/updates.md)
+- [Networks, compatibility, and upgrades](architecture/compatibility.md)
 - [Threat model](security/threat-model.md)
 - [Dependencies](dependencies.md)
 - [Architectural decisions](decisions)
@@ -103,4 +114,4 @@ Run `./build/opengame --help` for all command-line options.
 
 The game has no mandatory telemetry. It contacts the configured update source when automatic update checks are enabled; these checks can be disabled in the settings or with `--no-updates`.
 
-Original project code and generated content are dedicated to the public domain under [CC0 1.0 Universal](../LICENSE). You may use, modify, and distribute them for any purpose. Community forks should use their own branding and release-signing keys.
+Original project code and generated content are dedicated to the public domain under [CC0 1.0 Universal](../LICENSE). You may use, modify, and distribute them for any purpose. Community forks should use their own branding, network name, and release-signing keys.

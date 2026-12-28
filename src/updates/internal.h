@@ -49,6 +49,12 @@ bool up_platform_valid(const char *p);
 uint32_t up_chunk_count(uint64_t size);
 size_t up_chunk_len(const OgReleaseFile *f, uint32_t index);
 
+bool up_network_valid(const char *name);
+uint32_t up_security_level(const OgReleaseManifest *m);
+uint32_t up_content_min(const OgReleaseManifest *m);
+uint32_t up_save_write_min(const OgReleaseManifest *m);
+bool up_fill_release(const char *root, const UpState *s, const UpRelease *r, OgUpdateRelease *out);
+bool up_resolve_key(const uint8_t *public_key, uint8_t out[32]);
 bool up_manifest_validate(const OgReleaseManifest *m);
 bool up_release_decode(UpRelease *r, const void *data, size_t len, const uint8_t key[32]);
 void up_release_free(UpRelease *r);

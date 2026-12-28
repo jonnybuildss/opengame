@@ -8,7 +8,7 @@ typedef enum {
     O_NO_UPDATES, O_NO_AUDIO, O_NO_CACHE, O_NO_RELAUNCH, O_INSTALL,
     O_LOOPBACK, O_LOW, O_DISTANCE, O_RELAY, O_EXPORT_ASSETS, O_INVITE,
     O_DIAG, O_YAW, O_PITCH, O_SCREEN,     O_JOIN_PUBLIC, O_RELAY_SERVER, O_RELAY_CLIENTS, O_RELAY_BANDWIDTH,
-    O_PREVIEW, O_HOUR, O_MANAGED, O_COUNT
+    O_PREVIEW, O_HOUR, O_MANAGED, O_RESUME, O_COUNT
 } Option;
 
 static const struct { const char *name; bool value; const char *help; } options[O_COUNT] = {
@@ -53,7 +53,8 @@ static const struct { const char *name; bool value; const char *help; } options[
     {"--relay-bandwidth", true, "Set relay forwarding limit in kbit/s"},
     {"--preview", true, "Screenshot preview: street, interior, park, countryside, drive, map, phone"},
     {"--hour", true, "Set the displayed time of day for a screenshot (0-24)"},
-    {"--managed-child", true, "Internal: indicate a forwarded managed launch"}
+    {"--managed-child", true, "Internal: indicate a forwarded managed launch"},
+    {"--resume", false, "Internal: rejoin the world saved before a restart"}
 };
 
 void cli_help(FILE *out) {
@@ -200,6 +201,7 @@ bool cli_parse(AppOptions *o, int argc, char **argv, char *error, size_t cap) {
             if (!number(v,0,24,&d)) return fail(error,cap,"Invalid hour",v);
             o->hour=(float)d; o->has_hour=true; break;
         case O_MANAGED: COPY(managed_child); break;
+        case O_RESUME: o->resume = true; break;
         default: return fail(error, cap, "Unknown argument", arg);
         }
 #undef COPY

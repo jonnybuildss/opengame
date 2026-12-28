@@ -140,6 +140,11 @@ typedef struct Conn {
     uint32_t last_move_seq;
     uint32_t last_action;
     unsigned failures;
+
+    OgReleaseInfo release;
+    bool release_verified;
+    uint32_t content;
+    uint8_t upgrade_state;
 } Conn;
 
 typedef struct {
@@ -359,6 +364,28 @@ struct OgSession {
     uint64_t resume_epoch;
     double initial_retry;
     unsigned initial_attempts;
+
+    OgNetwork network;
+    OgReleaseInfo release;
+    uint8_t *manifest;
+    size_t manifest_len;
+    bool multiplayer_allowed;
+    OgCompatResult compat_result;
+    OgReleaseInfo remote_release;
+    bool have_remote_release;
+    uint32_t content;
+    OgSecurityPolicy policy;
+    uint8_t policy_raw[OG_POLICY_MAX_BYTES];
+    size_t policy_len;
+
+    OgUpgradeStatus upgrade;
+    uint64_t upgrade_id;
+    double upgrade_deadline;
+    uint64_t upgrade_current;
+    uint8_t upgrade_current_key[32];
+    bool upgrade_local_done;
+    uint8_t successor[32];
+    OgAddr successor_addr;
 };
 
 /* Common utilities */
@@ -426,8 +453,28 @@ enum {
     M_COMMIT,
     M_PREPARE,
     M_PLAYERS_ACK,
-    M_RELAY_INFO
+    M_RELAY_INFO,
+    M_RELEASE,
+    M_RELEASE_REJECT,
+    M_POLICY,
+    M_UPGRADE_PROPOSE,
+    M_UPGRADE_READY,
+    M_UPGRADE_GO,
+    M_UPGRADE_ABORT
 };
+
+bool compat_session_init(OgSession *s);
+void compat_session_free(OgSession *s);
+bool compat_bind_world(OgSession *s, const char *dir);
+void compat_put_info(OgWriter *w, const OgReleaseInfo *i);
+void compat_get_info(OgReader *r, OgReleaseInfo *i);
+uint16_t compat_protocol_min(const OgSession *s);
+OgCompatResult compat_check_peer(OgSession *s, const OgReleaseInfo *remote, uint8_t purpose);
+void compat_connected(OgSession *s, Conn *c);
+/* Returns true if the message was consumed by the compatibility layer. */
+bool compat_receive(OgSession *s, Conn *c, uint8_t type, OgReader *r, bool reliable);
+void compat_update(OgSession *s);
+void compat_disconnected(OgSession *s, Conn *c);
 
 void msg_init(OgWriter *w, uint8_t type);
 void session_connected(OgSession *s, Conn *c);

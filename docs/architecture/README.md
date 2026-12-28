@@ -12,7 +12,7 @@ OpenGame is a modular C17 application. Public interfaces are in `include/og/`; i
 | `security`, `identity` | Cryptographic identities, signatures, encrypted identity backups |
 | `persistence` | Checkpoints, journals, recovery, import and export |
 | `networking`, `distributed` | Encrypted multiplayer, shared simulation sessions, regional authority, worker tasks |
-| `updates` | Signed release discovery, downloading, installation, rollback |
+| `updates` | Signed release discovery, downloading, installation, rollback, network identity and compatibility |
 | `gameplay` | Application lifecycle and integration |
 
 ## Engineering principles
@@ -49,12 +49,17 @@ world state.
 
 ## Compatibility
 
-The city uses protocol version 2, content version 2 and world encoding version 3.
-World encodings 1 and 2 and legacy journal deltas remain readable. When a session
+OpenGame supports protocol versions 2 through 4, content version 2 and world
+encodings 1 through 4. Saves are written in encoding 3 by default. Legacy
+journal deltas remain readable. Players on different compatible releases can
+share a world. Network identity, release verification, upgrades and their
+limitations are described in [networks, compatibility, and upgrades](compatibility.md).
+
+When a session
 opens a world, players inside solid geometry, below the ground or unsupported by
 the new terrain are moved to a nearby safe position.
 
-Network messages, world states, save containers, assets, and release manifests carry explicit versions. Peers negotiate a mutually supported protocol version and reject incompatible content versions. The save reader accepts the previous world encoding and writes the current version. Unknown newer save versions are rejected.
+Network messages, world states, save containers, assets, and release manifests carry explicit versions. Peers negotiate a mutually supported protocol version and reject incompatible content versions. The save reader accepts earlier world encodings. Unknown newer save versions are rejected and left untouched.
 
 Data assets and compatible configuration can be reloaded during play. Executable updates are installed into a separate version directory and take effect after restart.
 
@@ -67,6 +72,7 @@ The caller generally owns objects returned by creation functions and releases th
 - The initial implementation supports up to 32 members and 8,192 world modifications per world. Every connected player receives world modifications, while movement updates are limited by distance.
 - Networking currently uses IPv4. Direct connections across restrictive NATs may require a community relay.
 - A coordinator is trusted by participants. The system does not provide Byzantine fault tolerance.
+- Signed release manifests identify a claimed release and do not prove the integrity of a remote client.
 - Software rendering uses the CPU and is intended for stylized graphics at moderate resolutions.
 - The project has not undergone an independent security audit.
 - Payments and large-scale optimization are reserved for community milestones 7–8. The city includes basic vehicles, ambient pedestrians and traffic, and everyday social activities.

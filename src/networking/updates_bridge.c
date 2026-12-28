@@ -134,7 +134,7 @@ static Conn *next_peer(OgSession *s, UpdateRequest *r) {
     Conn *best = NULL;
     for (int i = 0; i < MAX_CONNS; i++) {
         Conn *c = s->conns[i];
-        if (!c || c->state != C_ESTABLISHED) continue;
+        if (!c || c->state != C_ESTABLISHED || !c->release_verified) continue;
         if (!c->admitted && c->purpose != PURPOSE_UPDATE) continue;
         if (!c->contribution.peer_updates && c->purpose != PURPOSE_UPDATE) continue;
         bool tried = false;

@@ -2,6 +2,7 @@
 #define OG_SESSION_H
 #include "og/persistence.h"
 #include "og/platform.h"
+#include "og/compat.h"
 
 #define OG_DEFAULT_PORT 27840
 #define OG_DISCOVERY_PORT 27841
@@ -65,7 +66,19 @@ typedef struct {
     unsigned tick_rate;
     OgAddr relay;           /* optional community relay */
     bool use_relay;
+    /* Optional network and release configuration, copied when the session is
+     * created. NULL uses the build's default network. */
+    const struct OgSessionCompat *compat;
 } OgSessionConfig;
+
+typedef struct OgSessionCompat {
+    OgNetwork network;
+    OgReleaseInfo release;
+    const uint8_t *manifest;
+    size_t manifest_len;
+    const uint8_t *policy;
+    size_t policy_len;
+} OgSessionCompat;
 
 typedef struct {
     uint8_t key[32];
@@ -158,5 +171,46 @@ void og_discovery_close(OgDiscovery *d);
 /* Optional peer-to-peer update exchange. Only chunks named by a verified
  * release manifest may be requested or served. */
 bool og_session_incompatible(const OgSession *s);
+
+/* Release compatibility and coordinated upgrades. */
+typedef enum {
+    OG_UPGRADE_IDLE = 0,
+    OG_UPGRADE_PREPARING,
+    OG_UPGRADE_ROLLING,
+    OG_UPGRADE_RESTART, /* this node should restart into the target release */
+    OG_UPGRADE_ABORTED
+} OgUpgradePhase;
+
+typedef struct {
+    OgUpgradePhase phase;
+    char target[32];
+    unsigned ready, total;
+    bool local_ready;
+} OgUpgradeStatus;
+
+const OgNetwork *og_session_network(const OgSession *s);
+const OgReleaseInfo *og_session_release(const OgSession *s);
+OgCompatResult og_session_compat_result(const OgSession *s);
+/* Release information of the host that rejected this session, if known. */
+bool og_session_remote_release(const OgSession *s, OgReleaseInfo *out);
+/* Negotiated protocol with a connected peer, or 0. */
+uint16_t og_session_peer_protocol(OgSession *s, const uint8_t key[32]);
+uint32_t og_session_content(const OgSession *s);
+bool og_session_set_policy(OgSession *s, const void *data, size_t len);
+const OgSecurityPolicy *og_session_policy(const OgSession *s);
+size_t og_session_policy_bytes(const OgSession *s, uint8_t *out, size_t cap);
+
+/* Coordinator proposes a target release. Peers report whether they have it. */
+bool og_session_upgrade_propose(OgSession *s, const char *version);
+bool og_session_upgrade_ready(OgSession *s, bool ready);
+void og_session_upgrade_abort(OgSession *s);
+void og_session_upgrade_status(const OgSession *s, OgUpgradeStatus *out);
+/* Save and hand off coordination before restarting. Fills a resume ticket. */
+bool og_session_prepare_restart(OgSession *s, OgResume *resume);
+/* Rejoin after a restart using a resume ticket. */
+OgSession *og_session_resume(const OgResume *resume, const OgIdentity *identity,
+                             const char *replica_directory, const OgSessionConfig *config);
+
+OgDiscovery *og_discovery_open_network(const OgNetwork *n);
 
 #endif

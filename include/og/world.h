@@ -145,6 +145,10 @@ typedef struct {
     OgEdit *edits; /* allocated capacity OG_MAX_EDITS */
     uint16_t *index; /* OG_EDIT_HASH entries; edit index + 1, zero = empty */
     uint64_t revision; /* local runtime counter, not serialized */
+    /* Format 4 metadata. Zero content_version means OG_CONTENT_VERSION. */
+    uint32_t content_version;
+    uint16_t extension_len;
+    uint8_t extensions[1024]; /* preserved optional tagged records */
 } OgWorld;
 
 typedef struct {
@@ -210,6 +214,10 @@ bool og_world_solid(const OgWorld *w, int32_t x, int32_t y, int32_t z);
 
 /* Canonical serialization of persistent state. */
 bool og_world_encode(const OgWorld *w, OgWriter *out);
+/* Encode in a specific writable format (OG_SAVE_VERSION or OG_SAVE_EXTENDED). */
+bool og_world_encode_format(const OgWorld *w, OgWriter *out, uint16_t format);
+/* True when the data is a well-formed save this build cannot interpret. */
+bool og_world_is_future(const uint8_t *data, size_t len);
 bool og_world_decode(OgWorld *w, const uint8_t *data, size_t len); /* w allocated */
 void og_edit_encode(OgWriter *w, const OgEdit *e);
 void og_edit_decode(OgReader *r, OgEdit *e);
