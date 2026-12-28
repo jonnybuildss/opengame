@@ -15,7 +15,7 @@ static void test_serialization(void) {
     og_put_i32(&w, -123);
     og_put_f64(&w, -42.25);
     og_put_str(&w, "hello");
-    CHECK(w.ok);
+    CHECK(w.ok && w.cap <= 64);
     CHECK(w.data[1] == 0x34 && w.data[2] == 0x12);
     OgReader r = og_reader(w.data, w.len);
     char s[8];
@@ -38,6 +38,13 @@ static void test_serialization(void) {
     r = og_reader(nan, sizeof(nan));
     (void)og_get_f32(&r);
     CHECK(!r.ok);
+
+    char path[8];
+    CHECK(og_path(path, sizeof(path), "ab", "cd") && strcmp(path, "ab/cd") == 0);
+    CHECK(og_path(path, sizeof(path), "ab/", "cd") && strcmp(path, "ab/cd") == 0);
+    CHECK(!og_path(path, 5, "ab", "cd") && path[0] == 0);
+    CHECK(!og_path(path, 0, "ab", "cd"));
+    CHECK(!og_path(NULL, 8, "ab", "cd"));
 }
 
 static void test_compression(void) {
@@ -59,6 +66,35 @@ static void test_compression(void) {
     uint8_t *out = NULL;
     CHECK(!og_decompress(bad, sizeof(bad), 6, &out));
     CHECK(out == NULL);
+
+    uint8_t *c = NULL, *d = NULL;
+    size_t clen = 0;
+    CHECK(!og_compress(NULL, 4, &c, &clen));
+    CHECK(!og_decompress(NULL, 4, 4, &d));
+    CHECK(!og_decompress(bad, 0, 4, &d));
+    CHECK(og_decompress(NULL, 0, 0, &d) && d != NULL);
+    og_free(d);
+    d = NULL;
+
+    /* RLE (distance 1), overlapping (distance 3), non-overlapping, and noisy inputs. */
+    uint8_t rle[1024], overlap[1025], noisy[515];
+    memset(rle, 'A', sizeof(rle));
+    for (size_t i = 0; i < sizeof(overlap); i++) overlap[i] = (uint8_t)("abc"[i % 3]);
+    uint64_t x = 1;
+    for (size_t i = 0; i < sizeof(noisy); i++) { x = og_mix64(x); noisy[i] = (uint8_t)x; }
+    const uint8_t *cases[] = {rle, overlap, noisy};
+    const size_t lens[] = {sizeof(rle), sizeof(overlap), sizeof(noisy)};
+    for (size_t k = 0; k < 3; k++) {
+        CHECK(og_compress(cases[k], lens[k], &c, &clen));
+        if (c) {
+            CHECK(og_decompress(c, clen, lens[k], &d));
+            if (d) CHECK(memcmp(cases[k], d, lens[k]) == 0);
+            if (k < 2) CHECK(clen < lens[k] / 8);
+        }
+        og_free(c);
+        og_free(d);
+        c = d = NULL;
+    }
 }
 
 static void test_world(void) {
@@ -70,6 +106,8 @@ static void test_world(void) {
     CHECK(og_verify(id.public_key, "test", "message", 7, sig));
     CHECK(!og_verify(id.public_key, "other", "message", 7, sig));
     CHECK(!og_verify(id.public_key, "test", "Message", 7, sig));
+    CHECK(!og_verify(id.public_key, NULL, "message", 7, sig));
+    CHECK(!og_verify(id.public_key, "test", NULL, 7, sig));
 
     OgWorld w, copy;
     CHECK(og_world_init(&w, "Test world", 12345, &id));
@@ -147,6 +185,16 @@ static void test_memory(void) {
     CHECK(a.used == 0);
     og_arena_free(&a);
     CHECK(og_calloc(SIZE_MAX, 2) == NULL);
+
+    /* Ensure cur + size + sizeof(Header) cannot overflow int64_t and bypass limit. */
+    void *hold = og_alloc(64);
+    CHECK(hold != NULL);
+    OgMemStats before = og_mem_stats();
+    CHECK(og_alloc((size_t)INT64_MAX - 16) == NULL);
+    CHECK(og_alloc((size_t)INT64_MAX - 32) == NULL);
+    OgMemStats after = og_mem_stats();
+    CHECK(after.current == before.current && after.failures == before.failures + 2);
+    og_free(hold);
 }
 
 int main(void) {

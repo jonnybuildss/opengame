@@ -235,7 +235,7 @@ static bool validate_life(OgSession *s, int actor, const OgAction *a, const char
         if (!og_city_building(w->seed, l->dest_x, l->dest_z, l->dest_slot, &b))
             FAIL("Invalid delivery destination");
         if (!delivery_reachable(&b, p)) FAIL("Go to the delivery destination first");
-        if (l->cash + l->reward > 10000000) FAIL("Cash limit reached");
+        if (l->cash > 10000000u || l->reward > 10000000u - l->cash) FAIL("Cash limit reached");
         return true;
     }
     case OG_ACT_CANCEL_DELIVERY:

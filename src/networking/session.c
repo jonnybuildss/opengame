@@ -341,6 +341,7 @@ static OgSession *join_info(JoinInfo *info, const OgIdentity *identity,
         !og_copy(s->directory, sizeof(s->directory), replica_directory)) {
         compat_session_free(s);
         og_world_delete(s->world); og_world_delete(s->replicated); og_world_delete(s->conflict);
+        og_wipe(s, sizeof(*s));
         og_free(s);
         og_wipe(&j, sizeof(j));
         return NULL;
@@ -882,7 +883,8 @@ static void receive_delta(OgSession *s, Conn *c, OgReader *r) {
         net_drop(s, c, true);
         return;
     }
-    if (epoch < s->world->epoch || base + 1 <= s->world->sequence) {
+    if (epoch < s->world->epoch ||
+        (epoch == s->world->epoch && (base < s->world->sequence || base == UINT64_MAX))) {
         s->stats.duplicates++;
         return;
     }
@@ -1673,7 +1675,8 @@ void session_receive(OgSession *s, Conn *c, const uint8_t *data, size_t len, boo
     case M_HEARTBEAT: {
         uint64_t epoch = og_get_u64(&r), seq = og_get_u64(&r);
         if (!from_server || !og_reader_done(&r)) break;
-        if (epoch != s->world->epoch || seq > s->world->sequence + 64)
+        if (epoch != s->world->epoch ||
+            (seq > s->world->sequence && seq - s->world->sequence > 64))
             request_resync(s, c);
         break;
     }

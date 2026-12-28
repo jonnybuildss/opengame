@@ -20,6 +20,7 @@ void og_put(OgWriter *w, const void *data, size_t len) {
     size_t need = w->len + len;
     if (need > w->cap) {
         size_t cap = w->cap ? w->cap : 256;
+        if (cap > w->max) cap = w->max;
         while (cap < need) {
             if (cap > w->max / 2) { cap = w->max; break; }
             cap *= 2;
@@ -151,8 +152,8 @@ bool og_copy(char *dst, size_t cap, const char *src) {
 bool og_path(char *dst, size_t cap, const char *dir, const char *name) {
     if (!dst || !cap || !dir || !name) return false;
     size_t a = strlen(dir), b = strlen(name);
-    bool sep = a > 0 && dir[a - 1] != '/' && dir[a - 1] != '\\';
-    if (a + b + (sep ? 1 : 0) + 1 > cap) { dst[0] = 0; return false; }
+    size_t sep = a > 0 && dir[a - 1] != '/' && dir[a - 1] != '\\' ? 1 : 0;
+    if (a >= cap || sep >= cap - a || b >= cap - a - sep) { dst[0] = 0; return false; }
     memcpy(dst, dir, a);
     if (sep) dst[a++] = '/';
     memcpy(dst + a, name, b + 1);
@@ -205,26 +206,31 @@ static uint32_t hash3(const uint8_t *p) {
 }
 
 bool og_compress(const uint8_t *in, size_t len, uint8_t **out, size_t *out_len) {
+    if (!out || !out_len) return false;
     *out = NULL; *out_len = 0;
-    if (len > SIZE_MAX / 2 || len > UINT32_MAX) return false;
+    if ((!in && len) || len > SIZE_MAX / 2 || len > UINT32_MAX) return false;
     size_t cap = len + len / 8 + 16;
     uint8_t *dst = (uint8_t *)og_alloc(cap);
-    uint32_t *table = (uint32_t *)og_alloc(4096 * sizeof(uint32_t));
-    if (!dst || !table) { og_free(dst); og_free(table); return false; }
-    memset(table, 0xff, 4096 * sizeof(uint32_t));
+    if (!dst) return false;
+    uint32_t table[4096];
+    memset(table, 0xff, sizeof(table));
     size_t i = 0, o = 0;
     while (i < len) {
         size_t flag_pos = o++;
         uint8_t flags = 0;
         for (int bit = 0; bit < 8 && i < len; bit++) {
             size_t match = 0, dist = 0;
-            if (len - i >= 3) {
+            if (len - i >= 4) {
                 uint32_t h = hash3(in + i);
                 uint32_t prev = table[h];
                 table[h] = (uint32_t)i;
-                if (prev != UINT32_MAX && i > prev && i - prev <= 65535) {
+                if (prev != UINT32_MAX && i > prev && i - prev <= 65535 &&
+                    memcmp(in + prev, in + i, 4) == 0) {
                     dist = i - prev;
-                    while (match < 258 && i + match < len && in[prev + match] == in[i + match]) match++;
+                    match = 4;
+                    size_t limit = len - i;
+                    if (limit > 258) limit = 258;
+                    while (match < limit && in[prev + match] == in[i + match]) match++;
                 }
             }
             if (match >= 4) {
@@ -239,14 +245,15 @@ bool og_compress(const uint8_t *in, size_t len, uint8_t **out, size_t *out_len) 
         }
         dst[flag_pos] = flags;
     }
-    og_free(table);
     *out = dst;
     *out_len = o;
     return true;
 }
 
 bool og_decompress(const uint8_t *in, size_t len, size_t expected, uint8_t **out) {
+    if (!out) return false;
     *out = NULL;
+    if ((!in && len) || (!len && expected)) return false;
     uint8_t *dst = (uint8_t *)og_alloc(expected ? expected : 1);
     if (!dst) return false;
     size_t i = 0, o = 0;
@@ -263,7 +270,14 @@ bool og_decompress(const uint8_t *in, size_t len, size_t expected, uint8_t **out
                 size_t n = (size_t)in[i + 2] + 3;
                 i += 3;
                 if (!dist || dist > o || n > expected - o) goto fail;
-                for (size_t k = 0; k < n; k++) { dst[o] = dst[o - dist]; o++; }
+                if (dist >= n) {
+                    memcpy(dst + o, dst + o - dist, n);
+                } else if (dist == 1) {
+                    memset(dst + o, dst[o - 1], n);
+                } else {
+                    for (size_t k = 0; k < n; k++) dst[o + k] = dst[o + k - dist];
+                }
+                o += n;
             } else {
                 if (o == expected) goto fail;
                 dst[o++] = in[i++];
