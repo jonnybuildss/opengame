@@ -1155,11 +1155,9 @@ static OgVec3 interpolated(const PlayerRuntime *p, double now, float *yaw, float
         p->from.y + (p->to.y - p->from.y) * t,
         p->from.z + (p->to.z - p->from.z) * t
     };
-    float dyaw = p->to_yaw - p->from_yaw;
-    const float pi = 3.14159265358979323846f;
-    while (dyaw > pi) dyaw -= 2 * pi;
-    while (dyaw < -pi) dyaw += 2 * pi;
-    if (yaw) *yaw = p->from_yaw + dyaw * (float)t;
+    /* The shorter way round, whatever size the numbers have. */
+    float from = wrap_angle(p->from_yaw), turn = wrap_angle(wrap_angle(p->to_yaw) - from);
+    if (yaw) *yaw = from + turn * (float)t;
     if (pitch) *pitch = p->from_pitch + (p->to_pitch - p->from_pitch) * (float)t;
     return v;
 }

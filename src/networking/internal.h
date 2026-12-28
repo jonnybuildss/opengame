@@ -487,6 +487,8 @@ void action_decode(OgReader *r, OgAction *a);
 bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reason);
 bool game_execute(OgSession *s, int actor, const OgAction *a);
 bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch);
+/* The same direction between -pi and pi. Other players choose these numbers. */
+float wrap_angle(float a);
 bool game_access(OgSession *s, const uint8_t key[32], const uint8_t *token, uint8_t *role, int *invite);
 bool commit_world(OgSession *s, const uint8_t *event, size_t event_len);
 void session_broadcast(OgSession *s, const OgWriter *w, bool reliable, bool replicas_only);

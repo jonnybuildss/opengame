@@ -699,6 +699,10 @@ bool game_execute(OgSession *s, int actor, const OgAction *a) {
     return true;
 }
 
+float wrap_angle(float a) {
+    return isfinite(a) ? remainderf(a, 6.28318530718f) : 0;
+}
+
 bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch) {
     OgWorld *w = s->world;
     if (actor < 0 || actor >= w->member_count) return false;
@@ -709,6 +713,8 @@ bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch) {
         !isfinite(yaw) || !isfinite(pitch)) return false;
     if (fabs(pos.x) >= OG_WORLD_LIMIT - 2 || fabs(pos.z) >= OG_WORLD_LIMIT - 2 ||
         pos.y < -500 || pos.y > 2048 || fabs(pitch) > 3.2f) return false;
+    /* Guests up to version 0.2.1 never finish turning towards a huge angle. */
+    yaw = wrap_angle(yaw);
 
     double now = og_time();
     double elapsed = p->last_move > 0 ? now - p->last_move : 0.1;
@@ -730,7 +736,7 @@ bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch) {
     int steps = (int)ceil(dist / (driving ? 0.5 : 0.2));
     if (steps > 200) return false;
     if (driving) {
-        float turn = remainderf(yaw - m->yaw, 6.28318530718f);
+        float turn = wrap_angle(yaw - m->yaw);
         /* Bound turning as well as translation, allowing for packet loss. */
         if (fabsf(turn) > 1.2f + (float)OG_MIN(elapsed, 2.0) * 3.0f) return false;
         for (int i = 1; i <= steps; i++) {
