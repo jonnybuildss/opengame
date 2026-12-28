@@ -42,6 +42,8 @@ Implementations live in `src/platform/`:
   last, in the same form for all makers: buttons are named by their place. No
   library is added. Windows reads Xbox controllers through XInput, loaded only
   from the system folder, and the reports of PlayStation controllers directly.
+  It does not translate Nintendo's own controllers, which therefore do nothing
+  there.
   Linux reads `/dev/input`, where the login service grants access to controllers,
   and looks for new ones when that folder changes. macOS calls Apple's framework
   through the C interface of the Objective-C runtime. Vibration works with Xbox
