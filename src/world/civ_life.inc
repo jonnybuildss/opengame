@@ -426,6 +426,32 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         }
         return true;
     }
+    case CIV_OP_GUILD_PROJECT: case CIV_OP_GUILD_PAYOUT: case CIV_OP_GUILD_KICK: {
+        if (p->guild >= CIV_GUILDS) NO("You are not in an organization");
+        CivGuild *g = &c->guilds[p->guild];
+        if (a->op == CIV_OP_GUILD_PROJECT) {
+            if (p->cooldown >= 5) NO("You have done enough today");
+            p->cooldown++;
+            g->prestige = (uint16_t)OG_MIN(60000, g->prestige + 1);
+            g->funds = addm(g->funds, local(c, g->country, 50));
+            p->reputation = adj(p->reputation, 1);
+            return true;
+        }
+        if (g->leader != actor) NO("Only the leader can do that");
+        if (a->op == CIV_OP_GUILD_KICK) {
+            if (a->target < 0 || a->target >= w->member_count || a->target == actor || c->players[a->target].guild != p->guild)
+                NO("Choose another member");
+            c->players[a->target].guild = CIV_NONE;
+            return true;
+        }
+        int count = 0;
+        for (int i = 0; i < w->member_count; i++) count += c->players[i].guild == p->guild;
+        uint32_t share = g->funds / 2 / (uint32_t)OG_MAX(1, count);
+        if (!share) NO("The organization has no funds");
+        for (int i = 0; i < w->member_count; i++)
+            if (c->players[i].guild == p->guild) { g->funds -= share; earn(&c->players[i], g->country, share); }
+        return true;
+    }
     default:
         NO("Unknown action");
     }

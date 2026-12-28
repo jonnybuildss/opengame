@@ -682,7 +682,16 @@ void civ_menu(App *a) {
             for (int i = 0; i < w->member_count; i++) if (c->players[i].guild == p->guild) ui_label(a, w->members[i].name);
             uint32_t q = quantity(a);
             if (act(a, "Contribute funds", CIV_OP_GUILD_FUND, 0, 0, q)) return;
-            if (g->leader == me && act(a, "Upgrade organization", CIV_OP_GUILD_UPGRADE, 0, 0, 0)) return;
+            ui_label(a, F("Prestige %u", g->prestige));
+            if (act(a, "Work on an organization project", CIV_OP_GUILD_PROJECT, 0, 0, 0)) return;
+            if (g->leader == me) {
+                if (act(a, "Upgrade organization", CIV_OP_GUILD_UPGRADE, 0, 0, 0)) return;
+                if (act(a, "Share half the funds with members", CIV_OP_GUILD_PAYOUT, 0, 0, 0)) return;
+                for (int i = 0; i < w->member_count; i++)
+                    if (i != me && c->players[i].guild == p->guild && ui_button(a, F("Remove %.20s", w->members[i].name))) {
+                        send_full(a, CIV_OP_GUILD_KICK, 0, 0, 0, NULL, i); return;
+                    }
+            }
             if (act(a, "Leave organization", CIV_OP_GUILD_LEAVE, 0, 0, 0)) return;
             break;
         }
