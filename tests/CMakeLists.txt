@@ -13,9 +13,6 @@ foreach(fragment platform client multiplayer updates launch)
   endif()
 endforeach()
 
-og_add_test(test_city city_test.c)
-og_add_test(test_compat test_compat.c)
-
 if(WIN32)
   add_library(planted MODULE planted.c)
   add_test(NAME planted_libraries COMMAND ${CMAKE_COMMAND} -DGAME=$<TARGET_FILE:opengame>
@@ -23,3 +20,6 @@ if(WIN32)
     -P "${CMAKE_CURRENT_SOURCE_DIR}/planted.cmake")
   set_tests_properties(planted_libraries PROPERTIES TIMEOUT 120)
 endif()
+
+og_add_test(test_city city_test.c)
+og_add_test(test_compat test_compat.c)
