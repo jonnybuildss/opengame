@@ -293,8 +293,11 @@ static int read_manifest(OgPersistence *p, int slot, Manifest *m) {
     if (!og_file_read(path, &data, &len, 1024)) return -1;
     uint16_t v = read_version(data, len, "OGMF");
     int result = -1;
-    if (v > 2) result = -2;
-    else if ((v == 1 || v == 2) && unseal(data, len)) {
+    /* Every version ends with a checksum. Without a matching one, a high version
+     * number is damage and not the work of a newer game. */
+    bool sealed = unseal(data, len);
+    if (v > 2 && sealed) result = -2;
+    else if ((v == 1 || v == 2) && sealed) {
         OgReader r = og_reader(data, len - 32);
         r.pos = 6;
         memset(m, 0, sizeof(*m));
@@ -386,7 +389,8 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
         return true;
     }
     uint16_t version = read_version(data, len, "OGJL");
-    if (version > 2) {
+    bool sealed = len >= expected.len && unseal(data, expected.len);
+    if (version > 2 && sealed) {
         js->future = true;
         og_free(data); og_writer_free(&expected);
         return false;
@@ -394,20 +398,25 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
     if (len < expected.len || memcmp(data, expected.data, expected.len)) {
         /* Legacy journal headers differ only by version and checksum. */
         bool legacy_ok = false;
-        if (version == 1 && len >= expected.len && unseal(data, expected.len)) {
+        if (version == 1 && sealed) {
             OgReader h = og_reader(data, expected.len - 32);
             h.pos = 6;
             uint64_t id = og_get_u64(&h);
             uint8_t cp[32]; og_get(&h, cp, 32);
             legacy_ok = id == ref->journal && !memcmp(cp, ref->checkpoint, 32);
         }
-        if (!legacy_ok) {
+        if (legacy_ok) {
+            js->legacy = true;
+            og_hash(js->head, data, expected.len);
+        } else {
+            /* Only the header is damaged if the records still continue the chain
+             * that starts with the expected header. */
             js->damaged = true;
-            og_free(data); og_writer_free(&expected);
-            return true;
+            if (len < expected.len) {
+                og_free(data); og_writer_free(&expected);
+                return true;
+            }
         }
-        js->legacy = true;
-        og_hash(js->head, data, expected.len);
     }
     size_t pos = expected.len;
     og_writer_free(&expected);
