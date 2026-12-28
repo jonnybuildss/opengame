@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include "internal.h"
+#include "gl_context.h"
 
 /* Support both manual reference counting and ARC. */
 #if __has_feature(objc_arc)
@@ -22,6 +23,12 @@ struct OgWindow {
     bool capture_requested, captured;
     float wheel_remainder;
     int key_map[256];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSOpenGLContext *gl_ctx;
+#pragma clang diagnostic pop
+    OgLib *gl_lib;
+    bool gl_active;
 };
 
 static void apply_capture(OgWindow *w, bool active);
@@ -98,6 +105,7 @@ static int map_keycode(unsigned short code) {
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
+    if (owner && owner->gl_active) return;
     NSGraphicsContext *context = [NSGraphicsContext currentContext];
     if (!context) return;
     CGContextRef cg = [context CGContext];
@@ -285,6 +293,14 @@ static int map_keycode(unsigned short code) {
     ogp_input_focus(&owner->input, false);
     memset(owner->key_map, 0, sizeof(owner->key_map));
 }
+- (void)windowDidResize:(NSNotification *)n {
+    (void)n;
+    if (!owner || !owner->gl_active || !owner->gl_ctx) return;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [owner->gl_ctx update];
+#pragma clang diagnostic pop
+}
 @end
 
 static void apply_capture(OgWindow *w, bool active) {
@@ -349,6 +365,7 @@ OgWindow *og_window_create(const char *title, int width, int height) {
 
 void og_window_destroy(OgWindow *w) {
     if (!w) return;
+    og_window_gl_destroy(w);
     @autoreleasepool {
         apply_capture(w, false);
         w->view->owner = NULL;
@@ -455,3 +472,114 @@ bool og_clipboard_set(const char *text) {
     }
     return ok;
 }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
+bool og_window_gl_create(OgWindow *w) {
+    if (!w || !w->view) return false;
+    if (w->gl_active && w->gl_ctx) return true;
+    bool ok = false;
+    @autoreleasepool {
+        OgLib *lib = og_lib_open("/System/Library/Frameworks/OpenGL.framework/OpenGL");
+        if (!lib) return false;
+        NSOpenGLPixelFormatAttribute attrs[] = {
+            NSOpenGLPFAColorSize, 24,
+            NSOpenGLPFAAlphaSize, 8,
+            NSOpenGLPFADepthSize, 24,
+            NSOpenGLPFADoubleBuffer,
+            NSOpenGLPFAAccelerated,
+            NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion3_2Core,
+            0
+        };
+        NSOpenGLPixelFormat *fmt = [[NSOpenGLPixelFormat alloc] initWithAttributes:attrs];
+        if (!fmt) {
+            NSOpenGLPixelFormatAttribute fallback[] = {
+                NSOpenGLPFAColorSize, 24,
+                NSOpenGLPFAAlphaSize, 8,
+                NSOpenGLPFADepthSize, 24,
+                NSOpenGLPFADoubleBuffer,
+                NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion3_2Core,
+                0
+            };
+            fmt = [[NSOpenGLPixelFormat alloc] initWithAttributes:fallback];
+        }
+        if (!fmt) {
+            og_lib_close(lib);
+            return false;
+        }
+        NSOpenGLContext *ctx = [[NSOpenGLContext alloc] initWithFormat:fmt shareContext:nil];
+        OG_RELEASE(fmt);
+        if (!ctx) {
+            og_lib_close(lib);
+            return false;
+        }
+        [w->view setWantsBestResolutionOpenGLSurface:YES];
+        [ctx setView:w->view];
+        [ctx makeCurrentContext];
+        int swap = 1;
+        [ctx setValues:&swap forParameter:NSOpenGLContextParameterSwapInterval];
+        w->gl_ctx = ctx;
+        w->gl_lib = lib;
+        w->gl_active = true;
+        ok = true;
+    }
+    return ok;
+}
+
+void og_window_gl_destroy(OgWindow *w) {
+    if (!w) return;
+    @autoreleasepool {
+        if (w->gl_ctx) {
+            if ([NSOpenGLContext currentContext] == w->gl_ctx)
+                [NSOpenGLContext clearCurrentContext];
+            [w->gl_ctx clearDrawable];
+            OG_RELEASE(w->gl_ctx);
+            w->gl_ctx = nil;
+        }
+        if (w->gl_lib) {
+            og_lib_close(w->gl_lib);
+            w->gl_lib = NULL;
+        }
+        w->gl_active = false;
+    }
+}
+
+bool og_window_gl_make_current(OgWindow *w) {
+    if (!w || !w->gl_active || !w->gl_ctx) return false;
+    @autoreleasepool {
+        [w->gl_ctx makeCurrentContext];
+    }
+    return true;
+}
+
+void og_window_gl_swap(OgWindow *w) {
+    if (!w || !w->gl_active || !w->gl_ctx) return;
+    @autoreleasepool {
+        [w->gl_ctx flushBuffer];
+    }
+}
+
+void og_window_gl_size(OgWindow *w, int *width, int *height) {
+    if (w && w->gl_active && w->gl_ctx) {
+        @autoreleasepool {
+            [w->gl_ctx update];
+        }
+    }
+    og_window_size(w, width, height);
+}
+
+void og_window_gl_swap_interval(OgWindow *w, int interval) {
+    if (!w || !w->gl_active || !w->gl_ctx) return;
+    @autoreleasepool {
+        int v = interval ? 1 : 0;
+        [w->gl_ctx setValues:&v forParameter:NSOpenGLContextParameterSwapInterval];
+    }
+}
+
+void *og_window_gl_proc(OgWindow *w, const char *name) {
+    if (!w || !w->gl_lib || !name) return NULL;
+    return og_lib_sym(w->gl_lib, name);
+}
+
+#pragma clang diagnostic pop

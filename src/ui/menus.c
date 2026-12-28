@@ -74,6 +74,9 @@ static void setting(App *a, const char *name, const char *label, int step) {
     else if (!strcmp(name, "language")) {
         static const char *langs[] = {"English", "Espanol", "Francais"};
         og_copy(value, sizeof(value), langs[OG_CLAMP(*p, 0, 2)]);
+    } else if (!strcmp(name, "graphics_quality")) {
+        static const char *tiers[] = {"Low", "Medium", "High", "Ultra"};
+        og_copy(value, sizeof(value), tiers[OG_CLAMP(*p, 0, 3)]);
     } else snprintf(value, sizeof(value), "%d", *p);
     int change = ui_choice(a, label, value);
     if (!change) return;
@@ -83,10 +86,13 @@ static void setting(App *a, const char *name, const char *label, int step) {
     *p = OG_CLAMP(next, d->min, d->max);
     if (!strcmp(name, "low_spec") && *p) {
         a->settings.textures = 0;
+        a->settings.graphics_quality = CL_QUALITY_LOW;
         if (a->settings.render_distance > 3) a->settings.render_distance = 3;
         if (a->settings.resolution > 60) a->settings.resolution = 60;
     } else if (!strcmp(name, "low_spec") && !*p) {
         a->settings.textures = 1;
+        if (a->settings.graphics_quality == CL_QUALITY_LOW)
+            a->settings.graphics_quality = CL_QUALITY_HIGH;
     }
     if (!cl_settings_validate(&a->settings)) {
         a->settings = old;
@@ -185,6 +191,8 @@ static void settings_menu(App *a) {
     if (change) a->settings_tab = (a->settings_tab + change + 3) % 3;
     switch (a->settings_tab) {
     case 0:
+        setting(a, "graphics_quality", "Graphics quality", 1);
+        setting(a, "use_opengl", "GPU renderer (OpenGL)", 1);
         setting(a, "render_distance", "Render distance (chunks)", 1);
         setting(a, "resolution", "3D resolution (%)", 5);
         setting(a, "dynamic_resolution", "Dynamic resolution", 1);
@@ -750,6 +758,13 @@ static void diagnostics(App *a) {
         snprintf(lines[n++], 192, "3D %dx%d  triangles %llu  visible chunks %u  culled %u",
                  r->scene_width, r->scene_height, (unsigned long long)r->stats.drawn,
                  r->stats.chunks_visible, r->stats.chunks_culled);
+        if (r->gpu_active) {
+            static const char *const qn[4] = {"Low", "Medium", "High", "Ultra"};
+            snprintf(lines[n++], 192, "GPU %.64s  quality %s  draws %u  gpu_ms %.2f",
+                     r->gpu_name[0] ? r->gpu_name : "OpenGL 3.3",
+                     qn[OG_CLAMP(r->graphics_quality, 0, 3)],
+                     r->gpu_draws, (double)r->gpu_frame_ms);
+        }
         snprintf(lines[n++], 192, "Mesh memory %.2f MB  allocations/s %llu",
                  (double)a->stream.mesh_bytes/1048576, (unsigned long long)a->allocations_per_second);
         snprintf(lines[n++], 192, "Terrain session %llu  fallback %llu  rejected tasks %llu",

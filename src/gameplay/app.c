@@ -237,6 +237,14 @@ void app_apply_settings(App *a, bool persist) {
     a->audio.ambient = (float)s->ambient_volume / 100;
     a->renderer.textures = s->textures && !s->low_spec;
     a->renderer.low_spec = s->low_spec != 0;
+    cl_renderer_set_quality(&a->renderer, s->low_spec ? CL_QUALITY_LOW : s->graphics_quality);
+    if (a->window && !a->opt.headless && !a->opt.screenshot[0]) {
+        if (s->use_opengl && !a->renderer.gpu_active) {
+            cl_renderer_attach_window(&a->renderer, a->window, &a->assets.materials);
+        } else if (!s->use_opengl && a->renderer.gpu_active) {
+            cl_renderer_detach_window(&a->renderer);
+        }
+    }
     if (a->stream.low_spec != (s->low_spec != 0)) {
         a->stream.low_spec = s->low_spec != 0;
         cl_stream_invalidate(&a->stream);
@@ -1186,13 +1194,15 @@ void app_render(App *a, double alpha) {
         ClCamera cam;
         city_camera(a, feet, &cam);
         float hour = city_hour(a);
+        cl_renderer_set_hour(&a->renderer, hour);
+        cl_renderer_set_world_info(&a->renderer, w->seed);
         if (hour >= 7 && hour < 18) r->night = 0;
         else if (hour >= 18 && hour < 20) r->night = (hour-18)/2;
         else if (hour >= 5 && hour < 7) r->night = 1-(hour-5)/2;
         else r->night = 1;
         float distance = (float)(a->settings.render_distance * 16 + 8);
         cl_renderer_begin(r, &cam, distance, a->now);
-        if (cam.position.y < 0) {
+        if (!r->gpu_active && cam.position.y < 0) {
             r->fog_color = 0x286f80;
             for (size_t i = 0; i < (size_t)r->scene_width * (size_t)r->scene_height; i++)
                 r->scene[i] = r->fog_color;
@@ -1209,6 +1219,8 @@ void app_render(App *a, double alpha) {
             if (pass == 0) city_render_entities(a, feet);
         }
         cl_renderer_end(r);
+    } else if (r->gpu_active) {
+        cl_renderer_menu_backdrop(r, a->now);
     } else {
         /* Menu backdrop: an original city skyline at dusk. */
         for (int y = 0; y < r->height; y++) {
@@ -1237,5 +1249,6 @@ void app_render(App *a, double alpha) {
             }
         }
     }
+    if (r->gpu_active) cl_renderer_ui_begin(r);
     ui_draw(a);
 }

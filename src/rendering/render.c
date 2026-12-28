@@ -1,5 +1,12 @@
 #include "og/client.h"
 
+void cl_gl_free(ClRenderer *r);
+bool cl_gl_resize(ClRenderer *r, int width, int height, float scale);
+void cl_gl_begin(ClRenderer *r, const ClCamera *cam, float distance, double time);
+void cl_gl_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw,
+                const ClMaterials *materials, bool water);
+void cl_gl_end(ClRenderer *r);
+
 #define NEAR_PLANE .08f
 #define PI_F 3.14159265358979323846f
 
@@ -19,6 +26,7 @@ OgVec3 cl_direction(float yaw, float pitch) {
 }
 
 void cl_renderer_free(ClRenderer *r) {
+    if (r->gpu) cl_gl_free(r);
     og_free(r->pixels);
     og_free(r->depth);
     og_free(r->scene);
@@ -55,6 +63,7 @@ bool cl_renderer_resize(ClRenderer *r, int width, int height, float scale) {
     r->width = width; r->height = height;
     r->scene_width = sw; r->scene_height = sh;
     if (r->dynamic_scale <= 0) r->dynamic_scale = 1;
+    if (r->gpu) cl_gl_resize(r, width, height, scale);
     return true;
 }
 
@@ -79,6 +88,11 @@ void cl_renderer_begin(ClRenderer *r, const ClCamera *cam, float distance, doubl
     float night = OG_CLAMP(r->night, 0, 1);
     r->fog_color = mix_color(0xc5dce5, 0x18243b, (unsigned)(night * 256));
     memset(&r->stats, 0, sizeof(r->stats));
+
+    if (r->gpu) {
+        cl_gl_begin(r, cam, distance, time);
+        return;
+    }
 
     int w = r->scene_width, h = r->scene_height;
     /* Sun direction in camera space. */
@@ -401,6 +415,10 @@ static void draw_triangle(ClRenderer *r, const ClipVertex *a, const ClipVertex *
 void cl_renderer_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw,
                       const ClMaterials *materials, bool water) {
     if (!m->tri_count || !r->scene) return;
+    if (r->gpu) {
+        cl_gl_mesh(r, m, offset, yaw, materials, water);
+        return;
+    }
     bool rotated = yaw != 0;
     if (!rotated && !cl_renderer_visible(r, m, offset)) {
         if (!water) r->stats.chunks_culled++;
@@ -481,6 +499,10 @@ void cl_renderer_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw,
 }
 
 void cl_renderer_end(ClRenderer *r) {
+    if (r->gpu) {
+        cl_gl_end(r);
+        return;
+    }
     if (!r->pixels) return;
     if (r->width == r->scene_width && r->height == r->scene_height) {
         memcpy(r->pixels, r->scene, (size_t)r->width * (size_t)r->height * sizeof(uint32_t));

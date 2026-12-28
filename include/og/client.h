@@ -233,6 +233,7 @@ typedef struct {
     int cpu_percent, contribution_memory, contribution_storage;
     int upload_kbps, download_kbps, worker_threads;
     int auto_update, auto_download, peer_updates, update_poll;
+    int graphics_quality, use_opengl;
     int keys[CL_ACT_COUNT];
     char update_source[512];
     char update_mirror[512];
@@ -300,6 +301,20 @@ typedef struct {
         uint64_t triangles, drawn, pixels;
         unsigned chunks_visible, chunks_culled;
     } stats;
+    /* Optional OpenGL 3.3 Core backend; NULL uses the software rasterizer. */
+    void *gpu;
+    int graphics_quality;
+    int weather;
+    float weather_intensity;
+    float hour;
+    bool has_hour;
+    uint64_t world_seed;
+    bool has_world_seed;
+    bool gpu_active;
+    bool ui_alpha;
+    float gpu_frame_ms;
+    uint32_t gpu_draws, gpu_tris;
+    char gpu_name[128];
 } ClRenderer;
 
 typedef struct {
@@ -307,8 +322,38 @@ typedef struct {
     float yaw, pitch, fov;
 } ClCamera;
 
+/* Matches PR #5 og_civ_weather: 0 Clear, 1 Cloudy, 2 Rain, 3 Storm, 4 Heatwave, 5 Snow. */
+typedef enum {
+    CL_WEATHER_CLEAR = 0,
+    CL_WEATHER_CLOUDY = 1,
+    CL_WEATHER_RAIN = 2,
+    CL_WEATHER_STORM = 3,
+    CL_WEATHER_HEATWAVE = 4,
+    CL_WEATHER_SNOW = 5,
+    CL_WEATHER_COUNT = 6
+} ClWeatherKind;
+
+typedef enum {
+    CL_QUALITY_LOW = 0,
+    CL_QUALITY_MEDIUM = 1,
+    CL_QUALITY_HIGH = 2,
+    CL_QUALITY_ULTRA = 3,
+    CL_QUALITY_COUNT = 4
+} ClQuality;
+
+struct OgWindow;
 bool cl_renderer_resize(ClRenderer *r, int width, int height, float scale);
 void cl_renderer_free(ClRenderer *r);
+bool cl_renderer_attach_window(ClRenderer *r, struct OgWindow *window, const ClMaterials *materials);
+void cl_renderer_detach_window(ClRenderer *r);
+void cl_renderer_set_quality(ClRenderer *r, int quality);
+void cl_renderer_set_weather(ClRenderer *r, int weather, float intensity);
+void cl_renderer_set_hour(ClRenderer *r, float hour);
+void cl_renderer_set_world_info(ClRenderer *r, uint64_t seed);
+void cl_renderer_menu_backdrop(ClRenderer *r, double time);
+void cl_renderer_ui_begin(ClRenderer *r);
+bool cl_renderer_present(ClRenderer *r, struct OgWindow *window);
+bool cl_renderer_capture(ClRenderer *r, uint32_t *out_pixels, int width, int height);
 void cl_renderer_begin(ClRenderer *r, const ClCamera *camera, float distance, double time);
 void cl_renderer_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw,
                       const ClMaterials *materials, bool water);

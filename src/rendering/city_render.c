@@ -1,4 +1,5 @@
 #include "city_render.h"
+#include "models.h"
 
 const uint8_t *cl_font_glyph(unsigned c);
 
@@ -583,15 +584,7 @@ static void building(const Build *b, const OgBuilding *d, bool low) {
 }
 
 void cl_build_tree(ClMesh *m, const ClAssets *assets, float x, float y, float z, uint8_t variant) {
-    Build b=build_at(m,x,y,z,0);
-    float scale=.9f+(float)(variant%7)*.045f;
-    tube(&b,vec(0,0,0),vec(0,3.4f*scale,0),.23f,.13f,7,CL_BROWN,128);
-    tube(&b,vec(0,2.1f,0),vec(.8f,3.5f,.2f),.11f,.06f,5,CL_BROWN,128);
-    uint32_t start=m->tri_count;
-    cl_mesh_append(m,&assets->models[CL_MODEL_CANOPY],x,y+.35f,z,scale*1.12f,variant&3,0);
-    int delta=(int)(variant%25)-12;
-    for (uint32_t i=start;i<m->tri_count;i++)
-        m->tris[i].tint=(uint8_t)OG_CLAMP((int)m->tris[i].tint+delta,0,255);
+    cl_model_build_tree(m, assets, x, y, z, variant);
 }
 
 void cl_build_rock(ClMesh *m, float x, float y, float z, uint8_t variant) {
@@ -690,102 +683,9 @@ void cl_city_chunk(ClMesh *m, const OgWorld *w, const OgTerrain *t, const ClAsse
 }
 
 void cl_build_car(ClMesh *m, unsigned color) {
-    cl_mesh_free(m);
-    static const uint8_t colors[8]={CL_RED,CL_BLUE,CL_SILVER,CL_WHITE,CL_TEAL,CL_DARK,CL_ORANGE,CL_GREEN};
-    uint8_t paint=colors[color%8];
-    Build b=build_at(m,0,0,0,0);
-
-    /* Lower body with tapered ends. */
-    float zs[6]={-2.2f,-2.0f,-1.25f,1.15f,1.95f,2.2f};
-    float ws[6]={.72f,.9f,.93f,.93f,.87f,.7f};
-    float top[6]={.78f,.94f,1.0f,.98f,.86f,.72f};
-    for (int i=0;i<5;i++) {
-        float z0=zs[i],z1=zs[i+1];
-        for (int s=-1;s<=1;s+=2) {
-            float side=(float)s;
-            face(&b,vec(side*ws[i],.35f,z0),vec(side*ws[i],top[i],z0),
-                 vec(side*ws[i+1],top[i+1],z1),vec(side*ws[i+1],.35f,z1),
-                 vec(side,0,0),paint,128,0);
-        }
-        face(&b,vec(-ws[i],top[i],z0),vec(ws[i],top[i],z0),
-             vec(ws[i+1],top[i+1],z1),vec(-ws[i+1],top[i+1],z1),vec(0,1,0),paint,128,0);
-    }
-    face(&b,vec(-.7f,.35f,2.2f),vec(.7f,.35f,2.2f),vec(.7f,.72f,2.2f),vec(-.7f,.72f,2.2f),vec(0,0,1),paint,128,0);
-    face(&b,vec(-.72f,.35f,-2.2f),vec(.72f,.35f,-2.2f),vec(.72f,.78f,-2.2f),vec(-.72f,.78f,-2.2f),vec(0,0,-1),paint,128,0);
-
-    /* Sloped windshield, rear window and roof. */
-    V a=vec(-.79f,.99f,1.05f), c=vec(.79f,.99f,1.05f);
-    V d=vec(.64f,1.48f,.38f), e=vec(-.64f,1.48f,.38f);
-    V f=vec(-.65f,1.48f,-.85f), g=vec(.65f,1.48f,-.85f);
-    V h=vec(.8f,.99f,-1.55f), k=vec(-.8f,.99f,-1.55f);
-    face(&b,a,c,d,e,vec(0,1,1),CL_GLASS_DARK,128,0);
-    face(&b,e,d,g,f,vec(0,1,0),paint,128,0);
-    face(&b,f,g,h,k,vec(0,1,-1),CL_GLASS_DARK,128,0);
-    face(&b,c,h,g,d,vec(1,0,0),CL_GLASS_BLUE,100,0);
-    face(&b,a,k,f,e,vec(-1,0,0),CL_GLASS_BLUE,100,0);
-    for (int s=-1;s<=1;s+=2) {
-        float side=(float)s;
-        tube(&b,vec(side*.81f,.98f,-.25f),vec(side*.65f,1.49f,-.25f),.045f,.045f,4,paint,128);
-        for (int j=-1;j<=1;j+=2) {
-            float z=(float)j*1.38f;
-            tube(&b,vec(side*.78f,.35f,z),vec(side*1.0f,.35f,z),.35f,.35f,12,CL_DARK,128);
-            /* Wheel outer caps. */
-            for (int q=0;q<12;q++) {
-                float t0=TAU*(float)q/12,t1=TAU*(float)(q+1)/12;
-                float x=side*1.005f;
-                face(&b,vec(x,.35f,z),vec(x,.35f+.35f*cosf(t0),z+.35f*sinf(t0)),
-                     vec(x,.35f+.35f*cosf(t1),z+.35f*sinf(t1)),vec(x,.35f,z),vec(side,0,0),CL_DARK,128,0);
-                x=side*1.02f;
-                face(&b,vec(x,.35f,z),vec(x,.35f+.21f*cosf(t0),z+.21f*sinf(t0)),
-                     vec(x,.35f+.21f*cosf(t1),z+.21f*sinf(t1)),vec(x,.35f,z),vec(side,0,0),CL_SILVER,128,0);
-            }
-        }
-        float x=side*.57f;
-        boxf(&b,x-.22f,.62f,2.19f,x+.22f,.76f,2.23f,CL_LAMP,128,63,CL_TRI_EMISSIVE);
-        boxf(&b,x-.22f,.62f,-2.23f,x+.22f,.77f,-2.19f,CL_SIGNAL_RED,128,63,0);
-        bx(&b,side>0?.88f:-1.08f,1.0f,.65f,side>0?1.08f:-.88f,1.1f,.82f,paint);
-    }
-    bx(&b,-.72f,.3f,2.12f,.72f,.43f,2.25f,CL_DARK);
-    bx(&b,-.72f,.3f,-2.25f,.72f,.43f,-2.12f,CL_DARK);
-    bx(&b,-.3f,.48f,2.21f,.3f,.59f,2.24f,CL_DARK);
-    bx(&b,-.25f,.45f,-2.25f,.25f,.57f,-2.22f,CL_WHITE);
-    cl_mesh_shrink(m);
+    cl_model_build_car(m, color);
 }
 
 void cl_build_character(ClMesh *m, uint32_t variant, float animation) {
-    cl_mesh_free(m);
-    static const uint8_t shirts[]={CL_TEAL,CL_RED,CL_BLUE,CL_ORANGE,CL_CREAM,CL_PURPLE,CL_GREEN,CL_WHITE};
-    static const uint8_t skins[]={CL_SKIN_LIGHT,CL_SKIN_MEDIUM,CL_SKIN_DARK,CL_SKIN_LIGHT,CL_SKIN_MEDIUM};
-    uint8_t shirt=shirts[variant%8], skin=skins[(variant/3)%5];
-    uint8_t pants=(variant%3)==0?CL_DARK:(variant%3)==1?CL_DENIM:CL_BROWN;
-    Build b=build_at(m,0,0,0,0);
-    float swing=sinf(animation)*.28f;
-    for (int s=-1;s<=1;s+=2) {
-        float side=(float)s;
-        float leg=side*swing, arm=-side*swing;
-        V hip=vec(side*.105f,.91f,0);
-        V knee=vec(side*.11f,.50f,leg*.45f);
-        V ankle=vec(side*.11f,.10f,leg);
-        tube(&b,hip,knee,.095f,.075f,7,pants,128);
-        tube(&b,knee,ankle,.073f,.055f,7,pants,128);
-        ellipsoid(&b,vec(side*.11f,.065f,leg+.045f),vec(.075f,.065f,.14f),7,3,CL_DARK,128);
-        V shoulder=vec(side*.235f,1.39f,0);
-        V elbow=vec(side*.28f,1.12f,arm*.45f);
-        V hand=vec(side*.29f,.88f,arm*.8f+.03f);
-        tube(&b,shoulder,elbow,.078f,.062f,7,shirt,128);
-        tube(&b,elbow,hand,.058f,.043f,7,(variant%2)?shirt:skin,128);
-        ellipsoid(&b,hand,vec(.045f,.065f,.04f),6,3,skin,128);
-    }
-    ellipsoid(&b,vec(0,.94f,0),vec(.19f,.13f,.115f),8,4,pants,128);
-    tube(&b,vec(0,.94f,0),vec(0,1.40f,0),.17f,.22f,10,shirt,128);
-    ellipsoid(&b,vec(0,1.39f,0),vec(.25f,.10f,.13f),10,4,shirt,128);
-    /* Flatten the torso visually by scaling is unnecessary; add a narrower front layer. */
-    tube(&b,vec(0,1.43f,0),vec(0,1.54f,0),.065f,.06f,7,skin,128);
-    ellipsoid(&b,vec(0,1.64f,0),vec(.105f,.135f,.115f),10,6,skin,128);
-    ellipsoid(&b,vec(0,1.72f,-.018f),vec(.112f,.075f,.12f),10,4,CL_HAIR, (uint8_t)(110+(variant%4)*15));
-    ellipsoid(&b,vec(0,1.64f,-.075f),vec(.105f,.12f,.055f),8,4,CL_HAIR,(uint8_t)(110+(variant%4)*15));
-    ellipsoid(&b,vec(0,1.635f,.115f),vec(.022f,.035f,.03f),5,3,skin,128);
-    for (int s=-1;s<=1;s+=2)
-        ellipsoid(&b,vec((float)s*.043f,1.665f,.105f),vec(.014f,.012f,.012f),4,2,CL_DARK,128);
-    cl_mesh_shrink(m);
+    cl_model_build_character(m, variant, animation);
 }

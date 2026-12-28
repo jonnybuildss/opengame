@@ -26,6 +26,8 @@ static const ClSettingDef defs[] = {
     SI(worker_threads, 0, 16),
     SB(auto_update), SB(auto_download), SB(peer_updates),
     SI(update_poll, 300, 86400),
+    SI(graphics_quality, 0, CL_QUALITY_COUNT - 1),
+    SB(use_opengl),
     SK("key_forward", CL_ACT_FORWARD), SK("key_back", CL_ACT_BACK),
     SK("key_left", CL_ACT_LEFT), SK("key_right", CL_ACT_RIGHT),
     SK("key_jump", CL_ACT_JUMP), SK("key_sprint", CL_ACT_SPRINT),
@@ -72,6 +74,8 @@ void cl_settings_defaults(ClSettings *s) {
     s->auto_update = 1;
     s->auto_download = 1;
     s->update_poll = 3600;
+    s->graphics_quality = CL_QUALITY_HIGH;
+    s->use_opengl = 1;
     static const int keys[CL_ACT_COUNT] = {
         'W', 'S', 'A', 'D', OG_KEY_SPACE, OG_KEY_SHIFT,
         'F', 'G', 'T', 'E', OG_KEY_F3, OG_KEY_ESCAPE,

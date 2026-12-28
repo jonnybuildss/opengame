@@ -105,6 +105,29 @@ void ui_load_locale(App *a) {
 
 static int sx(const AppUI *ui, int x) { return (int)lroundf((float)x * ui->scale); }
 
+static inline void ui_put(uint32_t *dst, uint32_t color, unsigned alpha, bool premul) {
+    if (alpha >= 256) {
+        *dst = premul ? (0xff000000u | (color & 0xffffffu)) : color;
+        return;
+    }
+    if (!alpha) return;
+    unsigned inv = 256 - alpha;
+    uint32_t p = *dst;
+    if (premul) {
+        unsigned sr = (color >> 16) & 255u, sg = (color >> 8) & 255u, sb = color & 255u;
+        unsigned da = (p >> 24) & 255u, dr = (p >> 16) & 255u, dg = (p >> 8) & 255u, db = p & 255u;
+        unsigned oa = OG_MIN(255u, alpha + ((da * inv) >> 8));
+        unsigned or_ = OG_MIN(255u, ((sr * alpha) >> 8) + ((dr * inv) >> 8));
+        unsigned og_ = OG_MIN(255u, ((sg * alpha) >> 8) + ((dg * inv) >> 8));
+        unsigned ob = OG_MIN(255u, ((sb * alpha) >> 8) + ((db * inv) >> 8));
+        *dst = (oa << 24) | (or_ << 16) | (og_ << 8) | ob;
+    } else {
+        uint32_t rb = (((p & 0xff00ffu) * inv + (color & 0xff00ffu) * alpha) >> 8) & 0xff00ffu;
+        uint32_t g = (((p & 0x00ff00u) * inv + (color & 0x00ff00u) * alpha) >> 8) & 0x00ff00u;
+        *dst = rb | g;
+    }
+}
+
 void ui_rect(AppUI *ui, int x, int y, int w, int h, uint32_t color, unsigned alpha) {
     ClRenderer *r = ui->r;
     if (!r || !r->pixels || w <= 0 || h <= 0) return;
@@ -115,18 +138,10 @@ void ui_rect(AppUI *ui, int x, int y, int w, int h, uint32_t color, unsigned alp
         y1 = OG_MIN(y1, sx(ui, ui->clip_bottom));
     }
     if (alpha > 256) alpha = 256;
+    bool premul = r->ui_alpha;
     for (int yy = y0; yy < y1; yy++) {
         uint32_t *row = r->pixels + (size_t)yy * (size_t)r->width;
-        for (int xx = x0; xx < x1; xx++) {
-            if (alpha == 256) row[xx] = color;
-            else {
-                uint32_t p = row[xx];
-                unsigned inv = 256 - alpha;
-                uint32_t rb = (((p & 0xff00ff)*inv + (color & 0xff00ff)*alpha) >> 8) & 0xff00ff;
-                uint32_t g = (((p & 0x00ff00)*inv + (color & 0x00ff00)*alpha) >> 8) & 0xff00;
-                row[xx] = rb | g;
-            }
-        }
+        for (int xx = x0; xx < x1; xx++) ui_put(&row[xx], color, alpha, premul);
     }
 }
 
@@ -159,13 +174,7 @@ void ui_round(AppUI *ui, int x, int y, int w, int h, int radius, uint32_t color,
             }
             if (!a) continue;
             uint32_t *dst = &r->pixels[(size_t)yy * (size_t)r->width + (size_t)xx];
-            if (a >= 256) *dst = color;
-            else {
-                unsigned inv = 256 - a;
-                uint32_t p = *dst;
-                *dst = ((((p & 0xff00ff) * inv + (color & 0xff00ff) * a) >> 8) & 0xff00ff) |
-                       ((((p & 0x00ff00) * inv + (color & 0x00ff00) * a) >> 8) & 0x00ff00);
-            }
+            ui_put(dst, color, a, r->ui_alpha);
         }
     }
 }
@@ -299,14 +308,7 @@ void ui_text(AppUI *ui, int x, int y, const char *text, uint32_t color, float si
                     unsigned alpha = g->alpha[yy * g->width + xx];
                     if (!alpha || x0 < 0 || x0 >= r->width) continue;
                     uint32_t *dst = &r->pixels[(size_t)y0 * (size_t)r->width + (size_t)x0];
-                    if (alpha == 255) *dst = color;
-                    else {
-                        unsigned a = alpha + 1, inv = 256 - a;
-                        uint32_t p = *dst;
-                        uint32_t rb = (((p & 0xff00ff) * inv + (color & 0xff00ff) * a) >> 8) & 0xff00ff;
-                        uint32_t gg = (((p & 0x00ff00) * inv + (color & 0x00ff00) * a) >> 8) & 0x00ff00;
-                        *dst = rb | gg;
-                    }
+                    ui_put(dst, color, alpha == 255 ? 256 : alpha + 1, r->ui_alpha);
                 }
             }
         }

@@ -254,6 +254,12 @@ static int game_main(int argc, char **argv) {
             a->ui.in.focused = true;
         }
         if (!resize_renderer(a)) goto fail;
+        if (a->window && a->settings.use_opengl && !a->opt.screenshot[0]) {
+            cl_renderer_set_quality(&a->renderer, a->settings.low_spec ? CL_QUALITY_LOW : a->settings.graphics_quality);
+            if (!cl_renderer_attach_window(&a->renderer, a->window, &a->assets.materials)) {
+                fprintf(stderr, "OpenGL 3.3 unavailable; using software renderer.\n");
+            }
+        }
     }
 
     app_apply_settings(a, false);
@@ -372,8 +378,11 @@ static int game_main(int argc, char **argv) {
                 double render_start = og_time();
                 app_render(a, a->accumulator*a->settings.tick_rate);
                 a->render_ms = (og_time()-render_start)*1000;
-                if (a->window) og_window_present(a->window, a->renderer.pixels,
-                                                 a->renderer.width, a->renderer.height);
+                if (a->window) {
+                    if (!a->renderer.gpu_active || !cl_renderer_present(&a->renderer, a->window))
+                        og_window_present(a->window, a->renderer.pixels,
+                                          a->renderer.width, a->renderer.height);
+                }
             }
             if (a->audio_open) {
                 a->audio.ambient_enabled = a->session && a->player_ready;
@@ -443,9 +452,9 @@ cleanup:
     close_updater(a);
     app_close_launch_window(a);
     if (a->audio_open) og_audio_close();
+    cl_renderer_free(&a->renderer);
     if (a->window) og_window_destroy(a->window);
     cl_stream_free(&a->stream, NULL);
-    cl_renderer_free(&a->renderer);
     cl_mesh_free(&a->character);
     city_free(a);
     cl_assets_free(&a->assets);
