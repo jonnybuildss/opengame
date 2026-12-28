@@ -240,6 +240,17 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         n->education = adj(n->education, rnd(c, 4) == 0);
         p->happiness = adj(p->happiness, 3);
         return true;
+    case CIV_OP_CABIN_REST:
+        for (int i = 0; i < CIV_BUILDS; i++) {
+            const CivBuild *b = &c->builds[i];
+            if (b->active && b->owner == actor && b->kind == 0 && hypot(b->x - m->x, b->z - m->z) < 12) {
+                if (m->life.energy >= 100) NO("You are already rested");
+                m->life.energy = 100;
+                p->stress = adj(p->stress, -5);
+                return true;
+            }
+        }
+        NO("Go to your cabin to rest");
     default:
         NO("Unknown action");
     }

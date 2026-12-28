@@ -1399,8 +1399,17 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
     }
     case CIV_OP_GATHER: {
         OgSite s;
-        if (!og_site_near(m->x, m->z, 12, &s) || (s.kind != OG_SITE_FARM && s.kind != OG_SITE_MINE))
-            NO("Go to a farm or a mine to gather resources");
+        if (!og_site_near(m->x, m->z, 12, &s) || (s.kind != OG_SITE_FARM && s.kind != OG_SITE_MINE)) {
+            bool found = false;
+            for (int i = 0; i < CIV_BUILDS && !found; i++) {
+                const CivBuild *b = &c->builds[i];
+                if (b->active && b->owner == actor && (b->kind == 1 || b->kind == 3) && hypot(b->x - m->x, b->z - m->z) < 14) {
+                    s.kind = b->kind == 1 ? OG_SITE_FARM : OG_SITE_MINE;
+                    found = true;
+                }
+            }
+            if (!found) NO("Go to a farm or a mine to gather resources");
+        }
         if (m->life.energy < 5) NO("You are too tired");
         int g = s.kind == OG_SITE_FARM ? CIV_FOOD : (rnd(c, 3) ? CIV_ORE : CIV_FUEL);
         if (p->goods[g] > 4990) NO("You cannot carry more");
@@ -1412,7 +1421,12 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
     case CIV_OP_CRAFT: {
         if (a->x < 0 || a->x >= CIV_IND_COUNT || industries[a->x].in_a < 0) NO("That cannot be manufactured");
         const Industry *ind = &industries[a->x];
-        if (!at_site(m, OG_SITE_FACTORY)) NO("Go to a factory to manufacture goods");
+        bool workshop = false;
+        for (int i = 0; i < CIV_BUILDS; i++) {
+            const CivBuild *b = &c->builds[i];
+            if (b->active && b->kind == 5 && b->owner == actor && hypot(b->x - m->x, b->z - m->z) < 14) workshop = true;
+        }
+        if (!workshop && !at_site(m, OG_SITE_FACTORY)) NO("Go to a factory or your own workshop to manufacture goods");
         if (p->goods[ind->in_a] < 2 || (ind->in_b >= 0 && p->goods[ind->in_b] < 1)) NO("You are missing raw materials");
         if (p->goods[ind->output] >= 5000) NO("You cannot carry more");
         p->goods[ind->in_a] -= 2;

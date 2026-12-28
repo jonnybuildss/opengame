@@ -3,12 +3,6 @@
 #include "../rendering/city_render.h"
 #include <stdarg.h>
 
-enum {
-    P_HOME, P_PROFILE, P_BANK, P_MARKET, P_WORK, P_BUSINESS, P_STOCKS, P_COUNTRIES,
-    P_GOVERNMENT, P_WAR, P_SPORTS,     P_SOCIETY, P_PROPERTY, P_CRAFT, P_TRADE, P_NEWS,
-    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME, P_STATE, P_GOALS, P_BUILD, P_POLITICS, P_ROUTES, P_MEDIA, P_WORLD, P_PLAYERS, P_STATS, P_GUIDE, P_AUCTION,
-    P_COUNT
-};
 
 static const char *const pages[P_COUNT] = {
     "World", "Profile", "Bank and currency", "Markets", "Jobs and contracts", "My companies",

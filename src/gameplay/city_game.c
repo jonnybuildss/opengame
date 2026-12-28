@@ -331,6 +331,18 @@ static void find_target(App *a) {
         snprintf(c->prompt,sizeof(c->prompt),"E  %s",use[site.kind]);
     }
 
+    if (c->target_type==CITY_TARGET_NONE && w->civ && w->civ->rng) {
+        int me=member_index(a);
+        for (int i=0;i<CIV_BUILDS;i++) {
+            const CivBuild *b=&w->civ->builds[i];
+            if (!b->active || b->owner!=me || hypot(b->x-p.x,b->z-p.z)>og_civ_build_half(b->kind)+5) continue;
+            c->target_type=CITY_TARGET_BUILD;
+            c->target_index=i;
+            snprintf(c->prompt,sizeof(c->prompt),"E  Use your %s",og_civ_build(b->kind));
+            break;
+        }
+    }
+
     double best=3.0;
     for (int i=0;i<CITY_PEDESTRIANS;i++) {
         CityPedestrian *ped=&c->pedestrians[i];
@@ -371,6 +383,21 @@ static void open_dialogue(App *a) {
         }
         return;
     }
+    if (c->target_type==CITY_TARGET_BUILD) {
+        OgWorld *w=og_session_world(a->session);
+        int kind=w->civ->builds[c->target_index].kind;
+        if (kind==1 || kind==3) {
+            if (civ_send(a,CIV_OP_GATHER,0,0,0)) app_notice(a,"You gathered resources.");
+        } else if (kind==2) {
+            if (civ_send(a,CIV_OP_CHOP,0,0,0)) app_notice(a,"You cut timber.");
+        } else if (kind==5) civ_open(a,P_CRAFT);
+        else if (kind==6) {
+            if (civ_send(a,CIV_OP_HEAL,0,0,0)) app_notice(a,"You were treated at your clinic.");
+        } else if (kind==0) {
+            if (civ_send(a,CIV_OP_CABIN_REST,0,0,0)) app_notice(a,"You rested in your cabin.");
+        } else civ_open(a,P_BUILD);
+        return;
+    }
     if (c->target_type==CITY_TARGET_SITE) {
         switch (c->target_index) {
         case OG_SITE_FARM: case OG_SITE_MINE:
@@ -379,9 +406,9 @@ static void open_dialogue(App *a) {
                 cl_audio_play(&a->audio,CL_SND_COLLECT,.5f,0);
             }
             break;
-        case OG_SITE_FACTORY: civ_open(a,12); break;
-        case OG_SITE_STADIUM: civ_open(a,9); break;
-        default: civ_open(a,8); break;
+        case OG_SITE_FACTORY: civ_open(a,P_CRAFT); break;
+        case OG_SITE_STADIUM: civ_open(a,P_SPORTS); break;
+        default: civ_open(a,P_WAR); break;
         }
         return;
     }
@@ -1225,7 +1252,7 @@ static void phone(App *a) {
         if (ui_button(a,"Map")) { app_screen(a,SCR_MAP); return; }
         if (w->civ && w->civ->rng) {
             static const struct { const char *label; int page; } apps[]={
-                {"Bank",2},{"Markets",3},{"Jobs",4},{"Business",5},{"Countries",7},{"All world apps",0}
+                {"Bank",P_BANK},{"Markets",P_MARKET},{"Jobs",P_WORK},{"Business",P_BUSINESS},{"Countries",P_COUNTRIES},{"All world apps",P_HOME}
             };
             for (size_t i=0;i<OG_ARRAY_LEN(apps);i++)
                 if (ui_button(a,apps[i].label)) { civ_open(a,apps[i].page); return; }
@@ -1352,7 +1379,7 @@ static void dialogue(App *a) {
                 return;
             }
         }
-        if (ui_button(a,"Browse the commodity market")) { civ_open(a,3); return; }
+        if (ui_button(a,"Browse the commodity market")) { civ_open(a,P_MARKET); return; }
         if (!m->life.delivery && ui_button(a,"Ask for a delivery job")) {
             if (simple(a,OG_ACT_START_DELIVERY,0)) app_screen(a,SCR_PLAY);
             return;
@@ -1433,10 +1460,10 @@ bool city_input(App *a) {
         if (!a->player_ready) return false;
         if (in->pressed['V']) { c->first_person=!c->first_person; in->pressed['V']=false; return true; }
         if (in->pressed['M']) { in->pressed['M']=false; app_screen(a,SCR_MAP); return true; }
-        if (in->pressed['B']) { in->pressed['B']=false; civ_open(a,0); return true; }
-        if (in->pressed['J']) { in->pressed['J']=false; civ_open(a,4); return true; }
-        if (in->pressed['K']) { in->pressed['K']=false; civ_open(a,3); return true; }
-        if (in->pressed['N']) { in->pressed['N']=false; civ_open(a,14); return true; }
+        if (in->pressed['B']) { in->pressed['B']=false; civ_open(a,P_HOME); return true; }
+        if (in->pressed['J']) { in->pressed['J']=false; civ_open(a,P_WORK); return true; }
+        if (in->pressed['K']) { in->pressed['K']=false; civ_open(a,P_MARKET); return true; }
+        if (in->pressed['N']) { in->pressed['N']=false; civ_open(a,P_NEWS); return true; }
         if (in->pressed[OG_KEY_TAB] || in->pressed['P']) {
             in->pressed[OG_KEY_TAB]=in->pressed['P']=false;
             c->phone_tab=0;
@@ -1461,7 +1488,7 @@ bool city_input(App *a) {
     if (a->screen==SCR_MAP && in->pressed['M']) {
         in->pressed['M']=false; app_screen(a,SCR_PLAY); return true;
     }
-    if (a->screen==SCR_CIV && in->pressed['B'] && a->civ.page!=5 && a->civ.page!=18) {
+    if (a->screen==SCR_CIV && in->pressed['B'] && a->civ.page!=P_BUSINESS && a->civ.page!=P_GUILD) {
         in->pressed['B']=false; app_screen(a,SCR_PLAY); return true;
     }
     if (a->screen==SCR_PHONE && (in->pressed[OG_KEY_TAB] || in->pressed['P'])) {
