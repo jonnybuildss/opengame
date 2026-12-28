@@ -28,7 +28,7 @@ static char scene[96] = "text";
 
 /* ---------- A router ---------- */
 
-enum { RELATIVE, NO_SLASH, COMPLETE, WITH_BASE, TWO_SERVICES, LINK_STYLES };
+enum { LINK_PATH, LINK_NO_SLASH, LINK_COMPLETE, LINK_WITH_BASE, LINK_TWO_SERVICES, LINK_STYLES };
 enum { WITH_LENGTH, UNTIL_CLOSED, CHUNKED, SLOW, TRANSFER_STYLES };
 
 typedef struct {
@@ -148,13 +148,13 @@ static void value_of(const char *text, const char *name, char *out, size_t cap) 
 }
 
 static int describe(const Router *f, char *out, size_t cap) {
-    const char *p = f->links == TWO_SERVICES ? "x:" : "";
+    const char *p = f->links == LINK_TWO_SERVICES ? "x:" : "";
     unsigned port = f->web_port;
     char base[64] = "", first[512] = "", link[96];
-    snprintf(link, sizeof(link), "%s", f->links == NO_SLASH ? "ctl/IP" : "/ctl/IP");
-    if (f->links == COMPLETE) snprintf(link, sizeof(link), "http://127.0.0.1:%u/ctl/IP", port);
-    if (f->links == WITH_BASE) snprintf(base, sizeof(base), "<URLBase>http://127.0.0.1:%u/</URLBase>", port);
-    if (f->links == TWO_SERVICES)
+    snprintf(link, sizeof(link), "%s", f->links == LINK_NO_SLASH ? "ctl/IP" : "/ctl/IP");
+    if (f->links == LINK_COMPLETE) snprintf(link, sizeof(link), "http://127.0.0.1:%u/ctl/IP", port);
+    if (f->links == LINK_WITH_BASE) snprintf(base, sizeof(base), "<URLBase>http://127.0.0.1:%u/</URLBase>", port);
+    if (f->links == LINK_TWO_SERVICES)
         snprintf(first, sizeof(first), "<x:service><x:controlURL>/ctl/PPP</x:controlURL><x:serviceType>"
                  "urn:schemas-upnp-org:service:WANPPPConnection:1</x:serviceType></x:service>");
     return snprintf(out, cap, "<?xml version=\"1.0\"?>\n<root xmlns=\"urn:schemas-upnp-org:device-1-0\">%s<device>"
@@ -359,7 +359,7 @@ static void check_closed(Router f, OgRouterState state) {
     OgAddr outside;
     CHECK(settle(r, &f) == state);
     CHECK(og_router_state(r, &outside) == state && !outside.ip && !outside.port);
-    CHECK(r->next > og_time() + 200); /* asks again only after a while */
+    CHECK(r->next > og_time() + 10); /* asks again only after a while */
     CHECK(!f.open);
 
     /* Somebody turns on what was missing. */
@@ -394,10 +394,42 @@ static void test_upnp(void) {
     for (int links = 0; links < LINK_STYLES; links++)
         check_open((Router){.upnp = true, .links = links, .transfer = links % TRANSFER_STYLES}, GAME_PORT);
     for (int transfer = 0; transfer < TRANSFER_STYLES; transfer++)
-        check_open((Router){.upnp = true, .links = TWO_SERVICES, .transfer = transfer, .twice = true}, GAME_PORT);
+        check_open((Router){.upnp = true, .links = LINK_TWO_SERVICES, .transfer = transfer, .twice = true}, GAME_PORT);
     check_open((Router){.upnp = true, .taken = GAME_PORT}, 0);
     check_open((Router){.upnp = true, .permanent = true}, GAME_PORT);
     check_open((Router){.upnp = true, .permanent = true, .taken = GAME_PORT}, 0);
+}
+
+/* A Mac lets nothing out to the router until the player has allowed it. */
+static void test_blocked(void) {
+    Router f = {.mapping = true};
+    OgRouter *r = arrive(&f);
+    OgAddr mapping = r->place.mapping, search = r->place.search[0];
+    og_copy(scene, sizeof(scene), "nothing gets out");
+    r->place.mapping.port = r->place.search[0].port = 0; /* no system sends to that port */
+    CHECK(settle(r, &f) == OG_ROUTER_BLOCKED && !f.questions);
+    r->place.mapping = mapping;
+    double allowed = og_time();
+    while (og_router_state(r, NULL) == OG_ROUTER_BLOCKED && og_time() < allowed + 20) {
+        og_router_poll(r);
+        serve(&f);
+        og_sleep_ms(1);
+    }
+    CHECK(og_router_state(r, NULL) == OG_ROUTER_OPEN && f.open == GAME_PORT);
+
+    /* The player takes the permission back, and it ends the same way. */
+    r->place.mapping.port = 0;
+    r->next = 0;
+    CHECK(settle(r, &f) == OG_ROUTER_BLOCKED);
+
+    /* A firewall that stops only one of the two protocols */
+    f.upnp = true;
+    r->place.search[0] = search;
+    r->next = 0;
+    CHECK(settle(r, &f) == OG_ROUTER_OPEN && r->forwarded);
+    leave(r, &f);
+    CHECK(!f.open);
+    stop(&f);
 }
 
 static void test_no_way(void) {
@@ -406,7 +438,7 @@ static void test_no_way(void) {
     check_closed((Router){.upnp = true, .taken = 1}, OG_ROUTER_REFUSED);
     check_closed((Router){.upnp = true, .hangs = true}, OG_ROUTER_REFUSED);
     check_closed((Router){.mapping = true, .address = 0x64400001u}, OG_ROUTER_SHARED); /* 100.64.0.1 */
-    check_closed((Router){.upnp = true, .address = 0xc0a80002u, .links = TWO_SERVICES}, OG_ROUTER_SHARED);
+    check_closed((Router){.upnp = true, .address = 0xc0a80002u, .links = LINK_TWO_SERVICES}, OG_ROUTER_SHARED);
 
     /* No router at all */
     RouterPlace none;
@@ -430,17 +462,21 @@ static void test_no_way(void) {
     og_router_close(NULL);
 }
 
+static void receive_bytes(OgRouter *r, OgAddr from, const uint8_t *data, size_t len) {
+    receive(r, from, (const char *)data, len);
+}
+
 /* Answers count only if the router itself sends them. */
 static void test_strangers(void) {
-    static const char address[12] = {0, (char)128, 0, 0, 0, 0, 0, 1, 8, 8, 4, 4};
+    static const uint8_t address[12] = {0, 128, 0, 0, 0, 0, 0, 1, 8, 8, 4, 4};
     Router f = {.upnp = true};
     OgRouter *r = arrive(&f);
     OgAddr router = r->place.mapping, web = {HOME, 1};
     char text[160];
-    receive(r, (OgAddr){router.ip, (uint16_t)(router.port ^ 1)}, address, sizeof(address));
-    receive(r, (OgAddr){INTERNET, router.port}, address, sizeof(address));
+    receive_bytes(r, (OgAddr){router.ip, (uint16_t)(router.port ^ 1)}, address, sizeof(address));
+    receive_bytes(r, (OgAddr){INTERNET, router.port}, address, sizeof(address));
     CHECK(!r->heard && r->step == ASK_ADDRESS && !r->outside.ip);
-    receive(r, router, address, sizeof(address));
+    receive_bytes(r, router, address, sizeof(address));
     CHECK(r->heard && r->step == ASK_PORT && r->outside.ip == INTERNET);
 
     /* The router's answers must fit the question, or UPnP gets its turn. */
@@ -448,10 +484,10 @@ static void test_strangers(void) {
         {0, 2, 16}, {3, 3, 16}, {9, 1, 16}, {11, 0, 16}, {15, 0, 16}, {0, 0, 12}
     };
     for (size_t i = 0; i < OG_ARRAY_LEN(spoiled); i++) {
-        char port[16] = {0, (char)129, 0, 0, 0, 0, 0, 1, GAME_PORT >> 8, (char)(GAME_PORT & 255), 0, 9, 0, 0, 0, 9};
+        uint8_t port[16] = {0, 129, 0, 0, 0, 0, 0, 1, GAME_PORT >> 8, GAME_PORT & 255, 0, 9, 0, 0, 0, 9};
         begin(r, ASK_PORT);
-        port[spoiled[i].at] = (char)spoiled[i].value;
-        receive(r, router, port, (size_t)spoiled[i].len);
+        port[spoiled[i].at] = (uint8_t)spoiled[i].value;
+        receive_bytes(r, router, port, (size_t)spoiled[i].len);
         CHECK(r->step == SEARCH && r->state == OG_ROUTER_ASKING);
     }
 
@@ -465,7 +501,7 @@ static void test_strangers(void) {
     /* Later answers, even those of the router itself, do not disturb the call. */
     static const char late[] = "HTTP/1.1 200 OK\r\nLOCATION: http://8.8.8.8/x\r\n\r\n";
     receive(r, web, late, sizeof(late) - 1);
-    receive(r, router, address, sizeof(address));
+    receive_bytes(r, router, address, sizeof(address));
     CHECK(r->tcp && r->step == DESCRIBE && r->base.ip == HOME && r->base.port == f.web_port);
     og_router_close(r);
     stop(&f);
@@ -713,6 +749,7 @@ int main(int argc, char **argv) {
     test_mapping();
     test_upnp();
     test_no_way();
+    test_blocked();
     test_strangers();
     test_breakdown();
     if (failures) fprintf(stderr, "%d failures\n", failures);

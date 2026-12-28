@@ -151,6 +151,7 @@ typedef struct {
     int invite_uses;
     char invite_bound[65];
     double invite_limit;   /* a wanted invitation waits for the router until then */
+    bool invite_everywhere; /* the invitation also works outside this home */
     OgRouterState internet_reported;
     char public_address[64];
     char friend_key[65];
@@ -243,6 +244,8 @@ void app_screen(App *a, AppScreen screen);
 /* What the router says about friends on the internet, or "". forward becomes the port
  * that the player should forward by hand, or 0. */
 const char *app_internet_text(const App *a, int *forward);
+/* Whether that may change within seconds, so that an invitation should wait for it. */
+bool app_internet_pending(const App *a);
 /* For a host without a window: write it to the terminal when it changes. */
 void app_report_internet(App *a);
 bool app_create(App *a, const char *name, uint64_t seed);

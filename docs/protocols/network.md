@@ -145,6 +145,11 @@ session deletes it. Some routers know only permanent entries; after a crash, the
 stays until the game hosts again. Every ten seconds the game checks whether the
 computer has moved to another network, and then asks the router there.
 
+After a failure, the game asks again every 15 seconds, because the player may just be
+changing the router's settings. macOS sends nothing to devices in the home network
+until the player allows it. The game notices that nothing gets out, says so in the
+multiplayer menu, and tries again every second.
+
 `OgSessionConfig.outside` replaces the router for players who know the address,
 for example because they forward the port themselves.
 

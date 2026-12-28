@@ -300,6 +300,8 @@ static void create_invitation(App *a) {
              (uint8_t)(a->invite_role ? a->invite_role : OG_ROLE_MEMBER),
              3600, a->invite_bound[0] ? key : NULL, (uint8_t)a->invite_uses,
              a->generated_invite, sizeof(a->generated_invite));
+        a->invite_everywhere = og_session_internet(a->session, NULL) == OG_ROUTER_OPEN ||
+                               a->settings.relay_address[0] || a->opt.relay[0];
     }
     app_notice(a, ok ? "Invitation created; valid for one hour." :
                valid ? "Could not create invitation." : "The public key must contain 64 hexadecimal characters.");
@@ -316,26 +318,32 @@ static void multiplayer_menu(App *a) {
             if (ui_button(a, "Host this world")) app_host(a);
         }
         if (a->hosting || a->joined) {
-            bool asking = og_session_internet(a->session, NULL) == OG_ROUTER_ASKING;
+            OgRouterState router = og_session_internet(a->session, NULL);
             internet_status(a);
             int c = ui_choice(a, "Invitation role", a->invite_role == OG_ROLE_VISITOR ? "Visitor" : "Member");
             if (c) a->invite_role = a->invite_role == OG_ROLE_VISITOR ? OG_ROLE_MEMBER : OG_ROLE_VISITOR;
             c = ui_choice(a, "Invitation uses", F("%d", a->invite_uses));
             if (c) a->invite_uses = OG_CLAMP(a->invite_uses + c, 1, 255);
             ui_field(a, "Restrict invitation to public key (optional)", a->invite_bound, sizeof(a->invite_bound), false);
-            if (ui_button(a, "Create invitation")) a->invite_limit = a->now + OG_ROUTER_WAIT;
-            if (a->invite_limit > 0 && (!asking || a->now >= a->invite_limit)) {
+            if (ui_button(a, "Create invitation") && a->invite_limit <= 0) {
+                a->invite_limit = a->now + OG_ROUTER_WAIT;
+                app_notice(a, "Your invitation will be ready in a moment.");
+            }
+            if (a->invite_limit > 0 && (!app_internet_pending(a) || a->now >= a->invite_limit)) {
                 a->invite_limit = 0;
                 create_invitation(a);
             }
             if (a->generated_invite[0]) {
+                if (router == OG_ROUTER_OPEN && !a->invite_everywhere)
+                    ui_label(a, "This invitation is older than the way through your router and works only at home.");
                 ui_field(a, "Invitation", a->generated_invite, sizeof(a->generated_invite), false);
                 if (ui_button(a, "Copy invitation"))
                     app_notice(a, og_clipboard_set(a->generated_invite) ? "Invitation copied." : "Could not copy invitation.");
             }
             if (ui_button(a, "Copy direct address")) {
                 char address[1024];
-                if (asking) app_notice(a, "Your router has not answered yet. Try again in a moment.");
+                if (router == OG_ROUTER_ASKING)
+                    app_notice(a, "Your router has not answered yet. Try again in a moment.");
                 else if (og_session_address(a->session, address, sizeof(address)) && og_clipboard_set(address))
                     app_notice(a, "Direct address copied.");
                 else app_notice(a, "Could not copy direct address.");

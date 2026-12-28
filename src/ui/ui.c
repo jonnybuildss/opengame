@@ -41,6 +41,15 @@ static const struct { const char *en, *es, *fr; } translations[] = {
     {"Your router has no internet address of its own, so friends on the internet need a relay.",
      "Tu router no tiene una dirección de internet propia, así que tus amigos de internet necesitan un relay.",
      "Votre routeur n'a pas d'adresse Internet à lui : vos amis sur Internet ont besoin d'un relais."},
+    {"This computer does not let the game talk to your router. On a Mac, allow OpenGame in the "
+     "system settings under Privacy & Security, Local Network.",
+     "Este ordenador no deja que el juego hable con tu router. En un Mac, permite OpenGame en los ajustes "
+     "del sistema, en Privacidad y seguridad, Red local.",
+     "Cet ordinateur empêche le jeu de parler à votre routeur. Sur un Mac, autorisez OpenGame dans les "
+     "réglages système, sous Confidentialité et sécurité, Réseau local."},
+    {"This invitation is older than the way through your router and works only at home.",
+     "Esta invitación es anterior al paso por tu router y solo funciona en casa.",
+     "Cette invitation est antérieure au passage par votre routeur et ne fonctionne qu'à la maison."},
     {"Your router does not let friends on the internet in. Turn on UPnP in the router, or forward "
      "this port to this computer and enter your internet address in the network settings:",
      "Tu router no deja entrar a tus amigos de internet. Activa UPnP en el router, o redirige este puerto a "

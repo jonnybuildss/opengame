@@ -15,7 +15,8 @@ typedef enum {
     OG_ROUTER_OPEN,
     OG_ROUTER_SILENT,  /* no router answered */
     OG_ROUTER_REFUSED, /* a router answered, but did not open the port */
-    OG_ROUTER_SHARED   /* the router has no address of its own on the internet */
+    OG_ROUTER_SHARED,  /* the router has no address of its own on the internet */
+    OG_ROUTER_BLOCKED  /* this computer lets nothing out to the router */
 } OgRouterState;
 
 OgRouter *og_router_open(uint16_t port);

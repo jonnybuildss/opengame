@@ -7,7 +7,8 @@
 
 #define LEASE 3600u            /* seconds that the port stays open if the game crashes */
 #define RENEW_TIME 600.0       /* a router that restarts forgets the port */
-#define RETRY_TIME 300.0       /* after a failure */
+#define RETRY_TIME 15.0        /* after a failure: the player may be changing the router */
+#define BLOCKED_TIME 1.0       /* a Mac first asks the player and sends nothing until then */
 #define PLACE_TIME 10.0        /* has the computer moved to another network? */
 #define ANSWER_TIME 3.0
 #define ANSWER_CAP 65536
@@ -35,6 +36,7 @@ struct OgRouter {
     double next, checked;
     bool heard;                /* any answer since the last start */
     bool shared;
+    bool let_out;              /* a packet left this computer since the last start */
     uint32_t lease;
 
     /* What has to be closed again: */
@@ -226,7 +228,7 @@ static void begin(OgRouter *r, int step) {
 }
 
 static void restart(OgRouter *r) {
-    r->heard = r->shared = false;
+    r->heard = r->shared = r->let_out = false;
     r->lease = LEASE;
     begin(r, ASK_ADDRESS);
 }
@@ -235,11 +237,13 @@ static void rest(OgRouter *r, OgRouterState state) {
     http_end(r);
     r->state = state;
     r->step = REST;
-    r->next = og_time() + (state == OG_ROUTER_OPEN ? RENEW_TIME : RETRY_TIME);
+    r->next = og_time() + (state == OG_ROUTER_OPEN ? RENEW_TIME :
+                           state == OG_ROUTER_BLOCKED ? BLOCKED_TIME : RETRY_TIME);
 }
 
 static void give_up(OgRouter *r) {
-    rest(r, r->shared ? OG_ROUTER_SHARED : r->heard ? OG_ROUTER_REFUSED : OG_ROUTER_SILENT);
+    rest(r, r->shared ? OG_ROUTER_SHARED : r->heard ? OG_ROUTER_REFUSED :
+            r->place.gateway && !r->let_out ? OG_ROUTER_BLOCKED : OG_ROUTER_SILENT);
 }
 
 static uint16_t other_port(void) {
@@ -254,13 +258,13 @@ static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8); p[1] = (ui
 static unsigned get16(const uint8_t *p) { return (unsigned)p[0] << 8 | p[1]; }
 static uint32_t get32(const uint8_t *p) { return (uint32_t)get16(p) << 16 | get16(p + 2); }
 
-static void send_mapping(OgRouter *r, unsigned outside, uint32_t lease) {
+static bool send_mapping(OgRouter *r, unsigned outside, uint32_t lease) {
     uint8_t p[12] = {0, 1}; /* version 0, UDP */
     put16(p + 4, r->port);
     put16(p + 6, outside);
     put16(p + 8, lease >> 16);
     put16(p + 10, lease & 0xffff);
-    og_udp_send(r->socket, r->place.mapping, p, sizeof(p));
+    return og_udp_send(r->socket, r->place.mapping, p, sizeof(p));
 }
 
 static void receive_mapping(OgRouter *r, const uint8_t *p, size_t len) {
@@ -287,7 +291,7 @@ static void receive_mapping(OgRouter *r, const uint8_t *p, size_t len) {
 
 /* ---------- UPnP ---------- */
 
-static void send_search(OgRouter *r) {
+static bool send_search(OgRouter *r) {
     static const char text[] =
         "M-SEARCH * HTTP/1.1\r\n"
         "HOST: 239.255.255.250:1900\r\n"
@@ -295,8 +299,10 @@ static void send_search(OgRouter *r) {
         "MAN: \"ssdp:discover\"\r\n"
         "MX: 1\r\n"
         "\r\n";
+    bool sent = false;
     for (size_t i = 0; i < OG_ARRAY_LEN(r->place.search); i++)
-        if (r->place.search[i].port) og_udp_send(r->socket, r->place.search[i], text, sizeof(text) - 1);
+        if (r->place.search[i].port) sent |= og_udp_send(r->socket, r->place.search[i], text, sizeof(text) - 1);
+    return sent;
 }
 
 static void receive_search(OgRouter *r, const char *text) {
@@ -371,7 +377,7 @@ static void add_forward(OgRouter *r) {
 
 static void receive_answer(OgRouter *r, int status, const char *body, const char *end) {
     char value[32] = "";
-    OgAddr outside;
+    OgAddr outside = {0, 0};
     if (r->step == DESCRIBE) {
         r->service_count = r->service_next = 0;
         if (status == 200) read_description(r, body, end);
@@ -445,16 +451,16 @@ OgRouterState og_router_state(const OgRouter *r, OgAddr *outside) {
 
 static void ask(OgRouter *r, double now) {
     static const uint8_t address[2] = {0, 0};
-    if (r->step == SEARCH) {
-        if (r->tries++ >= SEARCH_TRIES) { give_up(r); return; }
-        send_search(r);
-        r->next = now + 1;
+    bool search = r->step == SEARCH;
+    if (r->tries++ >= (search ? SEARCH_TRIES : PMP_TRIES)) {
+        if (search) give_up(r);
+        else begin(r, SEARCH);
         return;
     }
-    if (r->tries++ >= PMP_TRIES) { begin(r, SEARCH); return; }
-    if (r->step == ASK_ADDRESS) og_udp_send(r->socket, r->place.mapping, address, sizeof(address));
-    else send_mapping(r, r->outside.port, LEASE);
-    r->next = now + 0.25;
+    bool sent = search ? send_search(r) : r->step == ASK_PORT ? send_mapping(r, r->outside.port, LEASE) :
+                og_udp_send(r->socket, r->place.mapping, address, sizeof(address));
+    r->let_out |= sent;
+    r->next = now + (search && sent ? 1 : 0.25);
 }
 
 void og_router_poll(OgRouter *r) {

@@ -33,7 +33,9 @@ Implementations live in `src/platform/`:
   and empty datagrams are discarded. Address text has the form `a.b.c.d` or
   `a.b.c.d:port`.
 - **Router.** `og_gateway_ip` reads the system's routing table. `og_tcp_open`
-  starts a nonblocking connection, meant for short questions to the router.
+  starts a nonblocking connection, meant for short questions to the router. macOS
+  asks the player before the game may contact the router or other devices at home;
+  `NSLocalNetworkUsageDescription` in `tools/package.cmake` tells them why.
 - **Input.** Each window stores its own input state and copies it to the caller
   during polling. Closing a window sets `quit`; the caller then destroys the
   window. Mouse positions are mapped to the most recently presented framebuffer,

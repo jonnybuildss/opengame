@@ -567,9 +567,17 @@ const char *app_internet_text(const App *a, int *forward) {
     if (a->settings.relay_address[0] || a->opt.relay[0]) return "Friends on the internet can join through the relay.";
     if (state == OG_ROUTER_SHARED)
         return "Your router has no internet address of its own, so friends on the internet need a relay.";
+    if (state == OG_ROUTER_BLOCKED)
+        return "This computer does not let the game talk to your router. On a Mac, allow OpenGame in the "
+               "system settings under Privacy & Security, Local Network.";
     *forward = host_port(a);
     return "Your router does not let friends on the internet in. Turn on UPnP in the router, or forward "
            "this port to this computer and enter your internet address in the network settings:";
+}
+
+bool app_internet_pending(const App *a) {
+    OgRouterState state = og_session_internet(a->session, NULL);
+    return state == OG_ROUTER_ASKING || state == OG_ROUTER_BLOCKED;
 }
 
 void app_report_internet(App *a) {

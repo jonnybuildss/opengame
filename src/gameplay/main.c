@@ -285,7 +285,7 @@ static int game_main(int argc, char **argv) {
     if (a->opt.print_invite) {
         /* The router may first have to let friends on the internet in. */
         double limit = og_time() + OG_ROUTER_WAIT;
-        while (og_session_internet(a->session, NULL) == OG_ROUTER_ASKING && og_time() < limit && !cl_interrupted) {
+        while (app_internet_pending(a) && og_time() < limit && !cl_interrupted) {
             og_session_update(a->session, 0.01);
             og_sleep_ms(10);
         }
