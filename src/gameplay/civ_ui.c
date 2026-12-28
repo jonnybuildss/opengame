@@ -373,6 +373,7 @@ void civ_menu(App *a) {
             for (int h = 0; h < CIV_HOLDINGS; h++) if (p->holding_company[h] == u->company) held = p->holding_shares[h];
             if (held && act(a, "Sell shares", CIV_OP_SELL_SHARES, u->company, 0, OG_MIN(q, held))) return;
         }
+        if (act(a, "Buy a local index fund", CIV_OP_INDEX_FUND, 0, 0, q)) return;
         ui_label_color(a, "Your portfolio", 0xffffff);
         for (int h = 0; h < CIV_HOLDINGS; h++) {
             if (p->holding_company[h] >= CIV_COMPANIES) continue;
@@ -795,7 +796,13 @@ void civ_menu(App *a) {
         pick(a, "Country", &u->country, OG_COUNTRIES, c->countries[u->country].name);
         if (act(a, (home->sanctions >> u->country) & 1 ? "Lift sanctions" : "Impose sanctions", CIV_OP_SANCTION, u->country, 0, 0)) return;
         if (act(a, "Send spies", CIV_OP_SPY, u->country, 0, 0)) return;
-        if (company_picker(a, c, p->citizenship, -1, false) && act(a, "Subsidize this company", CIV_OP_SUBSIDY, u->company, 0, 0)) return;
+        CivCompany *sc = company_picker(a, c, p->citizenship, -1, false);
+        if (sc) {
+            if (act(a, "Subsidize this company", CIV_OP_SUBSIDY, u->company, 0, 0)) return;
+            if (act(a, "Bail out this company", CIV_OP_BAILOUT, u->company, 0, 0)) return;
+            if (sc->owner != CIV_NONE) { if (act(a, "Nationalize this company", CIV_OP_NATIONALIZE, u->company, 0, 0)) return; }
+            else if (act(a, "Sell a stake in this company", CIV_OP_PRIVATIZE, u->company, 0, 0)) return;
+        }
         u->choice = OG_CLAMP(u->choice, 0, CIV_GOV_COUNT - 1);
         pick(a, "Reform into", &u->choice, CIV_GOV_COUNT, og_civ_government(u->choice));
         if (act(a, "Reform the government", CIV_OP_REFORM, u->choice, 0, 0)) return;

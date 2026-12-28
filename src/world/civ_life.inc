@@ -381,6 +381,51 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         p->goods[CIV_ELECTRONICS]++;
         n->pollution = adj(n->pollution, -1);
         return true;
+    case CIV_OP_INDEX_FUND: {
+        if (!amt) NO("Choose an amount");
+        int bought = 0;
+        for (int i = 0; i < CIV_COMPANIES && bought < 4; i++) {
+            CivCompany *k = &c->companies[i];
+            if (!k->active || !k->listed || k->country != here) continue;
+            CivAction sub = {CIV_OP_BUY_SHARES, i, 0, 0, amt, "", -1};
+            const char *why = "";
+            if (og_civ_apply(w, actor, &sub, &why)) bought++;
+        }
+        if (!bought) NO("Could not buy any local shares");
+        return true;
+    }
+    case CIV_OP_BAILOUT: case CIV_OP_NATIONALIZE: case CIV_OP_PRIVATIZE: {
+        int me = p->citizenship;
+        CivCountry *home = &c->countries[me];
+        if (home->ruler != actor) NO("Only the head of state can do that");
+        if (a->x < 0 || a->x >= CIV_COMPANIES || !c->companies[a->x].active || c->companies[a->x].country != me)
+            NO("Choose a company in your country");
+        CivCompany *k = &c->companies[a->x];
+        if (a->op == CIV_OP_BAILOUT) {
+            uint32_t cost = local(c, me, 10000);
+            if (home->treasury < cost) NO("The treasury cannot afford this");
+            home->treasury -= cost;
+            k->cash = addm(k->cash, cost);
+            news(c, "%s bailed out %s.", home->name, k->name);
+        } else if (a->op == CIV_OP_NATIONALIZE) {
+            if (k->owner == CIV_NONE) NO("That company is not privately owned");
+            uint32_t comp = k->cash / 2;
+            if (home->treasury < comp) NO("The treasury cannot afford compensation");
+            home->treasury -= comp;
+            earn(&c->players[k->owner], me, comp);
+            k->owner = CIV_NONE;
+            k->listed = 1;
+            home->approval = adj(home->approval, -3);
+            news(c, "%s nationalized %s.", home->name, k->name);
+        } else {
+            if (k->owner != CIV_NONE) NO("That company is already private");
+            home->treasury = addm(home->treasury, k->cash / 4);
+            k->cash -= k->cash / 4;
+            k->morale = adj(k->morale, -10);
+            news(c, "%s sold a stake in %s.", home->name, k->name);
+        }
+        return true;
+    }
     default:
         NO("Unknown action");
     }
