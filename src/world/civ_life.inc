@@ -209,6 +209,37 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         k->strike = 0;
         return true;
     }
+    case CIV_OP_RETIRE:
+        if (p->age < 50) NO("You can retire from age 50");
+        if (p->job == CIV_JOB_OFFICIAL) NO("Resign from office first");
+        p->job = CIV_JOB_NONE;
+        p->employer = CIV_NONE;
+        earn(p, p->citizenship, p->pension_fund);
+        p->pension_fund = 0;
+        p->pension = 0;
+        p->stress = 0;
+        return true;
+    case CIV_OP_INHERIT: {
+        if (!p->children) NO("You have no children to succeed you");
+        if (p->age < 60) NO("Your heir can take over once you are 60");
+        p->age = 20;
+        p->children--;
+        p->education = 30;
+        p->degree = 1;
+        p->health = 100;
+        p->fitness = 60;
+        p->reputation /= 2;
+        p->fame = 0;
+        for (int s = 0; s < CIV_SKILLS; s++) p->skills[s] /= 3;
+        news(c, "The heir of %.20s took over the family estate.", m->name);
+        return true;
+    }
+    case CIV_OP_TEACH_CHILD:
+        if (!p->children) NO("You have no children");
+        if (!spend(p, here, local(c, here, 100))) NO("Schooling costs 100");
+        n->education = adj(n->education, rnd(c, 4) == 0);
+        p->happiness = adj(p->happiness, 3);
+        return true;
     default:
         NO("Unknown action");
     }

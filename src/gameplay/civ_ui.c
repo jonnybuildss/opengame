@@ -145,6 +145,11 @@ static CivCompany *company_picker(App *a, OgCiv *c, int country, int owner, bool
     ui_label(a, F("%s in %s, level %u", og_civ_industry(co->industry), n->name, co->level));
     ui_label(a, F("Workers %u, wage %u, morale %u%%", co->workers, co->wage, co->morale));
     ui_label(a, F("Cash %u %s, daily profit %u", (unsigned)co->cash, n->code, (unsigned)co->profit));
+    if (co->owner < OG_MAX_MEMBERS) {
+        OgWorld *w = og_session_world(a->session);
+        if (co->owner < w->member_count) ui_label(a, F("Owned by %.20s", w->members[co->owner].name));
+    }
+    if (co->strike) ui_label_color(a, "Workers are on strike.", 0xff8080);
     int out = og_civ_industry_output(co->industry);
     if (out >= 0) ui_label(a, F("Produced %u %s today", co->output, og_civ_good(out)));
     return co;
@@ -166,7 +171,7 @@ static void country_summary(App *a, OgCiv *c, int i) {
                   og_civ_weather(n->weather)));
     ui_label(a, F("Happiness %u, tourism %u, pollution %u, corruption %u", n->happiness, n->tourism,
                   n->pollution, n->corruption));
-    ui_label(a, F("Faith: %s", og_civ_religion(n->religion)));
+    ui_label(a, F("Faith: %s. Specialty: %s", og_civ_religion(n->religion), og_civ_industry(i % CIV_IND_DEFENSE)));
     if (n->epidemic) ui_label_color(a, "An epidemic is spreading here.", 0xff8080);
     if (n->controller != i) ui_label_color(a, F("Occupied by %s", c->countries[n->controller].name), 0xff8080);
 }
@@ -629,6 +634,9 @@ void civ_menu(App *a) {
         if (!p->married && act(a, "Get married", CIV_OP_MARRY, 0, 0, 0)) return;
         if (p->married && act(a, "Have a child", CIV_OP_CHILD, 0, 0, 0)) return;
         if ((p->married || p->children) && act(a, "Spend time with family", CIV_OP_FAMILY_TIME, 0, 0, 0)) return;
+        if (p->children && act(a, "Pay for your children's schooling", CIV_OP_TEACH_CHILD, 0, 0, 0)) return;
+        if (p->age >= 50 && act(a, "Retire", CIV_OP_RETIRE, 0, 0, 0)) return;
+        if (p->age >= 60 && p->children && act(a, "Pass the family estate to your heir", CIV_OP_INHERIT, 0, 0, 0)) return;
         if (p->married && act(a, "Divorce", CIV_OP_DIVORCE, 0, 0, 0)) return;
         break;
 
@@ -970,6 +978,9 @@ void civ_menu(App *a) {
     }
 
     case P_NEWS:
+        if (c->holiday) ui_label_color(a, F("Today is %s.", og_civ_holiday(c->holiday)), 0xffd96b);
+        for (int i = 0; i < OG_COUNTRIES; i++)
+            if (c->countries[i].festival) ui_label_color(a, F("Festival in %s", c->countries[i].capital), 0xffd96b);
         for (int i = 0; i < c->news_count; i++) ui_label(a, F("Day %u: %s", (unsigned)c->news[i].day, c->news[i].text));
         break;
     default:

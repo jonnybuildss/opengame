@@ -427,6 +427,8 @@ static void simulate_company(OgCiv *c, int i) {
         uint32_t units = (uint32_t)k->workers * ind->per_worker / 10;
         units = units * (80 + n->tech / 2 + k->level * 15 + k->morale / 4) / 100;
         if (k->industry == CIV_IND_FARM && (n->weather == 3 || n->weather == 4)) units = units * 2 / 3;
+        /* Each country specializes in one industry. */
+        if (k->industry == k->country % CIV_IND_DEFENSE) units = units * 13 / 10;
         int8_t inputs[2] = {ind->in_a, ind->in_b};
         for (int q = 0; q < 2; q++) {
             if (inputs[q] < 0) continue;

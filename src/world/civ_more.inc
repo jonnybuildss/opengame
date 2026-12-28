@@ -298,7 +298,7 @@ static void more_day(OgWorld *w) {
         CivPlayer *p = &c->players[i];
         int here = og_civ_player_country(w, i);
         p->visited |= (uint16_t)(1u << here);
-        if (c->day % 60 == 0 && p->age < 100) p->age++;
+        if (c->day % 20 == 0 && p->age < 100) p->age++;
         if (p->job >= CIV_JOB_POLICE && p->job < CIV_JOB_COUNT) {
             CivCountry *home = &c->countries[p->citizenship];
             uint32_t pay = local(c, p->citizenship, 50 + p->rank * 12u + p->education / 2u);
