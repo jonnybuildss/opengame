@@ -19,8 +19,8 @@ was limited to single-player.
 `test_launch` opens the complete game against a local update server. It replaces
 only the window functions and the trusted key, so it also runs without a display.
 It checks which version draws the first frame when an update is available,
-already installed, damaged, or unreachable, when the server never answers, and
-when the player skips or closes the update window. The offered release uses a
+already installed, damaged, or unreachable, when the server answers late or never,
+and when the player skips or closes the update window. The offered release uses a
 newer network protocol and save format than the game.
 
 After publishing, the release workflow runs `tools/check-update.sh` on Windows,

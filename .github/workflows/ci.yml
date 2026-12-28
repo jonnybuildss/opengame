@@ -30,6 +30,10 @@ jobs:
       - name: Test
         # Linux runners have no display. Give the window tests a virtual one.
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ctest --test-dir build -C Release --output-on-failure
+      - name: Show skipped checks
+        if: always()
+        shell: bash
+        run: grep -h skipping build/Testing/Temporary/LastTest.log || echo "None"
       - name: Package desktop game
         run: cmake --build build --config Release --target package-game
       - name: Upload Windows game

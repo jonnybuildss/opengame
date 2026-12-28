@@ -107,6 +107,7 @@ static Release make_release(const char *game) {
 typedef enum {
     SERVER_WORKS,
     SERVER_DAMAGES, /* the download does not match the signed release */
+    SERVER_LATE,    /* answers only after the game has given up waiting */
     SERVER_SILENT   /* accepts connections and never answers */
 } ServerMode;
 
@@ -116,6 +117,7 @@ typedef struct {
     TestSocket listener;
     TestSocket silent[32];
     size_t silent_count, downloads;
+    double start;
     OgAtomic stop;
     OgThread *thread;
 } Server;
@@ -176,6 +178,7 @@ static void serve(void *arg) {
             s->silent[s->silent_count++] = c;
             continue;
         }
+        while (s->mode == SERVER_LATE && og_time() - s->start < 10 && !og_atomic_load(&s->stop)) og_sleep_ms(20);
         answer(s, c);
         test_close(c);
     }
@@ -193,6 +196,7 @@ static void server_start(Server *s, const Release *release, ServerMode mode, con
     memset(s, 0, sizeof(*s));
     s->release = release;
     s->mode = mode;
+    s->start = og_time();
     s->listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     CHECK(s->listener != TEST_INVALID);
     struct sockaddr_in a;
@@ -218,7 +222,9 @@ static void server_start(Server *s, const Release *release, ServerMode mode, con
 static const char *game;
 
 static void open_game(const char *data, const char *press) {
-    const char *args[] = {"--data-dir", data, "--no-audio", "--frames", "3"};
+    const char *file = getenv("OG_TEST_QUIT_FILE");
+    bool play = file && *file;
+    const char *args[] = {"--data-dir", data, "--no-audio", play ? "--seconds" : "--frames", play ? "60" : "3"};
     (void)og_file_remove(events);
     test_setenv("OG_TEST_PRESS", press);
     CHECK(og_spawn(game, args, OG_ARRAY_LEN(args)));
@@ -370,6 +376,23 @@ static void test_unavailable(const Release *r, const char *data, const char *ins
     server_stop(&s);
 }
 
+/* An update that comes too late for this launch is installed while the player
+ * is at the main menu, and starts the next time. */
+static void test_late(const Release *r, const char *data, const char *install) {
+    Server s;
+    char active[UP_PATH];
+    CHECK(up_join(active, sizeof(active), install, "active"));
+    puts("the server answers late");
+    server_start(&s, r, SERVER_LATE, data);
+    test_setenv("OG_TEST_QUIT_FILE", active);
+    expect_version(data, install, false);
+    CHECK(installed(install, r));
+    server_stop(&s);
+    test_setenv("OG_TEST_QUIT_FILE", "");
+    puts("the next opening");
+    expect_version(data, install, true);
+}
+
 /* The player can end the wait at any time. */
 static void test_player(const Release *r, const char *data, const char *install) {
     Server s;
@@ -394,7 +417,7 @@ static void test_player(const Release *r, const char *data, const char *install)
 
 int main(int argc, char **argv) {
     if (argc != 3) {
-        fprintf(stderr, "Usage: test_launch <game> updates|relative|unavailable|player\n");
+        fprintf(stderr, "Usage: test_launch <game> updates|relative|unavailable|late|player\n");
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -431,6 +454,7 @@ int main(int argc, char **argv) {
     if (relative) test_available(&r, data, install);
     else if (!strcmp(argv[2], "updates")) test_updates(&r, data, install);
     else if (!strcmp(argv[2], "unavailable")) test_unavailable(&r, data, install);
+    else if (!strcmp(argv[2], "late")) test_late(&r, data, install);
     else if (!strcmp(argv[2], "player")) test_player(&r, data, install);
     else CHECK(!"unknown scenario");
 

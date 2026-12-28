@@ -43,10 +43,12 @@ void og_window_destroy(OgWindow *w) {
 }
 
 void og_window_poll(OgWindow *w, OgInput *input) {
-    const char *press = getenv("OG_TEST_PRESS");
+    const char *press = getenv("OG_TEST_PRESS"), *file = getenv("OG_TEST_QUIT_FILE");
     memset(input, 0, sizeof(*input));
     input->focused = true;
     if (!strcmp(w->kind, "error")) input->quit = true;
+    /* Play until the updater has written this file. */
+    if (file && *file && !strcmp(w->kind, "game") && og_file_exists(file)) input->quit = true;
     if (!press || strcmp(w->kind, "update")) return;
     if (!strcmp(press, "escape")) input->pressed[OG_KEY_ESCAPE] = true;
     if (!strcmp(press, "close")) input->quit = true;
