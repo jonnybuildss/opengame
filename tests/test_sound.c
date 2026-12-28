@@ -442,6 +442,7 @@ static void test_mixer(void) {
 static OgMutex *device_lock;
 static struct {
     bool present, stuck; /* plugged in; keeps its buffers without playing them */
+    bool overfull;       /* received more than it reported as free */
     bool open;
     double queued, last; /* frames; when some of them were last played */
     int opened;
@@ -486,7 +487,7 @@ int fake_writable(void) {
 void fake_write(const int16_t *samples, int frames) {
     og_mutex_lock(device_lock);
     if (device.open) {
-        CHECK(device.queued + frames <= 3840);
+        if (device.queued + frames > 3840) device.overfull = true;
         device.queued += frames;
         device.frames += frames;
         for (int i = 0; i < frames * 2; i++) device.loudest = OG_MAX(device.loudest, abs(samples[i]));
@@ -546,22 +547,29 @@ static void test_device(void) {
     CHECK(device_receives());
     og_mutex_lock(device_lock);
     CHECK(device.opened > opened);
-    /* Some devices report the loss instead. */
-    opened = device.opened;
-    device.open = false;
     og_mutex_unlock(device_lock);
-    CHECK(device_receives());
     cl_audio_stop(&a);
-    CHECK(!device.open && device.opened > opened);
+    CHECK(!device.open);
     device_retry = 2;
     device_patience = 5;
 
-    /* The sound fades out at the end. */
+    /* A device that reports its loss is replaced at once. */
     CHECK(cl_audio_start(&a));
     cl_audio_scene(&a, &scene);
     for (int i = 0; i < 10; i++) CHECK(device_receives());
+    og_mutex_lock(device_lock);
+    opened = device.opened;
+    device.open = false;
+    og_mutex_unlock(device_lock);
+    start = og_time();
+    CHECK(device_receives() && og_time() - start < .5);
+    og_mutex_lock(device_lock);
+    CHECK(device.opened == opened + 1);
+    og_mutex_unlock(device_lock);
+    /* The sound fades out at the end. */
+    for (int i = 0; i < 10; i++) CHECK(device_receives());
     cl_audio_stop(&a);
-    CHECK(!device.open && device.final < 40);
+    CHECK(!device.open && !device.overfull && device.final < 40);
 }
 
 /* The game keeps changing everything while the thread plays. */

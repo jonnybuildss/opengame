@@ -141,17 +141,20 @@ static void play(void *user) {
     int16_t samples[CHUNK * 2];
     double retry = 0, taken = 0;
     bool open = false;
+    og_thread_urgent();
     while (!og_atomic_load(&a->mixer->stop)) {
         double now = og_time();
         if (open && now - taken > device_patience) {
             og_audio_close();
             open = false;
-            retry = 0;
         }
-        if (!open && now >= retry) {
+        /* This does nothing while the device is open. If it was lost, or the player chose
+         * another one, the platform has closed it, and the current one is opened at once. */
+        if (now >= retry) {
+            bool was_open = open;
             open = og_audio_open();
-            taken = now;
-            retry = now + device_retry;
+            if (!open) retry = now + device_retry;
+            else if (!was_open) taken = now;
         }
         /* The device queues 80 ms. Stay a little below that, so that new sounds
          * are heard sooner. */

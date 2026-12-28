@@ -19,11 +19,12 @@ city.
 
 Sound is calculated in blocks of 64 frames at 48 kHz, in stereo. A thread owns the
 sound device and keeps 40 to 60 ms ready, so a slow frame does not interrupt the
-sound. The mixer needs about 1 % of one processor core and 550 KB, and allocates
-nothing after it has started. If there is no sound device, the thread looks for one
-every two seconds. It gives up on a device that takes no sound for five seconds and
-opens the current one instead. Headphones can therefore be connected and
-disconnected at any time.
+sound. It goes first when the computer is busy (`og_thread_urgent`). The mixer needs
+about 1 % of one processor core and 550 KB, and allocates nothing after it has
+started. If there is no sound device, the thread looks for one every two seconds. A
+device that is lost is replaced at once, and one that takes no sound for five
+seconds counts as lost. Headphones can therefore be connected and disconnected at
+any time.
 
 Once per frame, `city_sound` fills in a `ClScene`: where the player is, how the
 car moves, which cars are near, and which music plays. `cl_audio_scene` hands it to
