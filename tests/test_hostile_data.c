@@ -153,8 +153,7 @@ static bool store_file(void *user, const char *name, bool is_dir) {
     (void)user;
     if (is_dir) return true;
     if (stored_count == OG_ARRAY_LEN(stored)) exit(1);
-    file_path(path, "save/");
-    strncat(path, name, sizeof(path) - strlen(path) - 1);
+    CHECK(og_path(path, sizeof(path), FOLDER "/save", name));
     og_copy(stored[stored_count].name, sizeof(stored[0].name), name);
     read_sample(&stored[stored_count++].data, path);
     return true;
@@ -214,7 +213,7 @@ static void part_save(void) {
                 forged = true;
             } else damage(&w);
         }
-        snprintf(path, sizeof(path), "%s/%s", dir, stored[i].name);
+        CHECK(og_path(path, sizeof(path), dir, stored[i].name));
         write_plain(path, w.data, w.len);
         og_writer_free(&w);
     }
