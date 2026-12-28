@@ -744,6 +744,8 @@ void city_render_entities(App *a,OgVec3 feet) {
         for (int s=0;s<4;s++) {
             OgCar car;
             if (!og_city_car(w,bx+dx,bz+dz,s,&car)) continue;
+            if (car.owner>=0 && w->civ && w->civ->rng && w->civ->players[car.owner].car_model)
+                car.color=(uint8_t)(w->civ->players[car.owner].car_model*2%8);
             if (car.driving) {
                 if (car.owner==me)
                     cl_renderer_mesh(r,&c->cars[car.color%8],feet,c->car_yaw,&a->assets.materials,false);
@@ -778,6 +780,8 @@ void city_render_entities(App *a,OgVec3 feet) {
         if (abs(l->car_x-bx)<=2 && abs(l->car_z-bz)<=2) continue;
         OgCar car;
         if (!og_city_car(w,l->car_x,l->car_z,l->car_slot,&car)) continue;
+        if (w->civ && w->civ->rng && w->civ->players[i].car_model)
+            car.color=(uint8_t)(w->civ->players[i].car_model*2%8);
         if (car.driving) {
             if (i==me) cl_renderer_mesh(r,&c->cars[car.color%8],feet,c->car_yaw,&a->assets.materials,false);
         } else if (dist2(car.position,feet)<=range)
@@ -1430,6 +1434,9 @@ bool city_input(App *a) {
         if (in->pressed['V']) { c->first_person=!c->first_person; in->pressed['V']=false; return true; }
         if (in->pressed['M']) { in->pressed['M']=false; app_screen(a,SCR_MAP); return true; }
         if (in->pressed['B']) { in->pressed['B']=false; civ_open(a,0); return true; }
+        if (in->pressed['J']) { in->pressed['J']=false; civ_open(a,4); return true; }
+        if (in->pressed['K']) { in->pressed['K']=false; civ_open(a,3); return true; }
+        if (in->pressed['N']) { in->pressed['N']=false; civ_open(a,14); return true; }
         if (in->pressed[OG_KEY_TAB] || in->pressed['P']) {
             in->pressed[OG_KEY_TAB]=in->pressed['P']=false;
             c->phone_tab=0;

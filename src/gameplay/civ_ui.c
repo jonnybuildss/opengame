@@ -941,6 +941,7 @@ void civ_menu(App *a) {
         ui_label(a, "Farms, mines, factories, stadiums and forts lie in the countryside around each capital.");
         ui_label(a, "Each country uses its own currency. Exchange money at the bank before spending abroad.");
         ui_label(a, "One day in the world economy passes every 30 seconds. Remember to eat.");
+        ui_label(a, "Shortcuts: B world menu, J jobs, K markets, N news.");
         break;
 
     case P_STATS: {
