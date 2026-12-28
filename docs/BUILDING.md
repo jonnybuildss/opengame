@@ -74,6 +74,45 @@ Create a downloadable desktop package with:
 cmake --build build --config Release --target package-game
 ```
 
+## Publish a desktop release
+
+After reviewing and testing the commit on `main`, the repository owner can push
+a new tag in the form `vMAJOR.MINOR.PATCH`. For example, to release 0.2.1 from
+the current commit on `main`, run
+
+```sh
+git tag v0.2.1
+git push origin v0.2.1
+```
+
+The Release workflow takes the version from the tag, builds and tests all
+three platforms, then signs the universal Mac app on a separate runner. It
+waits for Apple to accept the app, staples the ticket and verifies the final
+ZIP after extraction. Publication requires all checks to pass. If a runner
+or Apple is temporarily unavailable, rerun the failed jobs for the same tag.
+Ordinary pushes to `main` run CI without publishing.
+
+The `macos-signing` GitHub Actions environment should allow release tags
+matching `v*.*.*`. Only trusted maintainers should be able to create those tags.
+Store these values as environment secrets and keep all key files outside Git.
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12_BASE64` | Base64 of the encrypted Developer ID Application certificate and private key, including the Apple intermediate certificate |
+| `MACOS_CERTIFICATE_PASSWORD` | Password for that PKCS#12 export |
+| `APPLE_TEAM_ID` | Team that owns the signing identity |
+| `APPLE_API_KEY_BASE64` | Base64 of the App Store Connect team API key file used by the notary service |
+| `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | Key ID and issuer ID for that key |
+
+To check a signing credential change, manually run **Release** on a release
+tag containing this workflow. A manual run produces test artifacts and skips
+publishing. To test before the first such tag, temporarily allow `main` in the
+environment and run the workflow there. That test uses version `0.0.0`.
+Remove the temporary branch rule after testing.
+
+Apple signing is separate from the in-game update manifests described in the
+[update guide](architecture/updates.md).
+
 ## Multiplayer
 
 Open a world and use the multiplayer menu to host it and create an invitation. Send the invitation privately to another player, who can paste it into the join screen.

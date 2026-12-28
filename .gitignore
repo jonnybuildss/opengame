@@ -18,6 +18,10 @@
 /worlds/
 *.key
 *.pem
+*.p8
+*.p12
+*.certSigningRequest
+*.keychain-db
 /identity*
 *.ogidentity
 CMakeUserPresets.json
