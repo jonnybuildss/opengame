@@ -38,16 +38,6 @@ Implementations live in `src/platform/`:
   window. Mouse positions are mapped to the most recently presented framebuffer,
   which is stretched across the entire client area. Losing focus releases held
   keys and suspends mouse capture until focus returns.
-- **Controllers.** `og_pad_read` returns the state of the controller that was used
-  last, in the same form for all makers: buttons are named by their place. No
-  library is added. Windows reads Xbox controllers through XInput, loaded only
-  from the system folder, and the reports of PlayStation controllers directly.
-  It does not translate Nintendo's own controllers, which therefore do nothing
-  there.
-  Linux reads `/dev/input`, where the login service grants access to controllers,
-  and looks for new ones when that folder changes. macOS calls Apple's framework
-  through the C interface of the Objective-C runtime. Vibration works with Xbox
-  controllers on Windows and with all controllers whose Linux driver offers it.
 - **Audio.** Audio output uses a bounded queue of approximately 80 milliseconds.
   The audio functions are intended to be called from one thread.
 - **HTTP.** Redirects are followed manually, up to ten times, and every destination
@@ -64,6 +54,16 @@ Implementations live in `src/platform/`:
   window to the front if the caller could. `og_command_line` replaces the
   arguments of `main` with UTF-8 ones, because Windows passes them in a legacy
   code page.
+- **Controllers.** `og_pad_read` returns the state of the controller that was used
+  last, in the same form for all makers: buttons are named by their place. No
+  library is added. Windows reads Xbox controllers through XInput, loaded only
+  from the system folder, and the reports of PlayStation controllers directly.
+  It does not translate Nintendo's own controllers, which therefore do nothing
+  there.
+  Linux reads `/dev/input`, where the login service grants access to controllers,
+  and looks for new ones when that folder changes. macOS calls Apple's framework
+  through the C interface of the Objective-C runtime. Vibration works with Xbox
+  controllers on Windows and with all controllers whose Linux driver offers it.
 
 ## Building tests
 
