@@ -35,7 +35,18 @@ enum {
     CIV_LAW_OPEN_BORDERS = 8, CIV_LAW_PUBLIC_SCHOOLS = 16, CIV_LAW_ALL = 31
 };
 
-enum { CIV_JOB_NONE, CIV_JOB_WORKER, CIV_JOB_SOLDIER, CIV_JOB_ATHLETE, CIV_JOB_OFFICIAL };
+enum {
+    CIV_JOB_NONE, CIV_JOB_WORKER, CIV_JOB_SOLDIER, CIV_JOB_ATHLETE, CIV_JOB_OFFICIAL,
+    CIV_JOB_POLICE, CIV_JOB_DOCTOR, CIV_JOB_TEACHER, CIV_JOB_SCIENTIST, CIV_JOB_ARTIST,
+    CIV_JOB_JOURNALIST, CIV_JOB_ENGINEER, CIV_JOB_COUNT
+};
+
+#define CIV_GUILDS 16
+#define CIV_PROPERTIES 4
+#define CIV_WONDERS 6
+#define CIV_MILESTONES 16
+#define CIV_HISTORY 24
+#define CIV_BONDS 4
 
 enum { CIV_SKILL_TRADE, CIV_SKILL_INDUSTRY, CIV_SKILL_COMBAT, CIV_SKILL_SPORT, CIV_SKILL_POLITICS, CIV_SKILLS };
 
@@ -80,6 +91,17 @@ typedef struct {
     uint8_t war_days[OG_COUNTRIES];
     uint8_t festival;
     uint8_t weather;
+    uint8_t pollution;
+    uint8_t tourism;
+    uint8_t corruption;
+    uint8_t happiness;
+    uint8_t religion;
+    uint8_t epidemic;
+    uint8_t wonders;    /* bitmask of completed wonders */
+    uint8_t wonder;     /* wonder under construction + 1 */
+    uint16_t wonder_progress;
+    uint16_t sanctions; /* bitmask of sanctioned countries */
+    uint16_t price_history[CIV_HISTORY]; /* food price index */
 } CivCountry;
 
 typedef struct {
@@ -100,6 +122,10 @@ typedef struct {
     uint16_t output;
     uint8_t morale;
     uint8_t age;
+    uint8_t research;
+    uint8_t brand;
+    uint8_t export_to; /* country + 1 */
+    uint8_t strike;
 } CivCompany;
 
 typedef struct {
@@ -146,7 +172,39 @@ typedef struct {
     uint16_t quest_amount;
     uint32_t quest_reward;
     uint8_t jail;
+    uint8_t guild;
+    uint8_t children;
+    uint8_t married;
+    uint8_t happiness;
+    uint8_t fitness;
+    uint8_t fame;
+    uint8_t age;
+    uint8_t insurance;
+    uint8_t property_country[CIV_PROPERTIES]; /* country + 1 */
+    uint8_t property_kind[CIV_PROPERTIES];
+    uint8_t bond_country[CIV_BONDS];          /* country + 1 */
+    uint8_t bond_days[CIV_BONDS];
+    uint32_t bond_value[CIV_BONDS];
+    uint16_t milestones;
+    uint16_t visited;
+    uint8_t license;
+    uint8_t pet;
+    uint8_t outfit;
+    uint16_t art;
+    uint16_t inventions;
+    uint32_t bounty;
 } CivPlayer;
+
+typedef struct {
+    uint8_t active;
+    uint8_t leader;
+    uint8_t country;
+    uint8_t kind;
+    uint8_t level;
+    uint32_t funds;
+    uint16_t prestige;
+    char name[CIV_NAME];
+} CivGuild;
 
 typedef struct {
     uint8_t active;
@@ -174,6 +232,10 @@ struct OgCiv {
     CivPlayer players[OG_MAX_MEMBERS];
     CivOrder orders[CIV_ORDERS];
     CivNews news[CIV_NEWS];
+    CivGuild guilds[CIV_GUILDS];
+    uint8_t cycle;      /* global economic cycle 0..100 */
+    uint8_t olympics;
+    uint16_t medals[OG_COUNTRIES];
 };
 
 typedef enum {
@@ -197,6 +259,18 @@ typedef enum {
     CIV_OP_PAY_PLAYER,
     CIV_OP_QUEST, CIV_OP_QUEST_DONE, CIV_OP_QUEST_DROP,
     CIV_OP_PRINT_MONEY, CIV_OP_INTEREST,
+    CIV_OP_CAREER, CIV_OP_DUTY,
+    CIV_OP_GUILD_CREATE, CIV_OP_GUILD_JOIN, CIV_OP_GUILD_LEAVE, CIV_OP_GUILD_FUND, CIV_OP_GUILD_UPGRADE,
+    CIV_OP_MARRY, CIV_OP_DIVORCE, CIV_OP_CHILD, CIV_OP_FAMILY_TIME,
+    CIV_OP_EXERCISE, CIV_OP_RELAX, CIV_OP_PET, CIV_OP_OUTFIT, CIV_OP_INSURE, CIV_OP_LICENSE,
+    CIV_OP_PROPERTY_BUY, CIV_OP_PROPERTY_SELL,
+    CIV_OP_BOND,
+    CIV_OP_RESEARCH, CIV_OP_ADVERTISE, CIV_OP_EXPORT, CIV_OP_ACQUIRE, CIV_OP_RELOCATE,
+    CIV_OP_SANCTION, CIV_OP_WONDER, CIV_OP_REFORM, CIV_OP_PARDON, CIV_OP_SUBSIDY, CIV_OP_CLEANUP,
+    CIV_OP_CREATE_ART, CIV_OP_INVENT, CIV_OP_TOUR, CIV_OP_VOLUNTEER, CIV_OP_WORSHIP,
+    CIV_OP_BOUNTY, CIV_OP_HUNT, CIV_OP_BRIBE, CIV_OP_SMUGGLE,
+    CIV_OP_OLYMPICS, CIV_OP_RACE, CIV_OP_CASINO,
+    CIV_OP_GO_HOME, CIV_OP_SPY, CIV_OP_FORTIFY,
     CIV_OP_COUNT
 } CivOp;
 
@@ -236,5 +310,15 @@ uint32_t og_civ_net_worth(const OgWorld *w, int actor);
 void og_civ_word(uint64_t seed, int language, int word, char *out, size_t cap);
 void og_civ_phrase(const OgWorld *w, int country, int phrase, char *out, size_t cap);
 int og_civ_shop_price(const OgWorld *w, int actor, int item);
+const char *og_civ_property(int k);
+uint32_t og_civ_property_cost(int k);
+const char *og_civ_guild_kind(int k);
+const char *og_civ_wonder(int k);
+const char *og_civ_milestone(int k);
+const char *og_civ_religion(int k);
+const char *og_civ_season(uint32_t day);
+const char *og_civ_pet(int k);
+const char *og_civ_outfit(int k);
+uint32_t og_civ_local(const OgCiv *c, int country, uint32_t base);
 
 #endif

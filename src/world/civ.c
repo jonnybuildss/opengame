@@ -44,8 +44,9 @@ const char *og_civ_relation(int r) {
     return r >= 0 && r <= CIV_REL_WAR ? n[r] : "Neutral";
 }
 const char *og_civ_job(int j) {
-    static const char *const n[] = {"Unemployed", "Employee", "Soldier", "Athlete", "Head of state"};
-    return j >= 0 && j <= CIV_JOB_OFFICIAL ? n[j] : "Unemployed";
+    static const char *const n[CIV_JOB_COUNT] = {"Unemployed", "Employee", "Soldier", "Athlete", "Head of state",
+        "Police officer", "Doctor", "Teacher", "Scientist", "Artist", "Journalist", "Engineer"};
+    return j >= 0 && j < CIV_JOB_COUNT ? n[j] : "Unemployed";
 }
 const char *og_civ_skill(int s) {
     static const char *const n[CIV_SKILLS] = {"Trading", "Industry", "Combat", "Athletics", "Politics"};
@@ -67,6 +68,14 @@ const char *og_civ_car(int m) {
     static const char *const n[] = {"None", "Compact", "Sedan", "Sports car", "Supercar"};
     return m >= 0 && m <= 4 ? n[m] : "None";
 }
+
+typedef struct { OgWriter *w; OgReader *r; } Ser;
+static void more_init(OgCiv *c);
+static void more_player_init(CivPlayer *p);
+static void more_day(OgWorld *w);
+static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **reason);
+static bool more_validate(const OgCiv *c, int members);
+static void more_serialize(Ser *s, OgCiv *c);
 
 static uint32_t rnd(OgCiv *c, uint32_t n) {
     c->rng = og_mix64(c->rng + 0x9e3779b97f4a7c15ull);
@@ -260,6 +269,7 @@ void og_civ_init(OgCiv *c, uint64_t seed) {
         t->budget = 20000 + rnd(c, 30000);
         t->last_opponent = CIV_NONE;
     }
+    more_init(c);
     news(c, "A new age begins for nine nations.");
 }
 
@@ -276,6 +286,7 @@ static void init_player(CivPlayer *p) {
     p->languages[0] = 100;
     p->wallet[0] = 500;
     for (int i = 0; i < CIV_HOLDINGS; i++) p->holding_company[i] = CIV_NONE;
+    more_player_init(p);
 }
 
 void og_civ_ensure_players(OgWorld *w) {
@@ -485,7 +496,7 @@ static void simulate_trade(OgCiv *c) {
             if (a == b) continue;
             CivCountry *x = &c->countries[a], *y = &c->countries[b];
             uint8_t r = x->relation[b];
-            if (r == CIV_REL_WAR) continue;
+            if (r == CIV_REL_WAR || (x->sanctions & (1u << b)) || (y->sanctions & (1u << a))) continue;
             for (int g = 0; g < CIV_GOODS; g++) {
                 uint32_t px = (uint32_t)x->price[g] * x->rate / 1000;
                 uint32_t py = (uint32_t)y->price[g] * y->rate / 1000;
@@ -692,7 +703,7 @@ static void simulate_player(OgWorld *w, int i) {
         home->treasury = subm(home->treasury, pay);
         break;
     default:
-        if (home->laws & CIV_LAW_WELFARE) {
+        if (p->job == CIV_JOB_NONE && (home->laws & CIV_LAW_WELFARE)) {
             pay = local(c, pay_country, 10);
             home->treasury = subm(home->treasury, pay);
         }
@@ -761,6 +772,7 @@ void og_civ_day(OgWorld *w) {
     simulate_diplomacy(c);
     simulate_sports(c);
     for (int i = 0; i < w->member_count; i++) simulate_player(w, i);
+    more_day(w);
 
     /* New independent companies replace failed ones. */
     if (rnd(c, 5) == 0) {
@@ -1452,7 +1464,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         p->quest = 0;
         return true;
     default:
-        NO("Unknown action");
+        return more_apply(w, actor, a, reason);
     }
 }
 
@@ -1495,7 +1507,7 @@ bool og_civ_validate(const OgCiv *c, int members) {
         const CivPlayer *p = &c->players[i];
         if (p->active > 1) return false;
         if (!p->active) continue;
-        if (i >= members || p->citizenship >= OG_COUNTRIES || p->job > CIV_JOB_OFFICIAL ||
+        if (i >= members || p->citizenship >= OG_COUNTRIES || p->job >= CIV_JOB_COUNT ||
             (p->employer != CIV_NONE && p->employer >= CIV_COMPANIES) ||
             (p->home != CIV_NONE && p->home >= OG_COUNTRIES) || (p->team != CIV_NONE && p->team >= CIV_TEAMS) ||
             (p->partner != CIV_NONE && p->partner >= OG_COUNTRIES) || p->car_model > 4 || p->home_level > 5 ||
@@ -1517,11 +1529,10 @@ bool og_civ_validate(const OgCiv *c, int members) {
     }
     for (int i = 0; i < c->news_count; i++)
         if (!og_text_valid(c->news[i].text, sizeof(c->news[i].text), true)) return false;
-    return true;
+    return more_validate(c, members);
 }
 
 /* One field list drives both encoding and decoding. */
-typedef struct { OgWriter *w; OgReader *r; } Ser;
 
 static void s8(Ser *s, uint8_t *v) { if (s->w) og_put_u8(s->w, *v); else *v = og_get_u8(s->r); }
 static void s16(Ser *s, uint16_t *v) { if (s->w) og_put_u16(s->w, *v); else *v = og_get_u16(s->r); }
@@ -1531,9 +1542,9 @@ static void sstr(Ser *s, char *v, size_t cap) { if (s->w) og_put_str(s->w, v); e
 static void sbytes(Ser *s, void *v, size_t n) { if (s->w) og_put(s->w, v, n); else og_get(s->r, v, n); }
 
 static void serialize(Ser *s, OgCiv *c) {
-    uint8_t version = 1;
+    uint8_t version = 2;
     s8(s, &version);
-    if (version != 1 && s->r) { s->r->ok = false; return; }
+    if ((version < 1 || version > 2) && s->r) { s->r->ok = false; return; }
     s32(s, &c->day); s64(s, &c->rng); s16(s, &c->season); s8(s, &c->champion); s8(s, &c->news_count);
     for (int i = 0; i < OG_COUNTRIES; i++) {
         CivCountry *n = &c->countries[i];
@@ -1595,6 +1606,11 @@ static void serialize(Ser *s, OgCiv *c) {
         s32(s, &c->news[i].day);
         sstr(s, c->news[i].text, sizeof(c->news[i].text));
     }
+    if (version >= 2) more_serialize(s, c);
+    else if (s->r->ok) {
+        more_init(c);
+        for (int i = 0; i < OG_MAX_MEMBERS; i++) if (c->players[i].active) more_player_init(&c->players[i]);
+    }
 }
 
 void og_civ_encode(const OgCiv *c, OgWriter *w) {
@@ -1608,3 +1624,5 @@ bool og_civ_decode(OgCiv *c, OgReader *r) {
     serialize(&s, c);
     return r->ok;
 }
+
+#include "civ_more.inc"

@@ -1400,7 +1400,7 @@ bool city_input(App *a) {
     if (a->screen==SCR_MAP && in->pressed['M']) {
         in->pressed['M']=false; app_screen(a,SCR_PLAY); return true;
     }
-    if (a->screen==SCR_CIV && in->pressed['B'] && a->civ.page!=5) {
+    if (a->screen==SCR_CIV && in->pressed['B'] && a->civ.page!=5 && a->civ.page!=18) {
         in->pressed['B']=false; app_screen(a,SCR_PLAY); return true;
     }
     if (a->screen==SCR_PHONE && (in->pressed[OG_KEY_TAB] || in->pressed['P'])) {

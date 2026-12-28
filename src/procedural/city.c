@@ -1,5 +1,6 @@
 #include "og/city.h"
 #include "og/physics.h"
+#include "og/civ.h"
 
 #define CPI 3.14159265358979323846
 
@@ -632,6 +633,10 @@ void og_car_step(const OgWorld *w, OgDrive *d, double throttle, double steer, bo
     int steps = (int)ceil(dt / (1.0 / 60.0));
     double h = dt / steps;
     d->collided = false;
+    double boost = 1.0;
+    if (w->civ && w->civ->rng && member >= 0 && member < w->member_count)
+        boost += .12 * w->civ->players[member].car_model;
+    double top = OG_CAR_MAX_SPEED * boost;
     for (int i = 0; i < steps; i++) {
         double v = d->speed;
         if (handbrake) {
@@ -639,7 +644,7 @@ void og_car_step(const OgWorld *w, OgDrive *d, double throttle, double steer, bo
             v = fabs(v) <= drop ? 0 : v - (v > 0 ? drop : -drop);
         } else if (throttle > 0) {
             if (v < -.1) v = OG_MIN(0, v + 18.0 * h);
-            else v += 7.5 * throttle * (1.0 - .55 * v / OG_CAR_MAX_SPEED) * h;
+            else v += 7.5 * boost * throttle * (1.0 - .55 * v / top) * h;
         } else if (throttle < 0) {
             if (v > .1) v = OG_MAX(0, v - 16.0 * h);
             else v -= 4.5 * h;
@@ -647,7 +652,7 @@ void og_car_step(const OgWorld *w, OgDrive *d, double throttle, double steer, bo
             double drop = (1.4 + fabs(v) * .08) * h;
             v = fabs(v) <= drop ? 0 : v - (v > 0 ? drop : -drop);
         }
-        v = OG_CLAMP(v, -OG_CAR_MAX_REVERSE, OG_CAR_MAX_SPEED);
+        v = OG_CLAMP(v, -OG_CAR_MAX_REVERSE, top);
         double speed_factor = OG_MIN(1.0, fabs(v) / 4.0);
         double turn = 1.65 / (1.0 + fabs(v) / 24.0);
         /* Positive steer means right; rightward turning decreases yaw. */

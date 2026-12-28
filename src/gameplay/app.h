@@ -81,10 +81,11 @@ typedef struct {
 
 typedef struct {
     int page;
-    int country, good, company, industry, team, quantity, player;
+    int country, good, company, industry, team, quantity, player, choice;
     char name[24];
     int travel_to;
     double travel_since;
+    OgVec3 travel_from;
     uint32_t seen_day;
     char seen_news[80];
     bool world_map;
