@@ -401,6 +401,90 @@ static bool extra_apply(OgWorld *w, int actor, const CivAction *a, const char **
         m->life.energy -= 4;
         p->goods[CIV_FOOD] = (uint16_t)OG_MIN(5000, p->goods[CIV_FOOD] + 1 + (int)rnd(c, 2));
         return true;
+    case CIV_OP_MERGE: {
+        CivCompany *k = owned(c, actor, a->x), *o = owned(c, actor, a->y);
+        if (!k || !o || k == o) NO("Choose two of your companies");
+        if (k->industry != o->industry) NO("Only companies in the same industry can merge");
+        k->cash = addm(k->cash, og_civ_convert(c, o->country, k->country, o->cash));
+        k->workers = (uint16_t)OG_MIN(500, k->workers + o->workers);
+        k->level = (uint8_t)OG_MIN(5, OG_MAX(k->level, o->level) + 1);
+        k->research = OG_MAX(k->research, o->research);
+        k->brand = OG_MAX(k->brand, o->brand);
+        for (int i = 0; i < OG_MAX_MEMBERS; i++) {
+            CivPlayer *q = &c->players[i];
+            if (q->employer == a->y) q->employer = (uint8_t)a->x;
+            for (int h = 0; h < CIV_HOLDINGS; h++)
+                if (q->holding_company[h] == a->y) {
+                    earn(q, o->country, (uint64_t)o->share_price * q->holding_shares[h]);
+                    q->holding_company[h] = CIV_NONE; q->holding_shares[h] = 0;
+                }
+        }
+        news(c, "%s merged with %s.", k->name, o->name);
+        memset(o, 0, sizeof(*o));
+        return true;
+    }
+    case CIV_OP_FRANCHISE: {
+        CivCompany *k = owned(c, actor, a->x);
+        if (!k) NO("You do not own that company");
+        if (a->y < 0 || a->y >= OG_COUNTRIES || a->y == k->country) NO("Choose another country");
+        int slot = free_company(c), mine = 0;
+        for (int i = 0; i < CIV_COMPANIES; i++) mine += c->companies[i].active && c->companies[i].owner == actor;
+        if (slot < 0 || mine >= 5) NO("You cannot open another branch");
+        uint32_t cost = local(c, k->country, industries[k->industry].cost);
+        if (k->cash <= cost) NO("The company needs more cash to expand abroad");
+        k->cash -= cost;
+        char name[CIV_NAME];
+        snprintf(name, sizeof(name), "%.14s %.8s", k->name, c->countries[a->y].capital);
+        make_company(c, slot, a->y, k->industry, (uint8_t)actor, name);
+        c->companies[slot].cash = og_civ_convert(c, k->country, a->y, cost / 2);
+        c->companies[slot].brand = k->brand / 2;
+        return true;
+    }
+    case CIV_OP_SUPPLY: {
+        CivCompany *k = owned(c, actor, a->x);
+        if (!k) NO("You do not own that company");
+        const Industry *ind = &industries[k->industry];
+        if (ind->in_a < 0) NO("This company does not use raw materials");
+        uint32_t given = 0;
+        int8_t inputs[2] = {ind->in_a, ind->in_b};
+        for (int q = 0; q < 2; q++) {
+            if (inputs[q] < 0) continue;
+            uint32_t qty = OG_MIN((uint32_t)p->goods[inputs[q]], OG_MAX(amt, 1u));
+            p->goods[inputs[q]] = (uint16_t)(p->goods[inputs[q]] - qty);
+            CivCountry *cn = &c->countries[k->country];
+            cn->stock[inputs[q]] = OG_MIN(STOCK_MAX, cn->stock[inputs[q]] + qty);
+            k->cash = addm(k->cash, (uint64_t)qty * cn->price[inputs[q]] / 2);
+            given += qty;
+        }
+        if (!given) NO("You are not carrying this company's raw materials");
+        return true;
+    }
+    case CIV_OP_CONVERT_ALL: {
+        bool any = false;
+        for (int i = 0; i < OG_COUNTRIES; i++) {
+            if (i == here || !p->wallet[i]) continue;
+            uint32_t got = og_civ_convert(c, i, here, p->wallet[i]);
+            p->wallet[i] = 0;
+            earn(p, here, got - got / 50);
+            any = true;
+        }
+        if (!any) NO("You have no foreign currency");
+        return true;
+    }
+    case CIV_OP_SELL_ALL: {
+        CivCountry *cn = &c->countries[here];
+        bool any = false;
+        for (int g = 0; g < CIV_GOODS; g++) {
+            uint32_t qty = p->goods[g];
+            if (!qty) continue;
+            earn(p, here, (uint64_t)og_civ_price(c, here, g) * qty * (85 + p->skills[CIV_SKILL_TRADE] / 10) / 100);
+            cn->stock[g] = OG_MIN(STOCK_MAX, cn->stock[g] + qty);
+            p->goods[g] = 0;
+            any = true;
+        }
+        if (!any) NO("You have no goods to sell");
+        return true;
+    }
     case CIV_OP_HURT:
         if (!amt || amt > 20) NO("Invalid injury");
         p->health = (uint8_t)OG_MAX(1, (int)p->health - (int)amt);

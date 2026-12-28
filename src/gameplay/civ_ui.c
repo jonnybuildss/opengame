@@ -6,7 +6,7 @@
 enum {
     P_HOME, P_PROFILE, P_BANK, P_MARKET, P_WORK, P_BUSINESS, P_STOCKS, P_COUNTRIES,
     P_GOVERNMENT, P_WAR, P_SPORTS,     P_SOCIETY, P_PROPERTY, P_CRAFT, P_TRADE, P_NEWS,
-    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME, P_STATE, P_GOALS, P_BUILD, P_POLITICS, P_ROUTES, P_MEDIA, P_WORLD, P_PLAYERS,
+    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME, P_STATE, P_GOALS, P_BUILD, P_POLITICS, P_ROUTES, P_MEDIA, P_WORLD, P_PLAYERS, P_STATS, P_GUIDE,
     P_COUNT
 };
 
@@ -17,7 +17,7 @@ static const char *const pages[P_COUNT] = {
     "Player trading", "World news",
     "Careers", "Family", "Lifestyle", "Organizations", "Real estate", "Bonds and takeovers",
     "Leisure and games", "Underworld", "National projects", "Milestones", "Construction",
-    "Politics", "Trade routes", "Media", "International affairs", "Other players"
+    "Politics", "Trade routes", "Media", "International affairs", "Other players", "World statistics", "Guide"
 };
 
 static const uint32_t colors[OG_COUNTRIES] = {
@@ -207,12 +207,12 @@ void civ_menu(App *a) {
     switch (u->page) {
     case P_HOME: {
         static const struct { const char *group; int page; } menu[] = {
-            {"You", P_PROFILE}, {NULL, P_FAMILY}, {NULL, P_LIFESTYLE}, {NULL, P_GOALS},
+            {"You", P_GUIDE}, {NULL, P_PROFILE}, {NULL, P_FAMILY}, {NULL, P_LIFESTYLE}, {NULL, P_GOALS},
             {"Money and work", P_BANK}, {NULL, P_MARKET}, {NULL, P_WORK}, {NULL, P_CAREER},
             {NULL, P_BUSINESS}, {NULL, P_STOCKS}, {NULL, P_FINANCE}, {NULL, P_ROUTES}, {NULL, P_TRADE},
             {NULL, P_PROPERTY}, {NULL, P_REALTY}, {NULL, P_CRAFT}, {NULL, P_BUILD},
             {"Nations", P_COUNTRIES}, {NULL, P_GOVERNMENT}, {NULL, P_POLITICS}, {NULL, P_STATE},
-            {NULL, P_WORLD}, {NULL, P_WAR}, {NULL, P_NEWS}, {NULL, P_MEDIA},
+            {NULL, P_WORLD}, {NULL, P_WAR}, {NULL, P_NEWS}, {NULL, P_STATS}, {NULL, P_MEDIA},
             {"Society", P_SOCIETY}, {NULL, P_GUILD}, {NULL, P_SPORTS}, {NULL, P_LEISURE},
             {NULL, P_CRIME}, {NULL, P_PLAYERS}
         };
@@ -259,6 +259,7 @@ void civ_menu(App *a) {
         ui_label(a, F("%u %s = %u %s", (unsigned)q, n->code,
                       (unsigned)og_civ_convert(c, here, u->country, q), c->countries[u->country].code));
         if (act(a, "Exchange currency", CIV_OP_EXCHANGE, here, u->country, q)) return;
+        if (act(a, F("Convert all foreign money into %s", n->code), CIV_OP_CONVERT_ALL, 0, 0, 0)) return;
         for (int i = 0; i < OG_COUNTRIES; i++) {
             if (i == here || !p->wallet[i]) continue;
             if (act(a, F("Convert %s into %s", c->countries[i].code, n->code), CIV_OP_EXCHANGE, i, here,
@@ -279,6 +280,7 @@ void civ_menu(App *a) {
         ui_label(a, F("Highest price: %s", c->countries[best].name));
         if (act(a, "Buy", CIV_OP_BUY, u->good, 0, q)) return;
         if (act(a, "Sell", CIV_OP_SELL, u->good, 0, OG_MIN(q, (uint32_t)p->goods[u->good]))) return;
+        if (act(a, "Sell all goods", CIV_OP_SELL_ALL, 0, 0, 0)) return;
         ui_label(a, "Food price over the last 24 days");
         {
             AppUI *ui = &a->ui;
@@ -331,6 +333,13 @@ void civ_menu(App *a) {
             if (act(a, "Cut wages", CIV_OP_WAGE, i, -1, 0)) return;
             if (act(a, "Upgrade company", CIV_OP_UPGRADE, i, 0, 0)) return;
             if (!co->listed && act(a, "List on the stock exchange", CIV_OP_LIST, i, 0, 0)) return;
+            if (act(a, "Supply raw materials you carry", CIV_OP_SUPPLY, i, 0, q)) return;
+            for (int j = 0; j < CIV_COMPANIES; j++)
+                if (j != i && c->companies[j].active && c->companies[j].owner == me && c->companies[j].industry == co->industry &&
+                    act(a, F("Merge with %s", c->companies[j].name), CIV_OP_MERGE, i, j, 0)) return;
+            u->country = OG_CLAMP(u->country, 0, OG_COUNTRIES - 1);
+            pick(a, "Branch location", &u->country, OG_COUNTRIES, c->countries[u->country].name);
+            if (act(a, "Open a branch abroad", CIV_OP_FRANCHISE, i, u->country, 0)) return;
             if (act(a, "Close company", CIV_OP_CLOSE, i, 0, 0)) return;
         }
         ui_label_color(a, "Found a new company", 0xffffff);
@@ -842,6 +851,50 @@ void civ_menu(App *a) {
         if (company_picker(a, c, -1, me, false)) {
             if (ui_button(a, "Hire this player")) { send_full(a, CIV_OP_HIRE_PLAYER, u->company, 0, 0, NULL, u->player); return; }
             if (ui_button(a, "Give this company to the player")) { send_full(a, CIV_OP_TRANSFER_COMPANY, u->company, 0, 0, NULL, u->player); return; }
+        }
+        break;
+    }
+
+    case P_GUIDE:
+        ui_label(a, "This world has nine countries, each with its own capital, currency, language and government.");
+        ui_label(a, "Start by taking a job or a contract. Earn money, then buy a home, found a company or invest in stocks.");
+        ui_label(a, "Build your reputation to enter politics and eventually lead a country.");
+        ui_label(a, "Travel by plane from Countries and travel, or drive along the avenues that connect the capitals.");
+        ui_label(a, "Farms, mines, factories, stadiums and forts lie in the countryside around each capital.");
+        ui_label(a, "Each country uses its own currency. Exchange money at the bank before spending abroad.");
+        ui_label(a, "One day in the world economy passes every 30 seconds. Remember to eat.");
+        break;
+
+    case P_STATS: {
+        uint64_t pop = 0, army = 0;
+        int companies = 0, wars = 0;
+        for (int i = 0; i < OG_COUNTRIES; i++) {
+            pop += c->countries[i].population;
+            army += c->countries[i].army;
+            for (int j = i + 1; j < OG_COUNTRIES; j++) wars += c->countries[i].relation[j] == CIV_REL_WAR;
+        }
+        for (int i = 0; i < CIV_COMPANIES; i++) companies += c->companies[i].active;
+        ui_label(a, F("World population %llu, soldiers %llu", (unsigned long long)pop, (unsigned long long)army));
+        ui_label(a, F("%d companies, %d active wars", companies, wars));
+        ui_label_color(a, "Country rankings by output", 0xffffff);
+        int order[OG_COUNTRIES];
+        uint64_t value[OG_COUNTRIES];
+        for (int i = 0; i < OG_COUNTRIES; i++) { order[i] = i; value[i] = (uint64_t)c->countries[i].gdp * c->countries[i].rate / 1000; }
+        for (int i = 0; i < OG_COUNTRIES; i++)
+            for (int j = i + 1; j < OG_COUNTRIES; j++)
+                if (value[order[j]] > value[order[i]]) { int t = order[i]; order[i] = order[j]; order[j] = t; }
+        for (int i = 0; i < OG_COUNTRIES; i++)
+            ui_label(a, F("%d. %s: %llu", i + 1, c->countries[order[i]].name, (unsigned long long)value[order[i]]));
+        ui_label_color(a, "League table", 0xffffff);
+        for (int i = 0; i < CIV_TEAMS; i++) order[i] = i;
+        for (int i = 0; i < CIV_TEAMS; i++)
+            for (int j = i + 1; j < CIV_TEAMS; j++) {
+                CivTeam *x = &c->teams[order[i]], *y = &c->teams[order[j]];
+                if (y->wins * 3 + y->draws > x->wins * 3 + x->draws) { int t = order[i]; order[i] = order[j]; order[j] = t; }
+            }
+        for (int i = 0; i < CIV_TEAMS; i++) {
+            CivTeam *t = &c->teams[order[i]];
+            ui_label(a, F("%d. %s: %d points", i + 1, t->name, t->wins * 3 + t->draws));
         }
         break;
     }
