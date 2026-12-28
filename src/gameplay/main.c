@@ -467,6 +467,7 @@ cleanup:
 }
 
 int main(int argc, char **argv) {
+    og_trust_system_only();
     og_command_line(&argc, &argv);
     if (argc > 1) og_console_attach();
 #ifdef __APPLE__

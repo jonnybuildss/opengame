@@ -154,6 +154,9 @@ void og_audio_write(const int16_t *samples, int frames);
 typedef bool (*OgHttpCallback)(void *user, int status, const uint8_t *data, size_t len);
 bool og_http_get(const char *url, uint64_t offset, OgHttpCallback cb, void *user);
 
+/* Take system libraries only from the system from now on. Windows would prefer files
+ * next to the game, which may be in a downloads folder. Call this first. */
+void og_trust_system_only(void);
 /* Connect optional command-line use to an existing parent console. */
 void og_console_attach(void);
 /* Replace the arguments of main() with UTF-8 ones. Windows passes them in a

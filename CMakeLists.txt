@@ -86,7 +86,9 @@ endif()
 function(og_harden target)
   if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /GS /guard:cf)
-    target_link_options(${target} PRIVATE /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA)
+    # The last option takes system libraries only from the system, not from the
+    # folder of the program, which may be a downloads folder.
+    target_link_options(${target} PRIVATE /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /DEPENDENTLOADFLAG:0x800)
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -fstack-protector-strong)
     if(OG_WERROR)

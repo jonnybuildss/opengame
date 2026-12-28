@@ -18,6 +18,12 @@ Implementations live in `src/platform/`:
   development packages. ALSA also works with PulseAudio and PipeWire through
   their ALSA compatibility devices. If audio is unavailable, audio functions
   report failure or return no writable frames, allowing the game to continue.
+- **System libraries on Windows.** Windows would prefer libraries in the folder of
+  the game to its own. Players may start the game from a downloads folder, where
+  any website can place a file. The game therefore takes system libraries only
+  from the system: the linker option `/DEPENDENTLOADFLAG` covers those it starts
+  with, and `og_trust_system_only` those loaded later. The test
+  `planted_libraries` starts the game among such files.
 - **Memory.** Platform allocations use the engine allocator. The caller owns
   buffers returned by `og_file_read` and frees them with `og_free`.
 - **Files.** Atomic writes create an exclusive temporary file in the destination
