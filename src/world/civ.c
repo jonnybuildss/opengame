@@ -893,7 +893,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         if (!spend(p, here, cost)) NO("Not enough local currency");
         n->stock[a->x] -= amt;
         p->goods[a->x] = (uint16_t)(p->goods[a->x] + amt);
-        n->price[a->x] = (uint16_t)OG_MIN(60000u, n->price[a->x] + amt / 50);
+        n->price[a->x] = (uint16_t)OG_MIN(60000u, (uint32_t)n->price[a->x] + amt / 50);
         skill(p, CIV_SKILL_TRADE, 1);
         return true;
     }
@@ -1466,7 +1466,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         case 2: p->quest_target = (uint8_t)((here + 1 + rnd(c, OG_COUNTRIES - 1)) % OG_COUNTRIES); p->quest_amount = 1; break;
         default: p->quest_target = 0; p->quest_amount = 3; break;
         }
-        p->quest_reward = 150 + rnd(c, 250) + OG_MIN(p->contracts, 50u) * 5u;
+        p->quest_reward = 150 + rnd(c, 250) + OG_MIN((uint32_t)p->contracts, 50u) * 5u;
         return true;
     case CIV_OP_QUEST_DONE:
         if (!p->quest) NO("You have no contract");

@@ -105,7 +105,7 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         return true;
     case CIV_OP_CHARITY:
         if (!amt || !spend(p, here, amt)) NO("Not enough local currency");
-        p->charity = (uint16_t)OG_MIN(60000u, p->charity + amt / 100);
+        p->charity = (uint16_t)OG_MIN(60000u, (uint32_t)p->charity + amt / 100);
         n->health = adj(n->health, amt >= 500 ? 1 : 0);
         p->reputation = adj(p->reputation, amt >= 100 ? 1 : 0);
         p->stress = adj(p->stress, -2);
@@ -130,6 +130,41 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         p->stress = adj(p->stress, -10);
         m->life.energy = adj(m->life.energy, 20);
         return true;
+    case CIV_OP_SPONSOR: {
+        CivCompany *k = owned(c, actor, a->x);
+        if (!k) NO("You do not own that company");
+        if (a->y < 0 || a->y >= CIV_TEAMS) NO("Unknown team");
+        uint32_t cost = local(c, k->country, 1000);
+        if (k->cash <= cost) NO("The company needs more cash");
+        k->cash -= cost;
+        k->brand = adj(k->brand, 15);
+        c->teams[a->y].budget = addm(c->teams[a->y].budget, 1000);
+        return true;
+    }
+    case CIV_OP_SELL_TEAM:
+        if (a->x < 0 || a->x >= CIV_TEAMS || c->teams[a->x].owner != actor) NO("You do not own that team");
+        earn(p, c->teams[a->x].country, local(c, c->teams[a->x].country, 8000 + c->teams[a->x].rating * 120u + c->teams[a->x].titles * 2000u));
+        c->teams[a->x].owner = CIV_NONE;
+        return true;
+    case CIV_OP_SELL_CAR:
+        if (!p->car_model) NO("You do not own a car");
+        earn(p, here, local(c, here, (1000u << (p->car_model - 1)) / 2));
+        p->car_model = 0;
+        return true;
+    case CIV_OP_SELL_MEDIA:
+        if (a->x < 0 || a->x >= CIV_MEDIA || c->media[a->x].owner != actor) NO("You do not own that outlet");
+        earn(p, c->media[a->x].country, local(c, c->media[a->x].country, 5000 + c->media[a->x].audience * 100u));
+        c->media[a->x].owner = CIV_NONE;
+        c->media[a->x].stance = 0;
+        return true;
+    case CIV_OP_RENAME_COMPANY: {
+        CivCompany *k = owned(c, actor, a->x);
+        if (!k) NO("You do not own that company");
+        if (!a->text || !a->text[0]) NO("Enter a new name");
+        snprintf(k->name, sizeof(k->name), "%.23s", a->text);
+        clean(k->name, sizeof(k->name), "Company");
+        return true;
+    }
     default:
         NO("Unknown action");
     }

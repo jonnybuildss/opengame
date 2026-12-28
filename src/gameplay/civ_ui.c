@@ -346,6 +346,7 @@ void civ_menu(App *a) {
         static const uint32_t costs[CIV_IND_COUNT] = {800, 700, 1200, 1500, 2500, 1500, 4000, 6000, 3000, 5000, 1000, 5000};
         pick(a, "Industry", &u->industry, CIV_IND_COUNT, og_civ_industry(u->industry));
         ui_field(a, "Company name", u->name, sizeof(u->name), false);
+        if (co && ui_button(a, "Rename the selected company")) { send_full(a, CIV_OP_RENAME_COMPANY, u->company, 0, 0, u->name, -1); return; }
         if (ui_button(a, F("Found for %u %s", (unsigned)cost_of(c, here, costs[u->industry]), n->code))) {
             send_full(a, CIV_OP_FOUND, u->industry, 0, 0, u->name, -1);
             return;
@@ -506,6 +507,12 @@ void civ_menu(App *a) {
         if (t->owner == CIV_NONE && act(a, F("Buy this team for %u %s", (unsigned)cost_of(c, t->country, 20000),
                                              c->countries[t->country].code), CIV_OP_BUY_TEAM, u->team, 0, 0)) return;
         if (t->owner == me && act(a, "Invest in training", CIV_OP_TRAIN_TEAM, u->team, 0, 0)) return;
+        if (t->owner == me && act(a, "Sell this team", CIV_OP_SELL_TEAM, u->team, 0, 0)) return;
+        for (int i = 0; i < CIV_COMPANIES; i++)
+            if (c->companies[i].active && c->companies[i].owner == me) {
+                if (act(a, F("Have %s sponsor this team", c->companies[i].name), CIV_OP_SPONSOR, i, u->team, 0)) return;
+                break;
+            }
         uint32_t q = quantity(a);
         if (act(a, "Bet on this team", CIV_OP_BET, u->team, 0, q)) return;
         break;
@@ -533,6 +540,7 @@ void civ_menu(App *a) {
                      (unsigned)cost_of(c, here, 1500u * (p->home_level + 1u)), n->code), CIV_OP_BUY_HOME, 0, 0, 0)) return;
         if (p->home < OG_COUNTRIES && act(a, "Sell home", CIV_OP_SELL_HOME, 0, 0, 0)) return;
         ui_label(a, F("Car: %s", og_civ_car(p->car_model)));
+        if (p->car_model && act(a, "Sell car", CIV_OP_SELL_CAR, 0, 0, 0)) return;
         for (int i = p->car_model + 1; i <= 4; i++)
             if (act(a, F("Buy %s for %u %s", og_civ_car(i), (unsigned)cost_of(c, here, 1000u << (i - 1)), n->code),
                     CIV_OP_BUY_CAR, i, 0, 0)) return;
@@ -830,6 +838,7 @@ void civ_menu(App *a) {
             } else if (md->owner == me) {
                 int d = ui_choice(a, "Editorial stance", og_civ_party(md->stance));
                 if (d) { civ_send(a, CIV_OP_MEDIA_STANCE, i, (md->stance + d + 4) % 4, 0); return; }
+                if (act(a, "Sell this outlet", CIV_OP_SELL_MEDIA, i, 0, 0)) return;
             } else ui_label(a, F("Owned by %.20s", w->members[md->owner].name));
         }
         break;
@@ -1148,6 +1157,10 @@ void civ_tick(App *a, double dt) {
         if (u->seen_news[0]) app_notice(a, "News: %s", c->news[0].text);
         og_copy(u->seen_news, sizeof(u->seen_news), c->news[0].text);
     }
+    uint32_t country_now = (uint32_t)og_country_at(a->body.position.x, a->body.position.z) + 1;
+    if (u->seen_country && u->seen_country != country_now && !u->travel_to)
+        app_notice(a, "Entering %s.", c->countries[country_now - 1].name);
+    u->seen_country = country_now;
     activities_tick(a, dt);
     battle_tick(a, dt);
     CivPlayer *p = &c->players[m - w->members];

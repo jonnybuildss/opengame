@@ -86,7 +86,7 @@ typedef struct {
     int travel_to;
     double travel_since;
     OgVec3 travel_from;
-    uint32_t seen_day;
+    uint32_t seen_country;
     char seen_news[80];
     bool world_map;
     ClMesh flags[OG_COUNTRIES];

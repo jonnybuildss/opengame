@@ -288,7 +288,7 @@ static void more_day(OgWorld *w) {
         int bc = og_country_at(b->x, b->z);
         if (k->good >= 0) {
             uint32_t made = (uint32_t)k->yield * b->level;
-            o->goods[k->good] = (uint16_t)OG_MIN(5000u, o->goods[k->good] + made);
+            o->goods[k->good] = (uint16_t)OG_MIN(5000u, (uint32_t)o->goods[k->good] + made);
         } else if (b->kind == 7) {
             c->countries[bc].army = OG_MIN(c->countries[bc].army + 5u * b->level, 200000u);
         }
@@ -602,7 +602,7 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         if (k->country == here) NO("The company is already here");
         if (!spend(p, k->country, local(c, k->country, 1000))) NO("Relocation costs 1000");
         k->cash = og_civ_convert(c, k->country, here, k->cash);
-        k->share_price = (uint16_t)OG_CLAMP(og_civ_convert(c, k->country, here, k->share_price), 1u, 60000u);
+        k->share_price = (uint16_t)OG_CLAMP(og_civ_convert(c, k->country, here, k->share_price), (uint32_t)1, (uint32_t)60000);
         k->country = (uint8_t)here;
         k->export_to = 0;
         return true;

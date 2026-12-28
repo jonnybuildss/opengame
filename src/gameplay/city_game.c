@@ -503,6 +503,7 @@ void city_reset(App *a) {
     a->civ.pet_placed=false;
     a->civ.police_active=false;
     a->civ.seen_news[0]=0;
+    a->civ.seen_country=0;
     a->civ.page=0;
     a->civ.world_map=false;
 }
