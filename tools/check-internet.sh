@@ -23,6 +23,14 @@ number=0
 
 in_place() { ip netns exec "og-$1" "${@:2}"; }
 
+# start place name program...
+# Not through in_place: the background process would then be a shell around the program,
+# and the program would survive it.
+start() {
+    ip netns exec "og-$1" "${@:3}" > "$work/$2$number.out" 2> "$work/$2$number.txt" &
+    programs+=($!)
+}
+
 clean() {
     local program place
     for program in "${programs[@]}"; do
@@ -134,9 +142,7 @@ uuid=6a8f0a7e-0000-4000-8000-000000000001
 allow 1024-65535 192.168.1.0/24 1024-65535
 deny 0-65535 0.0.0.0/0 0-65535
 SETTINGS
-    in_place router1 miniupnpd -d -f "$work/router$number.conf" -P "$work/router$number.pid" \
-        > "$work/router$number.txt" 2>&1 &
-    programs+=($!)
+    start router1 router miniupnpd -d -f "$work/router$number.conf" -P "$work/router$number.pid"
     sleep 1
 }
 
@@ -144,13 +150,11 @@ entries() { in_place router1 nft list chain inet filter prerouting_miniupnpd | g
 
 # start_host place world game options...
 start_host() {
-    local file=$work/$2$number
-    in_place "$1" "$3" --data-dir "$file" --no-updates --dedicated --create "$2" --seed 42 \
-        --print-invite "${@:4}" > "$file.invitation" 2> "$file.txt" &
+    start "$1" "$2" "$3" --data-dir "$work/$2$number" --no-updates --dedicated \
+        --create "$2" --seed 42 --print-invite "${@:4}"
     host=$!
-    programs+=("$host")
     for ((i = 0; i < 200; i++)); do
-        if [[ -s $file.invitation ]] || ! kill -0 "$host" 2> /dev/null; then break; fi
+        if [[ -s $work/$2$number.out ]] || ! kill -0 "$host" 2> /dev/null; then break; fi
         sleep 0.1
     done
 }
@@ -158,7 +162,7 @@ start_host() {
 # joins place world game: whether the player sees the world
 joins() {
     in_place "$1" "$3" --data-dir "$work/$1$number" --no-updates --headless \
-        --join "$(head -1 "$work/$2$number.invitation")" --screenshot "$work/$1$number.bmp" \
+        --join "$(head -1 "$work/$2$number.out")" --screenshot "$work/$1$number.bmp" \
         > "$work/$1$number.txt" 2>&1
 }
 
@@ -178,80 +182,96 @@ begin() {
     if [[ $2$3 != nono ]]; then start_router "$2" "$3"; fi
 }
 
-# finish text expected player game [entries that stay]
+seconds_since() { awk "BEGIN { printf \"%.1f s\", $EPOCHREALTIME - $1 }"; }
+
+# finish text expected told player game [entries that stay]
+# The host must have been told what the friend then experiences.
 finish() {
     local result=fails start=$EPOCHREALTIME open
-    if joins "$3" Meadow "$4"; then result=joins; fi
+    if joins "$4" Meadow "$5"; then result=joins; fi
     open=$(entries)
-    report "$1" "$result" "$2" "$(awk "BEGIN { printf \"%.1f s\", $EPOCHREALTIME - $start }")"
+    report "$1" "$result" "$2" "$(seconds_since "$start")"
+    if ! grep -q "$3" "$work/Meadow$number.txt"; then report "$(tail -1 "$work/Meadow$number.txt")" told "$3"; fi
+    start=$EPOCHREALTIME
     kill "$host"
     wait "$host" || true
-    if ((open)); then report '  ports open after the game' "$(entries)" "${5:-0}" "$open before"; fi
+    if ((open)); then
+        report "  ports left of $open after the game" "$(entries)" "${6:-0}" "$(seconds_since "$start")"
+    fi
     clean
 }
 
 begin own yes yes
 start_host host Meadow "$game"
-finish 'Router with NAT-PMP and UPnP' joins friend "$game"
+finish 'Router with NAT-PMP and UPnP' joins 'can join over the internet' friend "$game"
 
 begin own no yes
 start_host host Meadow "$game"
-finish 'Router with NAT-PMP only' joins friend "$game"
+finish 'Router with NAT-PMP only' joins 'can join over the internet' friend "$game"
 
 begin own yes no
 start_host host Meadow "$game"
-finish 'Router with UPnP only' joins friend "$game"
+finish 'Router with UPnP only' joins 'can join over the internet' friend "$game"
 
 begin own yes yes
 start_host host Meadow "$game"
-finish 'Player in the same home' joins brother "$game"
+finish 'Player in the same home' joins 'can join over the internet' brother "$game"
 
 begin own yes yes
 in_place street tc qdisc add dev house1 root netem delay 60ms 15ms loss 1%
 in_place street tc qdisc add dev house2 root netem delay 60ms 15ms loss 1%
 start_host host Meadow "$game"
-finish 'Friend on another continent, some packets lost' joins friend "$game"
+finish 'Friend on another continent, some packets lost' joins 'can join over the internet' friend "$game"
 
 begin own yes yes
 start_host friend Garden "$game"
 start_host host Meadow "$game"
-finish 'Friend whose computer hosts another world itself' joins friend "$game"
+finish 'Friend whose computer hosts another world itself' joins 'can join over the internet' friend "$game"
 
 begin own no yes
 start_host brother Garden "$game"
 start_host host Meadow "$game"
-finish 'Two hosts in one home, NAT-PMP' joins friend "$game" 1
+finish 'Two hosts in one home, NAT-PMP' joins 'can join over the internet' friend "$game" 1
 
 begin own yes no
 start_host brother Garden "$game"
 start_host host Meadow "$game"
-finish 'Two hosts in one home, UPnP' joins friend "$game" 1
+finish 'Two hosts in one home, UPnP' joins 'can join over the internet' friend "$game" 1
+
+for protocols in 'no yes' 'yes no'; do
+    # shellcheck disable=SC2086
+    begin own $protocols
+    start_host host Garden "$game"
+    kill -KILL "$host"
+    wait "$host" || true
+    start_host host Meadow "$game"
+    finish 'Hosting again after a crash' joins 'can join over the internet' friend "$game"
+done
 
 begin own no no
 in_place router1 nft add rule inet filter prerouting iifname wan udp dport 27840 dnat ip to 192.168.1.2
 in_place router1 nft add rule inet filter forward iifname wan udp dport 27840 accept
 start_host host Meadow "$game" --internet-address 11.0.0.1
-finish 'Port forwarded by hand' joins friend "$game"
+finish 'Port forwarded by hand' joins 'can join over the internet' friend "$game"
 
 begin own no no
 start_host host Meadow "$game"
-finish 'Router that does not help' fails friend "$game"
+finish 'Router that does not help' fails 'does not let friends.*UDP 27840' friend "$game"
 
 begin shared yes yes
 start_host host Meadow "$game"
-finish 'Provider that shares its address' fails friend "$game"
+finish 'Provider that shares its address' fails 'no internet address of its own' friend "$game"
 
 begin shared yes yes
-in_place street "$game" --data-dir "$work/relay" --relay-server --port 27842 > "$work/relay.txt" 2>&1 &
-programs+=($!)
+start street relay "$game" --data-dir "$work/relay" --relay-server --port 27842
 sleep 1
 start_host host Meadow "$game" --relay 11.0.0.3:27842
-finish 'Provider that shares its address, with a relay' joins friend "$game"
+finish 'Provider that shares its address, with a relay' joins 'through the relay' friend "$game"
 
 if [[ -n $older ]]; then
     begin own yes yes
     start_host host Meadow "$older"
-    finish 'Version of the game that does not ask the router' fails friend "$older"
+    finish 'Version of the game that does not ask the router' fails 'now hosting' friend "$older"
 fi
 
 if ((failures)); then

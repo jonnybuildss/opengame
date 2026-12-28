@@ -15,6 +15,14 @@ leads to nobody or to a neighbor's game, changes the host's address during play,
 and interrupts the connection. Both use only this computer; no test contacts a real
 router.
 
+`tools/check-internet.sh` plays the same between two simulated homes on Linux, with
+the complete game and with `miniupnpd`, the router software that many home routers
+contain. A friend joins through NAT-PMP, through UPnP, over a slow line, while a second
+player at home hosts on the same port, and after a crash of the host. The check also
+covers routers and providers that let nobody in, and that the port is closed
+afterwards. The workflow `internet.yml` runs it when a pull request changes the
+network code.
+
 ## Compatibility verification
 
 `test_compat` covers network separation between official and fork networks,

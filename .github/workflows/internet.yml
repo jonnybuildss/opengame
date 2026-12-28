@@ -1,0 +1,42 @@
+name: Internet play
+
+# Whether a friend in another home can join, with real router software.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/internet.yml
+      - include/og/platform.h
+      - include/og/router.h
+      - include/og/session.h
+      - src/networking/**
+      - src/platform/**
+      - tools/check-internet.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: internet-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  homes:
+    name: Join from another home
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install router software
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q miniupnpd-nftables
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOG_WERROR=ON
+          cmake --build build --parallel --target opengame
+      - name: Join
+        run: sudo ./tools/check-internet.sh build/opengame "$RUNNER_TEMP/homes"
+      - name: Show what the programs said
+        if: failure()
+        run: sudo sh -c 'tail -n 60 "$1"/*.txt' - "$RUNNER_TEMP/homes"

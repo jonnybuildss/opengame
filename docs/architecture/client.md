@@ -253,8 +253,9 @@ be registered with `cl_peer_bridge_register`.
 Hosting asks the router to let friends in unless the setting "Let friends join over
 the internet" is off or hosting is limited to this computer. The multiplayer menu
 shows the result, but not the address, so that streams and screenshots do not
-reveal it. "Create invitation" and `--print-invite` wait up to eight seconds for
-the router, so that the invitation contains the way through it.
+reveal it. A host without a window writes the same text to the terminal. "Create
+invitation" and `--print-invite` wait up to eight seconds for the router, so that the
+invitation contains the way through it.
 
 Players who forward the port themselves enter their internet address in the
 network settings or with `--internet-address`. The game then leaves the router

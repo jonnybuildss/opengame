@@ -241,7 +241,7 @@ void app_notice(App *a, const char *fmt, ...);
 void app_screen(App *a, AppScreen screen);
 
 /* What the router says about friends on the internet, or "". forward becomes the port
-   that the player should forward by hand, or 0. */
+ * that the player should forward by hand, or 0. */
 const char *app_internet_text(const App *a, int *forward);
 /* For a host without a window: write it to the terminal when it changes. */
 void app_report_internet(App *a);
