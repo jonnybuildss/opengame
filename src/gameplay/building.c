@@ -1316,6 +1316,11 @@ static bool blueprint_place_impl(OgWorld *w, int actor, int index,
             *reason = "Blueprint overlaps a protected claim";
             return false;
         }
+        if (kind != OG_BLK_PATH && kind != OG_BLK_FLOOR && kind != OG_BLK_FENCE &&
+            cell_blocked(w, &w->members[actor], tx, ty, tz)) {
+            *reason = "Blueprint would overlap a player";
+            return false;
+        }
         OgBuildCost cost;
         if (og_build_block_cost(kind, &cost)) {
             if (cost.mat) need_mat[cost.mat] += cost.mat_count;
@@ -1608,6 +1613,10 @@ bool og_build_validate_action(OgWorld *w, int actor, const OgAction *a, const ch
         if (!can_build_role(w, actor)) { *reason = "Building is not permitted"; return false; }
         if (a->amount < 1 || a->amount > 32) { *reason = "Claim radius must be 1 to 32"; return false; }
         if (!og_coord_valid(a->x, a->z) || a->y < -512 || a->y > 1024) { *reason = "Invalid claim position"; return false; }
+        if (!reach(m, a->x + .5, a->y + .5, a->z + .5, 16.0)) {
+            *reason = "Claims must be near your position";
+            return false;
+        }
         if (w->build->claim_count >= OG_BUILD_MAX_CLAIMS) { *reason = "Claim limit reached"; return false; }
         int32_t x0 = a->x - (int32_t)a->amount, x1 = a->x + (int32_t)a->amount;
         int32_t y0 = a->y - 4, y1 = a->y + 8;
@@ -1701,6 +1710,10 @@ bool og_build_validate_action(OgWorld *w, int actor, const OgAction *a, const ch
             return false;
         }
         if (!og_text_valid(a->text, sizeof(a->text), false)) { *reason = "Invalid blueprint name"; return false; }
+        if (!reach(m, a->x + .5, a->y + .5, a->z + .5, 32.0)) {
+            *reason = "Blueprint selection is out of reach";
+            return false;
+        }
         return capture_impl(w, a->text, a->x, a->y, a->z, a->x + dx - 1,
                             a->y + dy - 1, a->z + dz - 1, false, NULL, reason);
     }

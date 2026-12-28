@@ -38,12 +38,17 @@ void og_build_block_mesh(ClMesh *m, int kind, uint16_t meta,
     }
     case OG_BLK_FENCE: {
         uint8_t wood = OG_MAT_WOOD;
+        unsigned conn = (meta & OG_BLK_META_CONN_MASK) >> OG_BLK_META_CONN_SHIFT;
         rbox(m, 0, x + .38f, y, z + .38f, x + .62f, y + 1, z + .62f, wood, 110);
-        rbox(m, 0, x, y + .55f, z + .43f, x + 1, y + .69f, z + .57f, wood, 132);
-        rbox(m, 0, x + .43f, y + .55f, z, x + .57f, y + .69f, z + 1, wood, 132);
-        if (!(meta & OG_BLK_META_CONN_MASK)) {
-            rbox(m, 0, x + .2f, y + .75f, z + .43f, x + .8f, y + .85f, z + .57f, wood, 122);
-        }
+        if (conn & 1u) rbox(m, 0, x + .43f, y + .38f, z + .43f, x + 1, y + .52f, z + .57f, wood, 132);
+        if (conn & 1u) rbox(m, 0, x + .43f, y + .72f, z + .43f, x + 1, y + .86f, z + .57f, wood, 132);
+        if (conn & 2u) rbox(m, 0, x, y + .38f, z + .43f, x + .57f, y + .52f, z + .57f, wood, 132);
+        if (conn & 2u) rbox(m, 0, x, y + .72f, z + .43f, x + .57f, y + .86f, z + .57f, wood, 132);
+        if (conn & 4u) rbox(m, 0, x + .43f, y + .38f, z + .43f, x + .57f, y + .52f, z + 1, wood, 132);
+        if (conn & 4u) rbox(m, 0, x + .43f, y + .72f, z + .43f, x + .57f, y + .86f, z + 1, wood, 132);
+        if (conn & 8u) rbox(m, 0, x + .43f, y + .38f, z, x + .57f, y + .52f, z + .57f, wood, 132);
+        if (conn & 8u) rbox(m, 0, x + .43f, y + .72f, z, x + .57f, y + .86f, z + .57f, wood, 132);
+        if (!conn) rbox(m, 0, x + .2f, y + .75f, z + .43f, x + .8f, y + .85f, z + .57f, wood, 122);
         return;
     }
     case OG_BLK_DOOR: {
@@ -60,12 +65,16 @@ void og_build_block_mesh(ClMesh *m, int kind, uint16_t meta,
         return;
     }
     case OG_BLK_WINDOW: {
-        rbox(m, rot, x + .06f, y + .06f, z + .06f, x + .94f, y + .94f, z + .94f,
-             OG_MAT_CLOTH, 140);
-        rbox(m, rot, x + .02f, y + .02f, z + .42f, x + .98f, y + .1f, z + .58f,
-             OG_MAT_WOOD, 120);
-        rbox(m, rot, x + .42f, y + .02f, z + .02f, x + .58f, y + .1f, z + .98f,
-             OG_MAT_WOOD, 120);
+        rbox(m, rot, x + .1f, y + .1f, z + .1f, x + .9f, y + .9f, z + .9f,
+             CL_GLASS_BLUE, 190);
+        rbox(m, rot, x + .04f, y + .9f, z + .04f, x + .96f, y + .98f, z + .96f,
+             OG_MAT_WOOD, 126);
+        rbox(m, rot, x + .04f, y + .02f, z + .04f, x + .96f, y + .1f, z + .96f,
+             OG_MAT_WOOD, 112);
+        rbox(m, rot, x + .44f, y, z + .04f, x + .56f, y + 1.0f, z + .96f,
+             OG_MAT_WOOD, 126);
+        rbox(m, rot, x + .04f, y, z + .44f, x + .96f, y + 1.0f, z + .56f,
+             OG_MAT_WOOD, 126);
         return;
     }
     case OG_BLK_FURNITURE: {

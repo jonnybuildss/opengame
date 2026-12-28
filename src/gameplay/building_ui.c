@@ -755,12 +755,28 @@ static void menu_chest(App *a, OgWorld *w, int actor, OgBuildUI *b) {
             act.material = material; act.amount = 1;
             build_action(a, &act, CL_SND_CLICK);
         }
+        if (ui_button_enabled(a, "  Store all", have > 1)) {
+            OgAction act;
+            memset(&act, 0, sizeof(act));
+            act.type = OG_ACT_BUILD_DEPOSIT;
+            act.x = b->chest_x; act.y = b->chest_y; act.z = b->chest_z;
+            act.material = material; act.amount = have;
+            build_action(a, &act, CL_SND_CLICK);
+        }
         if (ui_button_enabled(a, "  Take 1", in_chest > 0)) {
             OgAction act;
             memset(&act, 0, sizeof(act));
             act.type = OG_ACT_BUILD_WITHDRAW;
             act.x = b->chest_x; act.y = b->chest_y; act.z = b->chest_z;
             act.material = material; act.amount = 1;
+            build_action(a, &act, CL_SND_CLICK);
+        }
+        if (ui_button_enabled(a, "  Take all", in_chest > 1)) {
+            OgAction act;
+            memset(&act, 0, sizeof(act));
+            act.type = OG_ACT_BUILD_WITHDRAW;
+            act.x = b->chest_x; act.y = b->chest_y; act.z = b->chest_z;
+            act.material = material; act.amount = in_chest;
             build_action(a, &act, CL_SND_CLICK);
         }
     }
@@ -832,12 +848,14 @@ static void menu_blueprints(App *a, OgWorld *w, OgMember *m, OgBuildUI *b) {
         if (build_action(a, &act, CL_SND_COLLECT))
             app_notice(a, "Blueprint saved.");
     }
-    if (ui_button(a, "Import blueprint from file")) {
+    bool can_import = !a->joined || a->hosting;
+    if (ui_button_enabled(a, "Import blueprint from file", can_import)) {
         const char *why = "";
         int slot = og_build_blueprint_import(w, b->bp_path, &why);
         if (slot >= 0) app_notice(a, "Imported blueprint into slot %d.", slot + 1);
         else app_notice(a, "Import failed: %.110s", why && *why ? why : "invalid file");
     }
+    if (!can_import) ui_label(a, "Only the host can import blueprints into a joined world.");
     for (int i = 0; i < OG_BUILD_BLUEPRINTS; i++) {
         const OgBuildBlueprint *bp = &w->build->blueprints[i];
         if (!bp->used) {

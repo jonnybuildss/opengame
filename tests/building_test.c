@@ -274,6 +274,12 @@ static void test_chests_claims_blueprints(OgWorld *w, int actor, int actor1) {
     CHECK(!og_build_claim_remove(w, actor1, 12, 90, 30, &why));
     CHECK(og_build_claim_remove(w, actor, 12, 90, 30, &why));
     CHECK(og_build_claim_at(w, 12, 90, 30) < 0);
+    OgAction far_claim;
+    memset(&far_claim, 0, sizeof(far_claim));
+    far_claim.type = OG_ACT_BUILD_CLAIM;
+    far_claim.x = 200; far_claim.y = 90; far_claim.z = 200;
+    far_claim.amount = 4;
+    CHECK(!run_action(w, actor, &far_claim, &why));
 
     /* Blueprint ghost mesh, capture, rotated placement, export and import. */
     OgAction mode;
@@ -302,6 +308,8 @@ static void test_chests_claims_blueprints(OgWorld *w, int actor, int actor1) {
     bp.x = 30; bp.y = 90; bp.z = 40;
     bp.material = 0;
     bp.amount = 1; /* quarter turn */
+    CHECK(!run_action(w, actor, &bp, &why)); /* would overlap the player */
+    at(w, actor, 33.5, 90, 40.5);
     CHECK(run_action(w, actor, &bp, &why));
     const OgEdit *b0 = og_world_edit(w, OG_EDIT_BUILD, 30, 90, 40);
     const OgEdit *b1 = og_world_edit(w, OG_EDIT_BUILD, 31, 90, 39);
