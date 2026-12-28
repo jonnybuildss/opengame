@@ -1,7 +1,7 @@
 #include "app.h"
-#include "pad.h"
 #include "og/client_updates.h"
 #include "og/session_ext.h"
+#include "pad.h"
 #include <stdarg.h>
 
 void app_notice(App *a, const char *fmt, ...) {
@@ -1107,23 +1107,28 @@ void app_tick(App *a, double dt) {
             city_tick(a, dt);
             submit_position(a);
         } else {
-            double forward = 0, side = 0;
+            double forward = 0, side = 0, pace = 1;
             bool jump = false;
             if (a->screen == SCR_PLAY && (a->ui.in.focused || !a->window)) {
                 forward = (held(a, CL_ACT_FORWARD) ? 1 : 0) - (held(a, CL_ACT_BACK) ? 1 : 0);
                 side = (held(a, CL_ACT_RIGHT) ? 1 : 0) - (held(a, CL_ACT_LEFT) ? 1 : 0);
-                if (forward == 0 && side == 0) { forward = a->pad.move_y; side = a->pad.move_x; }
+                if (forward == 0 && side == 0) { /* a stick can also walk slowly */
+                    forward = a->pad.move_y;
+                    side = a->pad.move_x;
+                    pace = hypot(forward, side);
+                }
                 jump = held(a, CL_ACT_JUMP) || a->jump_queued;
             }
             a->jump_queued = false;
             double len = sqrt(forward*forward + side*side);
-            if (len > 1) { forward /= len; side /= len; } /* a stick can also walk slowly */
+            if (len > 0) { forward /= len; side /= len; }
             bool sprint = held(a, CL_ACT_SPRINT) && (!m || m->life.energy > 0);
             double speed = sprint ? 7.0 : 3.6;
             bool swimming = a->body.position.y < -.3;
             if (swimming) speed *= .65;
             double fx = sin(a->yaw), fz = cos(a->yaw);
             double rx = -cos(a->yaw), rz = sin(a->yaw);
+            speed *= pace;
             double mx = (fx*forward + rx*side) * speed;
             double mz = (fz*forward + rz*side) * speed;
             a->previous_position = a->body.position;

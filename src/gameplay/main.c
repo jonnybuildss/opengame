@@ -1,6 +1,6 @@
 #include "runtime.h"
-#include "pad.h"
 #include <stdarg.h>
+#include "pad.h"
 
 static char last_error[768];
 static bool graphical_run = true;

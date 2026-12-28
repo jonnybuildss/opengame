@@ -939,10 +939,10 @@ void city_hud(App *a) {
     const char *hint=c->driving?
         "W Accelerate   S Brake / reverse   A D Steer   F Exit   V Camera   M Map   Tab Phone":
         "WASD Move   E Talk   F Drive   V Camera   M Map   Tab Phone";
-    char pad_hint[192];
-    if (a->pad.active) hint=app_controller_hint(a,pad_hint,sizeof(pad_hint));
     float hs=1.2f;
     int available=vw-(map+40);
+    char pad_hint[192];
+    if (a->pad.active) hint=app_controller_hint(a,pad_hint,sizeof(pad_hint));
     int tw=ui_text_width(u,hint,hs);
     if (c->driving) available-=180;
     if (tw>available && available>0) hs*= (float)available/(float)tw;

@@ -1,6 +1,6 @@
 #include "../gameplay/app.h"
-#include "../gameplay/pad.h"
 #include "og/session_ext.h"
+#include "../gameplay/pad.h"
 #include <stdarg.h>
 
 static const char *access_names[] = {"Public", "Private", "Friends only", "Invite only"};
