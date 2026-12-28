@@ -393,6 +393,29 @@ void civ_menu(App *a) {
                 return;
             }
         }
+        if (u->country == here) {
+            if (act(a, "Stay at a hotel", CIV_OP_HOTEL, 0, 0, 0)) return;
+            if (a->city.waypoint && ui_button(a, "Take a taxi to your waypoint")) {
+                OgAction t;
+                memset(&t, 0, sizeof(t));
+                t.type = OG_ACT_CIV; t.material = CIV_OP_TAXI;
+                t.x = (int32_t)floor(a->city.waypoint_pos.x); t.z = (int32_t)floor(a->city.waypoint_pos.z);
+                og_session_move(a->session, a->body.position, a->yaw, a->pitch);
+                if (og_session_action(a->session, &t)) {
+                    u->travel_to = here + 1; u->travel_since = a->now; u->travel_from = a->body.position;
+                    app_screen(a, SCR_PLAY);
+                } else app_notice(a, "%.180s", og_session_status(a->session));
+                return;
+            }
+            for (int k = 0; k < OG_SITE_COUNT; k++)
+                if (ui_button(a, F("Take a bus to the %s", og_site_name(k)))) {
+                    if (civ_send(a, CIV_OP_SITE_TRIP, k, 0, 0)) {
+                        u->travel_to = here + 1; u->travel_since = a->now; u->travel_from = a->body.position;
+                        app_screen(a, SCR_PLAY);
+                    }
+                    return;
+                }
+        }
         for (int k = 0; k < OG_SITE_COUNT; k++) {
             if (ui_button(a, F("Navigate to %s", og_site_name(k)))) {
                 OgSite s;

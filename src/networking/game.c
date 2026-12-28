@@ -613,7 +613,7 @@ bool game_execute(OgSession *s, int actor, const OgAction *a) {
         CivAction ca = civ_action(w, a);
         const char *why = "";
         ok = og_civ_apply(w, actor, &ca, &why) && og_civ_validate(w->civ, w->member_count);
-        if (ok && (ca.op == CIV_OP_TRAVEL || ca.op == CIV_OP_GO_HOME)) {
+        if (ok && (ca.op == CIV_OP_TRAVEL || ca.op == CIV_OP_GO_HOME || ca.op == CIV_OP_TAXI || ca.op == CIV_OP_SITE_TRIP)) {
             PlayerRuntime *p = &s->players[actor];
             p->from = p->to = (OgVec3){m->x, m->y, m->z};
         }

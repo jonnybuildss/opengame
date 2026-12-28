@@ -485,6 +485,32 @@ static bool extra_apply(OgWorld *w, int actor, const CivAction *a, const char **
         if (!any) NO("You have no goods to sell");
         return true;
     }
+    case CIV_OP_TAXI: {
+        if (m->life.driving) NO("Exit the car first");
+        if (og_country_at(a->x, a->z) != here) NO("Taxis only drive within this country");
+        double dist = hypot(a->x - m->x, a->z - m->z);
+        if (dist > 3000) NO("That destination is too far");
+        PAY(here, 5 + (uint32_t)(dist / 20));
+        OgVec3 to = og_city_safe_position(w, (OgVec3){a->x, og_world_height(w, a->x, a->z), a->z});
+        m->x = to.x; m->y = to.y; m->z = to.z;
+        return true;
+    }
+    case CIV_OP_SITE_TRIP: {
+        if (a->x < 0 || a->x >= OG_SITE_COUNT) NO("Unknown destination");
+        if (m->life.driving) NO("Exit the car first");
+        PAY(here, 20);
+        OgSite s;
+        og_site(here, a->x, &s);
+        double x = s.x + s.half + 4, z = s.z;
+        m->x = x; m->z = z; m->y = og_world_height(w, x, z);
+        return true;
+    }
+    case CIV_OP_HOTEL:
+        PAY(here, 40);
+        m->life.energy = 100;
+        p->health = adj(p->health, 20);
+        p->hunger = adj(p->hunger, 30);
+        return true;
     case CIV_OP_HURT:
         if (!amt || amt > 20) NO("Invalid injury");
         p->health = (uint8_t)OG_MAX(1, (int)p->health - (int)amt);
