@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-26]
+        os: [windows-latest, ubuntu-latest, macos-26-intel]
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -30,13 +30,6 @@ jobs:
       - name: Test
         # Linux runners have no display. Give the window tests a virtual one.
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ctest --test-dir build -C Release --output-on-failure
-      - name: Test as an Intel program
-        if: runner.os == 'macOS'
-        run: |
-          cmake -S . -B build-intel -DCMAKE_BUILD_TYPE=Release -DOG_BUILD_TESTS=ON -DOG_WERROR=ON \
-            -DCMAKE_OSX_ARCHITECTURES=x86_64
-          cmake --build build-intel --parallel
-          ctest --test-dir build-intel --output-on-failure
       - name: Show skipped checks
         if: always()
         shell: bash

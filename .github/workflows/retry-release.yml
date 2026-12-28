@@ -1,0 +1,38 @@
+name: Retry release
+
+# GitHub gives up on a job that has waited 15 minutes for a free machine, which
+# happens often with Macs. Put such a release back in the queue. A release that
+# failed for any other reason, or whose tag has moved on, stays stopped.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 40
+    runs-on: ubuntu-latest
+    steps:
+      - name: Queue the jobs that never got a machine again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          REF: ${{ github.event.workflow_run.head_branch }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" --jq '.jobs[]
+            | select(.conclusion != "success" and .conclusion != "skipped")
+            | (if .conclusion == "cancelled" and (.runner_id // 0) == 0 then "no machine" else "failed" end) + ": " + .name')
+          echo "$jobs"
+          if [[ "$jobs" != *"no machine: "* || "$jobs" == *"failed: "* ]]; then
+            echo "Not retrying: a job failed."
+          elif [[ $(gh api "repos/$GH_REPO/commits/$REF" --jq .sha) != "$COMMIT" ]]; then
+            echo "Not retrying: $REF now has another commit."
+          else
+            gh run rerun "$RUN" --failed
+          fi
