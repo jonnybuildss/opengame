@@ -3,7 +3,8 @@
 file(REMOVE_RECURSE "${DIR}")
 file(MAKE_DIRECTORY "${DIR}/data")
 configure_file("${GAME}" "${DIR}/opengame.exe" COPYONLY)
-foreach(name winhttp winmm bcrypt ws2_32 dwmapi uxtheme version textshaping dbghelp profapi cryptbase)
+foreach(name winhttp winmm bcrypt ws2_32 iphlpapi winnsi dhcpcsvc dwmapi uxtheme version textshaping dbghelp
+        profapi cryptbase)
   configure_file("${PLANTED}" "${DIR}/${name}.dll" COPYONLY)
 endforeach()
 
