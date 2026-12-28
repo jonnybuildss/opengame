@@ -697,6 +697,11 @@ static void play_match(OgCiv *c, int a, int b, int bonus_a) {
 
 static void simulate_sports(OgCiv *c) {
     if (c->day % 3) return;
+    for (int i = 0; i < CIV_TEAMS; i++) {
+        CivTeam *t = &c->teams[i];
+        if (t->owner == CIV_NONE && t->budget > 40000 && t->rating < 90) { t->budget -= 5000; t->rating = adj(t->rating, 1); }
+        if (t->rating > 85 && rnd(c, 10) == 0) t->rating--;
+    }
     int start = (int)(c->day / 3 % CIV_TEAMS);
     for (int i = 0; i < 4; i++) play_match(c, (start + i) % CIV_TEAMS, (start + 4 + i) % CIV_TEAMS, 0);
     if (c->day % 60 == 0) {

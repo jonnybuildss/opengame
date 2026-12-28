@@ -340,6 +340,8 @@ static void more_day(OgWorld *w) {
         p->happiness = adj(p->happiness, mood > p->happiness ? 1 : mood < p->happiness ? -1 : 0);
         if (c->day % 5 == 0) p->fitness = adj(p->fitness, -1);
         if (p->fame && c->day % 10 == 0) p->fame--;
+        if (p->fame > 30) p->wallet[p->citizenship] = addm(p->wallet[p->citizenship], local(c, p->citizenship, p->fame));
+        if (p->fitness > 70 && c->day % 3 == 0) p->health = adj(p->health, 2);
         if (p->guild < CIV_GUILDS) {
             CivGuild *gd = &c->guilds[p->guild];
             if (!gd->active) p->guild = CIV_NONE;
