@@ -1042,7 +1042,7 @@ static void to_handshake(void) {
         if (flood) hello[3] = (uint8_t)(n + 1); /* another connection */
         for (uint32_t i = flood ? 0 : pick(4); i; i--) {
             uint8_t *byte = &hello[pick(4) ? 3 + pick(200) : pick(HELLO)];
-            *byte = (uint8_t)(pick(2) ? *byte + 1 : next_random());
+            *byte = (uint8_t)(pick(2) ? *byte + 1u : next_random());
         }
         knock(host, stranger, hello);
     }
