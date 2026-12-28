@@ -14,4 +14,5 @@ foreach(fragment platform client multiplayer updates launch)
 endforeach()
 
 og_add_test(test_city city_test.c)
+og_add_test(test_sound test_sound.c)
 og_add_test(test_compat test_compat.c)
