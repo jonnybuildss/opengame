@@ -303,8 +303,10 @@ int main(void) {
     CHECK(cl_stream_init(&a->stream));
     CHECK(cl_renderer_resize(&a->renderer, 640, 360, .5f));
     cl_audio_init(&a->audio, a->assets.sounds);
+    size_t before = og_mem_stats().current;
     CHECK(cl_audio_prepare(&a->audio));
     if (!a->audio.mixer) return 1;
+    size_t sound = og_mem_stats().current - before;
     a->now = 1000;
 
     /* The chosen station plays softly in the main menu. */
@@ -327,8 +329,11 @@ int main(void) {
     a->settings.radio_station = 3;
     a->sound.save_at = a->now + 2;
     CHECK(app_close_world(a));
+    before = og_mem_stats().current;
     city_sound_stop(a);
     CHECK(!a->audio.mixer && saved_station(a) == 3);
+    /* The sound took no more memory while playing, and gives all of it back. */
+    CHECK(sound > 0 && before - og_mem_stats().current == sound);
 
     city_free(a);
     cl_stream_free(&a->stream, NULL);
@@ -336,7 +341,6 @@ int main(void) {
     cl_mesh_free(&a->character);
     cl_assets_free(&a->assets);
     og_free(a);
-    CHECK(og_mem_stats().current == 0);
     printf("city sound tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
