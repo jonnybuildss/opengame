@@ -539,8 +539,8 @@ void og_car_step(const OgWorld *w, OgDrive *d, double throttle, double steer, bo
             if (v < -.1) v = OG_MIN(0, v + 18.0 * h);
             else v += 7.5 * throttle * (1.0 - .55 * v / OG_CAR_MAX_SPEED) * h;
         } else if (throttle < 0) {
-            if (v > .1) v = OG_MAX(0, v - 16.0 * h);
-            else v -= 4.5 * h;
+            if (v > .1) v = OG_MAX(0, v + 16.0 * throttle * h);
+            else v += 4.5 * throttle * h;
         } else {
             double drop = (1.4 + fabs(v) * .08) * h;
             v = fabs(v) <= drop ? 0 : v - (v > 0 ? drop : -drop);

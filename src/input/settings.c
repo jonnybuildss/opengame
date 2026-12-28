@@ -13,6 +13,7 @@ static const ClSettingDef defs[] = {
     SB(dynamic_resolution), SB(low_spec),
     SI(fps_limit, 15, 240), SI(fov, 50, 110),
     SI(sensitivity, 1, 100), SB(invert_y), SB(textures), SB(fullscreen),
+    SI(pad_sensitivity, 1, 100), SB(vibration),
     SI(volume, 0, 100), SI(ambient_volume, 0, 100),
     SI(ui_scale, 75, 200), SI(language, 0, 2), SB(high_contrast),
     SB(diagnostics), SB(detailed_diagnostics), SB(head_bob),
@@ -51,6 +52,8 @@ void cl_settings_defaults(ClSettings *s) {
     s->fps_limit = 60;
     s->fov = 75;
     s->sensitivity = 50;
+    s->pad_sensitivity = 50;
+    s->vibration = 1;
     s->textures = 1;
     s->volume = 70;
     s->ambient_volume = 45;

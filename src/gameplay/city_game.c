@@ -1,4 +1,5 @@
 #include "app.h"
+#include "pad.h"
 #include "../rendering/city_render.h"
 
 #define PI_C 3.14159265358979323846f
@@ -491,6 +492,8 @@ void city_tick(App *a,double dt) {
             steer=(a->ui.in.down[a->settings.keys[CL_ACT_RIGHT]]?1:0)-
                   (a->ui.in.down[a->settings.keys[CL_ACT_LEFT]]?1:0);
             brake=a->ui.in.down[a->settings.keys[CL_ACT_JUMP]];
+            if (throttle==0) throttle=a->pad.gas-a->pad.brake;
+            if (steer==0) steer=a->pad.steer;
         } else if (a->screen!=SCR_PLAY) {
             /* Stop the car while a menu is open. */
             brake=true;
@@ -520,6 +523,7 @@ void city_tick(App *a,double dt) {
         c->body_yaw=d.yaw;
         if (d.collided && c->time>c->collision_notice) {
             cl_audio_play(&a->audio,CL_SND_LAND,.35f,0);
+            app_bump(a,.8f,.25f);
             c->collision_notice=c->time+.6;
         }
         if (fabs(c->car_speed)>2 && a->screen==SCR_PLAY) {
@@ -896,7 +900,8 @@ void city_hud(App *a) {
         ui_text(u,x+14,y+12,buf,0xffffff,4);
         ui_text(u,x+105,y+27,"km/h",0xb9c8d6,1.25f);
         const char *gear=c->car_speed<-.2?"R":c->car_speed>.2?"D":"N";
-        snprintf(buf,sizeof(buf),"%s   Space: handbrake",gear);
+        snprintf(buf,sizeof(buf),"%s   %s: handbrake",gear,
+                 a->pad.active?cl_pad_button(a->pad.kind,OG_PAD_SOUTH):"Space");
         ui_text(u,x+14,y+61,buf,0xb9c8d6,1.1f);
     }
 
@@ -923,15 +928,19 @@ void city_hud(App *a) {
     }
 
     if (c->prompt[0]) {
-        int tw=ui_text_width(u,c->prompt,1.5f);
+        char shown[sizeof(c->prompt)+32];
+        const char *prompt=cl_pad_hint(&a->pad,c->prompt,shown,sizeof(shown));
+        int tw=ui_text_width(u,prompt,1.5f);
         int y=vh-65;
         ui_round(u,vw/2-tw/2-12,y,tw+24,30,6,0x111b26,220);
-        centered(u,vw/2,y+9,c->prompt,0xffffff,1.5f);
+        centered(u,vw/2,y+9,prompt,0xffffff,1.5f);
     }
 
     const char *hint=c->driving?
         "W Accelerate   S Brake / reverse   A D Steer   F Exit   V Camera   M Map   Tab Phone":
         "WASD Move   E Talk   F Drive   V Camera   M Map   Tab Phone";
+    char pad_hint[192];
+    if (a->pad.active) hint=app_controller_hint(a,pad_hint,sizeof(pad_hint));
     float hs=1.2f;
     int available=vw-(map+40);
     int tw=ui_text_width(u,hint,hs);
@@ -1048,6 +1057,7 @@ static void full_map(App *a) {
     OgVec3 p=a->body.position;
     int px=OG_CLAMP(MAPX(p.x),x,x+size),py=OG_CLAMP(MAPY(p.z),y,y+size);
     marker(u,px,py,5,0x45c8ff);
+    app_pointer(a,px,py);
     ui_text(u,x+size-15,y+5,"N",0xffffff,1.5f);
 
     int side=x+size+24;

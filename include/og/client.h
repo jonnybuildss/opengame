@@ -225,6 +225,7 @@ typedef enum {
 typedef struct {
     int render_distance, resolution, dynamic_resolution, low_spec, fps_limit;
     int fov, sensitivity, invert_y, textures, fullscreen;
+    int pad_sensitivity, vibration;
     int volume, ambient_volume, ui_scale, language, high_contrast;
     int diagnostics, detailed_diagnostics, head_bob;
     int ram_mb, disk_mb, autosave_seconds, tick_rate;

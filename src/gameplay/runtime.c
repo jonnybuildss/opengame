@@ -310,8 +310,8 @@ void process_input(App *a) {
             return;
         }
         float sensitivity = (float)a->settings.sensitivity * .00005f;
-        a->yaw -= in->mouse_dx * sensitivity;
-        a->pitch -= in->mouse_dy * sensitivity * (a->settings.invert_y ? -1 : 1);
+        a->yaw -= in->mouse_dx * sensitivity + a->pad.turn_x;
+        a->pitch -= (in->mouse_dy * sensitivity - a->pad.turn_y) * (a->settings.invert_y ? -1 : 1);
         const float tau = 6.28318530718f;
         if (a->yaw > tau) a->yaw -= tau;
         if (a->yaw < -tau) a->yaw += tau;

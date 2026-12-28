@@ -1,4 +1,5 @@
 #include "../gameplay/app.h"
+#include "../gameplay/pad.h"
 #include "og/session_ext.h"
 #include <stdarg.h>
 
@@ -202,6 +203,8 @@ static void settings_menu(App *a) {
         setting(a, "language", "Language", 1);
         setting(a, "high_contrast", "High contrast", 1);
         setting(a, "sensitivity", "Mouse sensitivity", 5);
+        setting(a, "pad_sensitivity", "Controller look speed", 5);
+        setting(a, "vibration", "Controller vibration", 1);
         setting(a, "invert_y", "Invert vertical look", 1);
         setting(a, "diagnostics", "Diagnostics overlay", 1);
         setting(a, "detailed_diagnostics", "Detailed diagnostics", 1);
@@ -247,6 +250,7 @@ static void controls_menu(App *a) {
     };
     char buf[160], key[32];
     ui_panel(a, "Controls");
+    if (a->pad.active) app_controller_help(a);
     ui_label(a, "V: switch camera. M: city map. Tab or P: phone. Mouse: look around.");
     ui_label(a, "Choose an action, then press its new key. Assigning a used key swaps the two bindings.");
     for (int i = 0; i < CL_ACT_COUNT; i++) {
@@ -255,6 +259,7 @@ static void controls_menu(App *a) {
           cl_key_name(a->settings.keys[i], key, sizeof(key)));
         if (ui_button(a, buf)) a->ui.binding = i;
     }
+    if (!a->pad.active) app_controller_help(a);
     back_button(a);
 }
 
