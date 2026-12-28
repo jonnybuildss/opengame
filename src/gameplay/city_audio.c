@@ -7,11 +7,35 @@ static int chosen_station(const App *a) {
     return station >= 0 && station < cl_radio_count() ? station : CL_RADIO_OFF;
 }
 
-/* Stations follow the clock of the world, so that everyone in it who listens to
- * a station hears the same part of the same song. */
-static double radio_clock(App *a, const OgWorld *w) {
-    if (!w) return a->now;
-    return (double)w->tick / OG_MAX(1, a->settings.tick_rate) + a->accumulator;
+/* Seconds for which the world has existed. Stations follow this clock, so that
+ * everyone who listens to a station hears the same part of the same song.
+ *
+ * Only the host counts the ticks of the world. The others see the count when
+ * somebody changes the world, so they keep time on their own in between. They
+ * also have to find out how fast the host counts. */
+static double world_clock(App *a, const OgWorld *w, double dt) {
+    CityAudio *s = &a->sound;
+    if (memcmp(s->world, w->id, sizeof(s->world))) {
+        memcpy(s->world, w->id, sizeof(s->world));
+        s->tick = s->first_tick = w->tick;
+        s->first_time = a->now;
+        s->tick_rate = OG_MAX(1, a->settings.tick_rate);
+        s->clock = (double)w->tick / s->tick_rate;
+        return s->clock;
+    }
+    s->clock += dt;
+    if (w->tick == s->tick) return s->clock;
+    s->tick = w->tick;
+    double elapsed = a->now - s->first_time;
+    if (!memcmp(w->coordinator, a->identity.public_key, 32)) s->tick_rate = OG_MAX(1, a->settings.tick_rate);
+    else if (elapsed > 5 && w->tick > s->first_tick) {
+        double rate = (double)(w->tick - s->first_tick) / elapsed;
+        int likely = (int)(rate / 10 + .5) * 10;
+        if (likely > 0 && fabs(rate - likely) < 3) s->tick_rate = likely;
+    }
+    double clock = (double)w->tick / s->tick_rate;
+    if (fabs(clock - s->clock) > .25) s->clock = clock;
+    return s->clock;
 }
 
 static bool in_control(const App *a) {
@@ -20,12 +44,16 @@ static bool in_control(const App *a) {
 
 static bool held(const App *a, ClControl control) { return a->ui.in.down[a->settings.keys[control]]; }
 
-/* Music from a place in the world replaces quieter music. */
+/* Music from a place in the world. Only the loudest is heard, and the station that
+ * is already playing has to be clearly quieter before another one replaces it. */
 static void hear_music(App *a, ClMusic *music, OgVec3 from, int station, float loud, float muffled) {
     double x = from.x - a->body.position.x, z = from.z - a->body.position.z;
     double distance = hypot(x, z);
     float volume = loud / (1 + (float)(distance * distance) / 45);
-    if (station == CL_RADIO_OFF || volume <= music->volume || volume < .02f) return;
+    if (station == CL_RADIO_OFF || volume < .02f) return;
+    float rank = station == a->sound.nearby ? volume * 1.6f : volume;
+    if (music->station != CL_RADIO_OFF && rank <= a->sound.nearby_volume) return;
+    a->sound.nearby_volume = rank;
     double side = -cos(a->yaw) * x + sin(a->yaw) * z;
     *music = (ClMusic){station, volume, (float)(side / (distance + 3)), muffled, false, false};
 }
@@ -41,7 +69,7 @@ static void hear_buildings(App *a, const OgWorld *w, ClScene *scene) {
         int station = og_city_business(&b) ? cl_radio_for(place, b.hash >> 16) : CL_RADIO_OFF;
         if (og_city_inside(&b, p)) {
             scene->muffled = .8f;
-            scene->music = (ClMusic){station, .45f, 0, 0, true, false};
+            scene->music = (ClMusic){station, .9f, 0, 0, true, false};
             return;
         }
         hear_music(a, &scene->music, og_city_point(&b, 0, -1), station, .4f, .6f);
@@ -55,6 +83,11 @@ static ClSoundCar *add_car(ClScene *scene, uint32_t id, OgVec3 position, OgVec3 
     return car;
 }
 
+int city_car_station(int index, unsigned color) {
+    uint64_t taste = og_mix64((uint64_t)index * 256 + color + 1);
+    return taste % 5 ? CL_RADIO_OFF : cl_radio_for(CL_PLACE_CAR, taste >> 8);
+}
+
 static void hear_traffic(App *a, ClScene *scene) {
     for (int i = 0; i < CITY_TRAFFIC; i++) {
         const CityTraffic *t = &a->city.traffic[i];
@@ -64,9 +97,7 @@ static void hear_traffic(App *a, ClScene *scene) {
         /* Drivers behind a car that does not move become impatient. */
         float patience = 2.5f + (float)(i % 4);
         if (car && t->waiting > patience) car->horn = fmodf(t->waiting - patience, 3.6f) < .4f;
-        /* Some of them play loud music. */
-        if ((i + t->color) % 5 == 0)
-            hear_music(a, &scene->music, t->position, cl_radio_for(CL_PLACE_CAR, (uint64_t)(i + t->color)), .6f, .72f);
+        hear_music(a, &scene->music, t->position, city_car_station(i, t->color), .6f, .72f);
     }
 }
 
@@ -139,6 +170,7 @@ static void surroundings(App *a, const OgWorld *w, ClScene *scene) {
 void city_sound(App *a, double dt) {
     CityAudio *s = &a->sound;
     const OgWorld *w = a->session && a->player_ready ? og_session_world(a->session) : NULL;
+    double clock = w ? world_clock(a, w, dt) : a->now;
     if (s->save_at > 0 && a->now >= s->save_at) {
         s->save_at = 0;
         app_apply_settings(a, true);
@@ -149,7 +181,7 @@ void city_sound(App *a, double dt) {
     if (driving && !s->driving) s->panel_until = a->now + 6;
     if (driving && a->now >= s->song_checked + 1) {
         ClSongInfo song;
-        cl_radio_song(chosen_station(a), radio_clock(a, w), &song);
+        cl_radio_song(chosen_station(a), clock, &song);
         if (strcmp(song.title, s->song.title) && song.title[0]) s->panel_until = a->now + 6;
         s->song = song;
         s->song_checked = a->now;
@@ -159,7 +191,7 @@ void city_sound(App *a, double dt) {
 
     ClScene scene;
     memset(&scene, 0, sizeof(scene));
-    scene.clock = radio_clock(a, w);
+    scene.clock = clock;
     scene.music.station = CL_RADIO_OFF;
     if (w) {
         scene.position = a->body.position;
@@ -171,6 +203,7 @@ void city_sound(App *a, double dt) {
         hear_players(a, w, dt, &scene);
         if (driving) hear_own_car(a, &scene);
         else hear_buildings(a, w, &scene);
+        s->nearby = scene.music.station;
     } else scene.music = (ClMusic){chosen_station(a), .5f, 0, 0, false, false};
     cl_audio_scene(&a->audio, &scene);
 }

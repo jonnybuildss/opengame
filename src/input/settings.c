@@ -55,7 +55,7 @@ void cl_settings_defaults(ClSettings *s) {
     s->textures = 1;
     s->volume = 70;
     s->effects_volume = 100;
-    s->music_volume = 60;
+    s->music_volume = 80;
     s->radio_station = 1;
     s->ambient_volume = 45;
     s->ui_scale = 100;

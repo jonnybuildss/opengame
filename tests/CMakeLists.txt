@@ -15,4 +15,5 @@ endforeach()
 
 og_add_test(test_city city_test.c)
 og_add_test(test_sound test_sound.c)
+og_add_test(test_city_sound test_city_sound.c)
 og_add_test(test_compat test_compat.c)
