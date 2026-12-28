@@ -388,7 +388,8 @@ bool og_session_reconnect(OgSession *s) {
 }
 
 static void send_vote_request(OgSession *s) {
-    uint64_t proposed = OG_MAX(s->world->epoch, s->highest_epoch) + 1;
+    /* Nobody votes twice for one epoch, so another round needs another one. */
+    uint64_t proposed = OG_MAX(OG_MAX(s->world->epoch, s->highest_epoch), s->voted_epoch) + 1;
     s->proposed_epoch = proposed;
     s->vote_requested = true;
     s->vote_count = 1;
