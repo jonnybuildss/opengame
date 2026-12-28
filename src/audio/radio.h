@@ -19,6 +19,7 @@ typedef struct {
     float kick, duck;  /* 1 when the kick sounds, then falls; the same without jumps */
     float level, mix[8]; /* of the station's sounds */
     float volume, hiss;
+    float power, lift;   /* recent strength of the music; how much louder to play it */
     float wobble, pop;
     DspFilter top[2], tuning;
     uint32_t random;

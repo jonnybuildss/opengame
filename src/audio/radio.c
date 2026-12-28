@@ -245,6 +245,8 @@ static void play_step(Radio *r, int step, int delay, double missed) {
 
 /* ---------- Playing a station ---------- */
 
+static const float LOUD = .055f; /* mean square of both channels in a chorus */
+
 /* Continue in the middle of a song, including notes that are already sounding. */
 static void join(Radio *r, double at) {
     const Station *st = r->song.station;
@@ -264,6 +266,8 @@ static void tune_in(Radio *r, int station, double clock) {
     memset(&r->reverb, 0, sizeof(r->reverb));
     memset(&r->chorus, 0, sizeof(r->chorus));
     r->hit_count = 0;
+    r->power = LOUD;
+    r->lift = 1;
     r->kick = r->duck = 0;
     r->volume = 0;
     r->station = station;
@@ -359,6 +363,15 @@ void radio_render(Radio *r, int station, double clock, bool dial, DspBus *out) {
     dsp_echo(&r->echo, &bus, (float)r->song.step_seconds * st->echo, .42f);
     dsp_reverb(&r->reverb, &bus, st->room, st->bright);
 
+    /* Like a real station, make quiet passages louder, so that they do not get
+     * lost in the noise of a car. */
+    float power = 0;
+    for (int i = 0; i < DSP_BLOCK; i++) power += bus.left[i] * bus.left[i] + bus.right[i] * bus.right[i];
+    power *= r->level * r->level / DSP_BLOCK;
+    r->power += (power - r->power) * (1 - dsp_fade(power > r->power ? .08f : 1.5f));
+    float lift = OG_CLAMP(powf((r->power + 1e-6f) / LOUD, -.22f), 1.0f, 1.9f), before = r->lift;
+    r->lift = lift;
+
     float volume = r->volume * r->level;
     DspTuning top = dsp_tune(st->top > 0 ? st->top : 18000, .7f);
     DspTuning tuning = dsp_tune(700 + 2600 * r->hiss, 1.5f);
@@ -377,8 +390,9 @@ void radio_render(Radio *r, int station, double clock, bool dial, DspBus *out) {
         }
         float noise = r->hiss > .001f ? dsp_filter(&r->tuning, &tuning, dsp_noise(&r->random)).band *
                                         (r->hiss + (hiss - r->hiss) * (float)i / DSP_BLOCK) * .16f : 0;
-        out->left[i] += dsp_soft(left * volume) + noise;
-        out->right[i] += dsp_soft(right * volume) + noise;
+        float gain = volume * (before + (lift - before) * (float)i / DSP_BLOCK);
+        out->left[i] += dsp_soft(left * gain) + noise;
+        out->right[i] += dsp_soft(right * gain) + noise;
     }
     r->hiss = hiss;
 }

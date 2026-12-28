@@ -38,7 +38,8 @@ Implementations live in `src/platform/`:
   which is stretched across the entire client area. Losing focus releases held
   keys and suspends mouse capture until focus returns.
 - **Audio.** Audio output uses a bounded queue of approximately 80 milliseconds.
-  The audio functions are intended to be called from one thread.
+  The audio functions are intended to be called from one thread. In the game, this
+  is the thread that mixes [sound](sound.md).
 - **HTTP.** Redirects are followed manually, up to ten times, and every destination
   is validated. Plain HTTP is accepted only for `127.0.0.1`, `localhost`, and
   `::1`; redirects from HTTPS to HTTP are rejected. The callback receives the

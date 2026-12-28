@@ -51,8 +51,9 @@ the most recently played world.
 | Look | Mouse |
 | Jump / car handbrake | Space |
 | Sprint | Shift |
-| Talk, shop, deliver, rest | E |
+| Talk, shop, deliver, rest / car horn | E |
 | Enter / exit car | F |
+| Previous / next radio station, in a car | Q / R |
 | Switch third-person / first-person camera | V |
 | City map | M |
 | Phone | Tab or P |
@@ -63,8 +64,11 @@ the most recently played world.
 | Fullscreen | F11 |
 | Pause | Escape |
 
-Movement, interaction, vehicle, chat and other main controls can be changed in
-Settings > Controls. Menus support mouse, arrow keys, Tab, Enter and Escape.
+Movement, interaction, vehicle, radio, chat and other main controls can be changed
+in Settings > Controls. Menus support mouse, arrow keys, Tab, Enter and Escape.
+
+Settings > Audio and interface has separate volumes for effects, music and ambient
+sound. The radio, music and sounds are described in [sound](sound.md).
 
 ## City life
 
@@ -158,7 +162,8 @@ Asset files:
 - `materials.ogmat`
 - `canopy.ogmesh`, `grass.ogmesh`, `flower.ogmesh`, `vehicle.ogmesh`
 - `step.ogsnd`, `jump.ogsnd`, `land.ogsnd`, `place.ogsnd`, `collect.ogsnd`,
-  `dig.ogsnd`, `click.ogsnd`, `ambient.ogsnd`, `error.ogsnd`
+  `dig.ogsnd`, `click.ogsnd`, `ambient.ogsnd`, `error.ogsnd`, `crash.ogsnd`,
+  `door.ogsnd`
 
 An invalid override is rejected and the previous asset remains active. Only
 data is hot-reloaded; executable updates require a restart.

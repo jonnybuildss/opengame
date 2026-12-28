@@ -132,23 +132,33 @@ void cl_audio_mix(ClAudio *a, int16_t *out, int frames) {
 
 /* ---------- Playing in the background ---------- */
 
+/* Seconds between attempts to find a device, and after which a device that takes no
+ * sound counts as unplugged. Wireless headphones may need two seconds to start. */
+static double device_retry = 2, device_patience = 5;
+
 static void play(void *user) {
     ClAudio *a = (ClAudio *)user;
     int16_t samples[CHUNK * 2];
-    double retry = 0;
+    double retry = 0, taken = 0;
     bool open = false;
     while (!og_atomic_load(&a->mixer->stop)) {
         double now = og_time();
-        if (now >= retry) {
-            /* Returns at once if the device is open. */
+        if (open && now - taken > device_patience) {
+            og_audio_close();
+            open = false;
+            retry = 0;
+        }
+        if (!open && now >= retry) {
             open = og_audio_open();
-            retry = now + 2;
+            taken = now;
+            retry = now + device_retry;
         }
         /* The device queues 80 ms. Stay a little below that, so that new sounds
          * are heard sooner. */
         while (og_audio_writable() >= CHUNK * 2) {
             cl_audio_mix(a, samples, CHUNK);
             og_audio_write(samples, CHUNK);
+            taken = now;
         }
         og_sleep_ms(open ? 5 : 30);
     }

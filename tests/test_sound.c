@@ -1,4 +1,10 @@
-#include "../src/audio/mixer.h"
+/* A sound device that the tests can unplug. The game's own code for the thread is
+ * included below, so that it uses this device. */
+#define og_audio_open fake_open
+#define og_audio_close fake_close
+#define og_audio_writable fake_writable
+#define og_audio_write fake_write
+#include "../src/audio/audio.c"
 
 static int failures, checks;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -415,14 +421,139 @@ static void test_mixer(void) {
     cl_audio_unlock(&a);
 }
 
-/* The game keeps changing everything while the thread plays, with or without a
- * sound device. */
+static OgMutex *device_lock;
+static struct {
+    bool present, stuck; /* plugged in; keeps its buffers without playing them */
+    bool open;
+    double queued, last; /* frames; when some of them were last played */
+    int opened;
+    long frames;
+    int loudest, final;  /* sample */
+} device;
+
+static void device_plays(void) {
+    double now = og_time();
+    if (!device.stuck) device.queued = OG_MAX(0.0, device.queued - (now - device.last) * 48000);
+    device.last = now;
+}
+
+bool fake_open(void) {
+    og_mutex_lock(device_lock);
+    if (device.present && !device.open) {
+        device.open = true;
+        device.stuck = false;
+        device.queued = 0;
+        device.last = og_time();
+        device.opened++;
+    }
+    bool open = device.open;
+    og_mutex_unlock(device_lock);
+    return open;
+}
+
+void fake_close(void) {
+    og_mutex_lock(device_lock);
+    device.open = false;
+    og_mutex_unlock(device_lock);
+}
+
+int fake_writable(void) {
+    og_mutex_lock(device_lock);
+    if (device.open) device_plays();
+    int frames = device.open ? 3840 - (int)ceil(device.queued) : 0;
+    og_mutex_unlock(device_lock);
+    return frames;
+}
+
+void fake_write(const int16_t *samples, int frames) {
+    og_mutex_lock(device_lock);
+    if (device.open) {
+        CHECK(device.queued + frames <= 3840);
+        device.queued += frames;
+        device.frames += frames;
+        for (int i = 0; i < frames * 2; i++) device.loudest = OG_MAX(device.loudest, abs(samples[i]));
+        device.final = abs(samples[frames * 2 - 1]);
+    }
+    og_mutex_unlock(device_lock);
+}
+
+static long device_frames(void) {
+    og_mutex_lock(device_lock);
+    long frames = device.frames;
+    og_mutex_unlock(device_lock);
+    return frames;
+}
+
+/* Whether the device receives sound within two seconds. */
+static bool device_receives(void) {
+    long before = device_frames();
+    for (double end = og_time() + 2; og_time() < end; og_sleep_ms(2)) if (device_frames() > before) return true;
+    return false;
+}
+
+static void test_device(void) {
+    ClAudio a;
+    cl_audio_init(&a, NULL);
+    ClScene scene;
+    memset(&scene, 0, sizeof(scene));
+    scene.clock = song_begins(3, 0) + 60;
+    scene.music = (ClMusic){3, 1, 0, 0, false, false};
+    device_retry = .02;
+    device_patience = .3;
+
+    /* Without a device the game continues. One that appears later is used. */
+    memset(&device, 0, sizeof(device));
+    CHECK(cl_audio_start(&a));
+    cl_audio_scene(&a, &scene);
+    og_sleep_ms(60);
+    CHECK(device_frames() == 0);
+    og_mutex_lock(device_lock);
+    device.present = true;
+    og_mutex_unlock(device_lock);
+    CHECK(device_receives());
+
+    /* It plays at the speed of the device, without waiting for the game. */
+    long before = device_frames();
+    double start = og_time();
+    og_sleep_ms(400);
+    double played = (double)(device_frames() - before) / 48000, passed = og_time() - start;
+    CHECK(played > passed / 2 && played < passed + .085);
+    og_mutex_lock(device_lock);
+    CHECK(device.loudest > 1000);
+    /* An unplugged device never plays what it has. The thread opens another. */
+    int opened = device.opened;
+    device.stuck = true;
+    og_mutex_unlock(device_lock);
+    og_sleep_ms(100);
+    CHECK(device_receives());
+    og_mutex_lock(device_lock);
+    CHECK(device.opened > opened);
+    /* Some devices report the loss instead. */
+    opened = device.opened;
+    device.open = false;
+    og_mutex_unlock(device_lock);
+    CHECK(device_receives());
+    cl_audio_stop(&a);
+    CHECK(!device.open && device.opened > opened);
+    device_retry = 2;
+    device_patience = 5;
+
+    /* The sound fades out at the end. */
+    CHECK(cl_audio_start(&a));
+    cl_audio_scene(&a, &scene);
+    for (int i = 0; i < 10; i++) CHECK(device_receives());
+    cl_audio_stop(&a);
+    CHECK(!device.open && device.final < 40);
+}
+
+/* The game keeps changing everything while the thread plays. */
 static void test_thread(void) {
     ClSound sounds[CL_SND_COUNT];
     memset(sounds, 0, sizeof(sounds));
     ClAudio a;
     cl_audio_init(&a, sounds);
-    cl_audio_volumes(&a, 0, 1, 1, 1);
+    memset(&device, 0, sizeof(device));
+    device.present = true;
     for (int round = 0; round < 3; round++) {
         CHECK(cl_audio_start(&a));
         CHECK(cl_audio_start(&a));
@@ -444,8 +575,9 @@ static void test_thread(void) {
             og_sleep_ms(1);
         }
         cl_audio_stop(&a);
-        CHECK(!a.mixer);
+        CHECK(!a.mixer && !device.open && device.opened == round + 1);
     }
+    CHECK(device.frames > 48000 / 4);
     og_free(sounds[CL_SND_STEP].samples);
 }
 
@@ -456,7 +588,12 @@ int main(void) {
     test_transition();
     test_street();
     test_mixer();
+    device_lock = og_mutex_create();
+    CHECK(device_lock != NULL);
+    if (!device_lock) return 1;
+    test_device();
     test_thread();
+    og_mutex_destroy(device_lock);
     CHECK(og_mem_stats().current == 0);
     printf("sound tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

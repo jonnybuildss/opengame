@@ -8,7 +8,8 @@ OpenGame is a modular C17 application. Public interfaces are in `include/og/`; i
 | `platform` | Windows, Linux, and macOS windows, input, audio, files, sockets, threads, timing, randomness, and HTTP |
 | `world`, `procedural` | Seeded terrain, regions, procedural objects, persistent modifications |
 | `physics`, `entities` | Character movement, collision, ray casting, data-oriented entities |
-| `rendering`, `audio`, `input`, `ui` | Software 3D rendering, streaming, audio mixing, settings, native interface |
+| `rendering`, `input`, `ui` | Software 3D rendering, streaming, settings, native interface |
+| `audio` | Synthesized music, radio stations, engines and city sounds, mixed on a separate thread. See [sound](sound.md) |
 | `security`, `identity` | Cryptographic identities, signatures, encrypted identity backups |
 | `persistence` | Checkpoints, journals, recovery, import and export |
 | `networking`, `distributed` | Encrypted multiplayer, shared simulation sessions, regional authority, worker tasks |
