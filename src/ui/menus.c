@@ -284,20 +284,11 @@ static void resources_menu(App *a) {
 
 /* Tells the host whether friends in other homes can join, and what helps if they cannot. */
 static void internet_status(App *a) {
-    char buf[64];
-    OgRouterState state = og_session_internet(a->session, NULL);
-    if (state == OG_ROUTER_OFF) return;
-    if (state == OG_ROUTER_ASKING) ui_label(a, "Asking your router to let friends on the internet in...");
-    else if (state == OG_ROUTER_OPEN) ui_label(a, "Friends can join over the internet.");
-    else if (a->settings.relay_address[0] || a->opt.relay[0])
-        ui_label(a, "Friends on the internet can join through the relay.");
-    else if (state == OG_ROUTER_SHARED)
-        ui_label(a, "Your router has no internet address of its own, so friends on the internet need a relay.");
-    else {
-        ui_label(a, "Your router does not let friends on the internet in. Turn on UPnP in the router, or forward "
-                    "this port to this computer and enter your internet address in the network settings:");
-        ui_label(a, F("UDP %d", a->opt.has_port ? a->opt.port : a->settings.port));
-    }
+    char buf[32];
+    int forward;
+    const char *text = app_internet_text(a, &forward);
+    if (text[0]) ui_label(a, text);
+    if (forward) ui_label(a, F("UDP %d", forward));
 }
 
 static void create_invitation(App *a) {

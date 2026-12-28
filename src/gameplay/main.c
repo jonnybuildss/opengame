@@ -330,6 +330,7 @@ static int game_main(int argc, char **argv) {
                 }
                 if (steps == 30) a->accumulator = 0;
                 og_session_update(a->session, dt);
+                if (a->opt.headless) app_report_internet(a);
                 app_sync_identity(a);
                 poll_messages(a);
                 if (a->session && !a->player_ready) app_tick(a, 0);
