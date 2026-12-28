@@ -124,6 +124,13 @@ static int game_main(int argc, char **argv) {
     if (a->opt.data_dir[0]) {
         if (!og_copy(a->data_dir, sizeof(a->data_dir), a->opt.data_dir)) goto fail;
     } else if (!og_data_dir(a->data_dir, sizeof(a->data_dir))) goto fail;
+    else if (strcmp(OG_NETWORK_NAME, "opengame")) {
+        /* Forks keep their saves and settings apart from official OpenGame. */
+        char base[CL_PATH];
+        og_copy(base, sizeof(base), a->data_dir);
+        int n = snprintf(a->data_dir, sizeof(a->data_dir), "%s-%s", base, OG_NETWORK_NAME);
+        if (n < 0 || (size_t)n >= sizeof(a->data_dir)) goto fail;
+    }
 
     if (!og_mkdirs(a->data_dir)) {
         report_error("Could not create data directory: %s\n", a->data_dir);
@@ -193,6 +200,7 @@ static int game_main(int argc, char **argv) {
         goto cleanup;
     }
 
+    app_init_compat(a);
     og_path(a->assets.live_dir, sizeof(a->assets.live_dir), a->data_dir, "live");
     {
         char paths[3][CL_PATH];
@@ -202,6 +210,7 @@ static int game_main(int argc, char **argv) {
             if (r && active_release(a, r)) {
                 og_copy(a->managed_config, sizeof(a->managed_config), r->config);
                 og_copy(a->managed_version, sizeof(a->managed_version), r->version);
+                og_copy(a->managed_id, sizeof(a->managed_id), r->id);
             }
             og_free(r);
         }
@@ -217,6 +226,7 @@ static int game_main(int argc, char **argv) {
         report_error("Could not initialize game assets.\n");
         goto fail;
     }
+    app_attach_asset_check(a);
     cl_audio_init(&a->audio, a->assets.sounds);
     og_path(a->transfer_path, sizeof(a->transfer_path), a->data_dir, "world-export.ogworld");
     og_path(a->identity_file, sizeof(a->identity_file), a->data_dir, "identity-backup.ogidentity");
@@ -251,13 +261,16 @@ static int game_main(int argc, char **argv) {
     app_refresh_worlds(a);
 
     bool started = true;
-    if (a->opt.create[0]) {
+    if (a->opt.resume) {
+        if (!app_resume_session(a)) app_notice(a, "Could not rejoin the previous world after restarting.");
+    } else if (a->opt.create[0]) {
         uint64_t seed = 0;
         started = cl_parse_seed(a->opt.seed, &seed) && app_create(a, a->opt.create, seed);
     } else if (a->opt.load[0]) started = app_load(a, a->opt.load);
     else if (a->opt.join[0]) {
         started = a->opt.join_public ? app_join_public(a, a->opt.join) : app_join(a, a->opt.join);
     }
+    if (!started && a->restart_requested) goto cleanup;
     if (!started) {
         report_error("Could not open the selected world.\n");
         goto fail;
@@ -318,6 +331,7 @@ static int game_main(int argc, char **argv) {
                 og_update_status(a->updater, &a->update);
                 cl_peer_bridge_poll();
             }
+            app_compat_poll(a);
 
             if (a->screen == SCR_MULTIPLAYER && !a->session) {
                 if (!a->discovery) a->discovery = og_discovery_open();
@@ -435,6 +449,7 @@ cleanup:
             result = 1;
         }
     }
+    app_free_compat(a);
     og_wipe(&a->identity, sizeof(a->identity));
     og_wipe(&a->pending_identity, sizeof(a->pending_identity));
     og_wipe(a->passphrase, sizeof(a->passphrase));

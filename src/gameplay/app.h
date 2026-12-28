@@ -39,6 +39,7 @@ typedef struct {
     char preview[24];
     float hour;
     bool has_hour;
+    bool resume;
 } AppOptions;
 
 #define UI_MAX_WIDGETS 160
@@ -165,7 +166,33 @@ typedef struct {
     OgDiscovered discovered[OG_MAX_DISCOVERED];
     size_t discovered_count;
     CityGame city;
+
+    OgLocalRelease local;
+    OgSessionCompat compat;
+    uint8_t policy_raw[OG_POLICY_MAX_BYTES];
+    size_t policy_len;
+    OgSecurityPolicy policy;
+    char managed_id[64];
+    char rejected_managed[64];
+    char upgrade_answered[32];
+    char auto_installed[32];
+    bool resume_restart;
+    bool upgrade_consented;
+    char join_address[512];
+    bool join_was_public;
 } App;
+
+void app_init_compat(App *a);
+void app_attach_asset_check(App *a);
+void app_free_compat(App *a);
+void app_compat_poll(App *a);
+bool app_install_update(App *a);
+bool app_rollback(App *a);
+bool app_coordinate_upgrade(App *a);
+bool app_resume_session(App *a);
+bool app_select_release_for_save(App *a, const char *world, uint32_t format);
+bool app_select_release_for_peer(App *a);
+void app_store_policy(App *a);
 
 /* City gameplay, ambient simulation and interfaces. */
 void city_reset(App *a);

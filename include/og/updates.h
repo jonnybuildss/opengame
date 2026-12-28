@@ -80,6 +80,7 @@ bool og_update_get_chunk(OgUpdater *u, const uint8_t hash[32], uint8_t *out, siz
  * Bandwidth values in OgUpdateConfig are KiB/s (1024 bytes/s); zero means
  * unlimited. Peer sharing is disabled by default. */
 #define OG_UPDATE_OFFICIAL_URL "https://api.github.com/repos/jonnybuildss/opengame/releases/latest"
+const char *og_update_default_source(void);
 #define OG_UPDATE_MANIFEST_MAX (256 * 1024)
 #define OG_UPDATE_PATH_MAX 160
 
@@ -119,6 +120,12 @@ typedef struct {
     uint64_t total_size;
     uint32_t file_count;
     OgReleaseFile files[OG_UPDATE_MAX_FILES];
+    /* Format 2 metadata. An empty network name selects the legacy format 1. */
+    char network[48];
+    uint32_t security_level;
+    uint32_t min_security_level;
+    uint32_t content_min;
+    uint32_t save_write_min; /* oldest save format this release can write */
 } OgReleaseManifest;
 
 typedef struct {
@@ -134,6 +141,12 @@ typedef struct {
     uint32_t save_read_min, save_read_max, save_write;
     uint8_t migration;
     bool security_update;
+    uint32_t security_level;
+    uint32_t min_security_level;
+    uint32_t content_min;
+    uint32_t save_write_min;
+    char id[64];
+    uint8_t hash[32];
 } OgUpdateRelease;
 
 /* Verify the signature first, then decode and validate. out must be freed with
@@ -149,6 +162,9 @@ bool og_update_path_safe(const char *path);
  * Fails if no trusted key is available. */
 bool og_update_active_release(const char *install_dir, const uint8_t *public_key,
                               OgUpdateRelease *out);
+
+/* Describe the verified staged update and whether installing it needs a restart. */
+bool og_update_staged_release(OgUpdater *u, OgUpdateRelease *out, bool *restart_required);
 
 /* Create a managed installation from a local payload directory. Refuses to
  * replace an existing managed installation. */

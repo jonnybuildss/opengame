@@ -60,6 +60,11 @@ bool detect_installation(App *a, char *exe, size_t cap) {
     bool managed = false;
     if (have_exe && inside_directory(exe, a->install_dir))
         managed = active_release(a, r);
+    else if (have_exe && !a->opt.install_dir[0] && active_release(a, r)) {
+        /* A standalone launcher follows updates it previously installed. */
+        managed = og_release_version_cmp(r->version, OG_VERSION) >= 0 ||
+                  (r->previous_version[0] && og_release_version_cmp(r->previous_version, OG_VERSION) >= 0);
+    }
     if (!managed && have_exe && !a->opt.install_dir[0]) {
         char parent[CL_PATH];
         og_copy(parent, sizeof(parent), exe);
@@ -87,7 +92,8 @@ bool spawn_managed(App *a, const char *exe, int argc, char **argv, bool restart)
         }
     } else {
         args[n++] = "--data-dir"; args[n++] = data_copy;
-        if (a->restart_world[0]) {
+        if (a->resume_restart) args[n++] = "--resume";
+        else if (a->restart_world[0]) {
             args[n++] = "--load"; args[n++] = a->restart_world;
             if (a->restart_host) args[n++] = "--host";
         }
@@ -110,14 +116,36 @@ bool app_restart_updated(App *a) {
         app_notice(a, "No verified active version is available for restart.");
         return false;
     }
-    if (a->session && a->joined) {
-        app_notice(a, "Leave the multiplayer world before restarting.");
-        return false;
+    if (a->session) {
+        OgSessionStats st;
+        og_session_stats(a->session, &st);
+        bool multiplayer = a->joined || a->hosting || st.connected_peers > 0;
+        a->restart_world[0] = 0;
+        a->restart_host = false;
+        if (multiplayer && st.ready) {
+            OgResume resume;
+            if (!app_save(a)) return false;
+            if (!og_session_prepare_restart(a->session, &resume)) {
+                app_notice(a, "Could not prepare this multiplayer world for restart.");
+                return false;
+            }
+            og_copy(resume.world, sizeof(resume.world), a->current_world);
+            a->resume_restart = og_resume_write(a->data_dir, &resume);
+            app_store_policy(a);
+            app_sync_identity(a);
+            cl_stream_clear(&a->stream, a->session);
+            cl_peer_bridge_detach();
+            og_session_destroy(a->session);
+            a->session = NULL;
+            a->persistence_handle = NULL;
+            a->have_persistence = false;
+            a->hosting = a->joined = false;
+            a->current_world[0] = 0;
+        } else {
+            if (!a->joined) og_copy(a->restart_world, sizeof(a->restart_world), a->current_world);
+            if (!app_close_world(a)) return false;
+        }
     }
-    a->restart_world[0] = 0;
-    a->restart_host = a->hosting;
-    if (a->session) og_copy(a->restart_world, sizeof(a->restart_world), a->current_world);
-    if (!app_close_world(a)) return false;
     a->restart_requested = true;
     a->quit = true;
     return true;
@@ -162,6 +190,18 @@ void load_config_layer(App *a, int layer, const char *path) {
     uint64_t f = file_fingerprint(path);
     a->config_fingerprints[layer] = f;
     if (!f) return;
+    if (layer == 0 && a->compat.network.signed_releases) {
+        uint8_t *data = NULL;
+        size_t len = 0;
+        bool verified = a->managed_id[0] && og_file_read(path, &data, &len, 65536) &&
+                        og_installed_verify_file(a->install_dir, &a->compat.network, a->managed_id,
+                                                 "config/client.cfg", data, len);
+        og_free(data);
+        if (!verified) {
+            app_notice(a, "Managed configuration failed release verification.");
+            return;
+        }
+    }
     char error[160];
     if (!cl_settings_load(&a->settings, path, error, sizeof(error)))
         app_notice(a, "Configuration rejected (%.80s): %.90s", path, error);
@@ -172,11 +212,19 @@ void app_reload(App *a, bool force) {
     OgUpdateRelease *r = (OgUpdateRelease *)og_alloc(sizeof(*r));
     if (r) {
         if (a->use_managed && active_release(a, r)) {
-            if (strcmp(a->assets.managed_dir, r->assets) ||
-                strcmp(a->managed_config, r->config)) {
-                if (og_copy(a->assets.managed_dir, sizeof(a->assets.managed_dir), r->assets) &&
-                    og_copy(a->managed_config, sizeof(a->managed_config), r->config)) {
+            if ((strcmp(a->assets.managed_dir, r->assets) ||
+                 strcmp(a->managed_config, r->config)) && strcmp(a->rejected_managed, r->id)) {
+                /* Hot-reload only content this running executable can use. */
+                bool usable = r->content_min <= OG_CONTENT_VERSION && r->content_version >= OG_CONTENT_MIN;
+                if (usable && a->managed_id[0] && a->compat.network.signed_releases &&
+                    !og_installed_same_runtime(a->install_dir, &a->compat.network, a->managed_id, r->id))
+                    usable = false;
+                if (!usable) {
+                    og_copy(a->rejected_managed, sizeof(a->rejected_managed), r->id);
+                } else if (og_copy(a->assets.managed_dir, sizeof(a->assets.managed_dir), r->assets) &&
+                           og_copy(a->managed_config, sizeof(a->managed_config), r->config)) {
                     og_copy(a->managed_version, sizeof(a->managed_version), r->version);
+                    og_copy(a->managed_id, sizeof(a->managed_id), r->id);
                     managed_changed = true;
                 }
             }
@@ -313,8 +361,15 @@ void poll_messages(App *a) {
     }
     if (og_session_incompatible(a->session) && !a->incompatible_reported) {
         a->incompatible_reported = true;
+        OgCompatResult why = og_session_compat_result(a->session);
+        if (why == OG_COMPAT_NETWORK || why == OG_COMPAT_SIGNATURE || why == OG_COMPAT_UNSIGNED) {
+            app_notice(a, "%s.", og_compat_message(why));
+            return;
+        }
+        if (app_select_release_for_peer(a)) return;
         app_update_check(a, true);
-        app_notice(a, "Incompatible multiplayer version. Checking for updates.");
+        app_notice(a, "%s. Checking for updates.",
+                   why ? og_compat_message(why) : "Incompatible multiplayer version");
     }
 }
 

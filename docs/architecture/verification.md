@@ -4,6 +4,16 @@ The initial implementation was built on Windows x86-64 with Clang 23.1.8 and CMa
 
 A graphical Windows session verified creating a world, moving, jumping, collecting resources, placing and removing blocks, saving, loading, changing settings, hosting, and exiting. Two separate headless processes connected using an invitation, and the remaining player became coordinator after the host exited.
 
+## Compatibility verification
+
+`test_compat` covers network separation between official and fork networks,
+rejection of unsigned, forged, insecure, revoked, and incompatible releases,
+play between different release versions, security policy forwarding,
+coordinated upgrades, host migration across a restart, save conversion for
+rollback, and selection among installed releases. Two separate processes of a
+signed build also connected to each other, and a build without its manifest
+was limited to single-player.
+
 ## Benchmark
 
 Run with `og_client_bench --iterations 30` from a Release build.

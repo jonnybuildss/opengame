@@ -162,6 +162,11 @@ static void session_config(App *a, OgSessionConfig *c, const char *relative) {
     c->use_relay = false;
     const char *relay = a->opt.relay[0] ? a->opt.relay : a->settings.relay_address;
     if (relay[0] && og_addr_parse(relay, OG_DEFAULT_PORT, &c->relay)) c->use_relay = true;
+    if (a->compat.network.name[0]) {
+        a->compat.policy = a->policy_raw;
+        a->compat.policy_len = a->policy_len;
+        c->compat = &a->compat;
+    }
 }
 
 static OgContribution contribution(const ClSettings *s) {
@@ -363,6 +368,7 @@ static bool store_new_world(App *a, OgWorld *w) {
         app_notice(a, "Could not create world storage; check the disk budget.");
         return false;
     }
+    if (a->compat.network.name[0]) og_binding_claim(path, &a->compat.network, &a->compat.release, NULL);
     OgSession *s = og_session_create(w, p, &a->identity, &c);
     if (!s) {
         og_persistence_close(p);
@@ -411,6 +417,20 @@ bool app_load(App *a, const char *which) {
     char relative[96], path[CL_PATH];
     og_copy(relative, sizeof(relative), a->worlds[found].dir);
     if (!world_path(a, relative, path)) return false;
+    if (a->compat.network.name[0]) {
+        OgWorldBinding b;
+        int bound = og_binding_read(path, &b);
+        if (bound < 0 || (bound > 0 && !og_equal(b.network, a->compat.network.id, 32))) {
+            app_notice(a, "This world belongs to a different multiplayer network.");
+            return false;
+        }
+    }
+    uint16_t format = og_persistence_format(path);
+    if (format > OG_SAVE_READ_MAX) {
+        if (app_select_release_for_save(a, relative, format)) return false;
+        app_notice(a, "This world was saved by a newer version of OpenGame.");
+        return false;
+    }
     OgSessionConfig c;
     session_config(a, &c, relative);
     OgWorld *w = new_world();
@@ -422,6 +442,7 @@ bool app_load(App *a, const char *which) {
         app_notice(a, "Could not load world. The save may be damaged or inaccessible.");
         return false;
     }
+    if (a->compat.network.name[0]) og_binding_claim(path, &a->compat.network, &a->compat.release, NULL);
     OgPersistenceStats ps;
     og_persistence_stats(p, &ps);
     OgSession *s = og_session_create(w, p, &a->identity, &c);
@@ -444,6 +465,10 @@ static bool join_common(App *a, const char *address, bool public_world) {
     /* If a previous connection reported incompatibility, check for an update
      * before attempting another connection. */
     if (a->incompatible_reported && !a->opt.no_updates) app_update_check(a, true);
+    if (a->compat.network.signed_releases && !a->local.verified) {
+        app_notice(a, "Multiplayer is unavailable: %.140s", a->local.error);
+        return false;
+    }
 
     uint8_t hash[32];
     char hex[33], relative[96], path[CL_PATH];
@@ -465,8 +490,42 @@ static bool join_common(App *a, const char *address, bool public_world) {
         return false;
     }
     attach_session(a, s, NULL, relative, true);
+    if (!og_copy(a->join_address, sizeof(a->join_address), address)) a->join_address[0] = 0;
+    a->join_was_public = public_world;
     og_wipe(hash, sizeof(hash));
     return true;
+}
+
+bool app_resume_session(App *a) {
+    OgResume r;
+    if (a->session || !og_resume_take(a->data_dir, &r)) return false;
+    bool ok = false;
+    if (r.retry) {
+        ok = join_common(a, r.invitation, r.retry == 2);
+    } else if (r.hosting || og_is_zero(r.host_key, 32)) {
+        ok = app_load(a, r.world);
+        if (ok && r.hosting) ok = app_host(a);
+    } else {
+        char path[CL_PATH];
+        bool safe = (!strncmp(r.world, "worlds/", 7) || !strncmp(r.world, "replicas/", 9)) &&
+                    !strstr(r.world, "..") && !strchr(r.world, '\\');
+        if (safe && world_path(a, r.world, path)) {
+            OgSessionConfig c;
+            session_config(a, &c, r.world);
+            OgSession *s = NULL;
+            for (int i = 0; i < 20 && !s; i++) {
+                s = og_session_resume(&r, &a->identity, path, &c);
+                if (!s) og_sleep_ms(100);
+            }
+            if (s) {
+                attach_session(a, s, NULL, r.world, true);
+                ok = true;
+            }
+        }
+    }
+    og_wipe(&r, sizeof(r));
+    if (ok) app_notice(a, "Rejoined the world after restarting.");
+    return ok;
 }
 
 bool app_join(App *a, const char *invitation) { return join_common(a, invitation, false); }
@@ -475,6 +534,10 @@ bool app_join_public(App *a, const char *address) { return join_common(a, addres
 bool app_host(App *a) {
     if (!a->session) return false;
     if (a->hosting) return true;
+    if (a->compat.network.signed_releases && !a->local.verified) {
+        app_notice(a, "Multiplayer is unavailable: %.140s", a->local.error);
+        return false;
+    }
     uint16_t port = (uint16_t)(a->opt.has_port ? a->opt.port : a->settings.port);
     if (!og_session_host(a->session, port)) {
         app_notice(a, "Could not host world: %.140s", og_session_status(a->session));
@@ -551,6 +614,7 @@ bool app_close_world(App *a) {
     if (a->joined && stats.coordinator && contribution && !contribution->contribute_storage && stats.replicas == 0)
         app_notice(a, "Closed a world that was only in memory. No connected player had enabled storage contribution.");
     app_sync_identity(a);
+    app_store_policy(a);
     cl_stream_clear(&a->stream, a->session);
     cl_peer_bridge_detach();
     og_session_destroy(a->session);
@@ -559,6 +623,9 @@ bool app_close_world(App *a) {
     a->have_persistence = false;
     a->hosting = a->joined = false;
     a->current_world[0] = 0;
+    a->upgrade_answered[0] = 0;
+    a->upgrade_consented = false;
+    og_wipe(a->join_address, sizeof(a->join_address));
     reset_player(a);
     a->audio.ambient_enabled = false;
     app_screen(a, SCR_MAIN);

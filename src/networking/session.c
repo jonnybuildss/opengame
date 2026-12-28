@@ -117,6 +117,13 @@ static OgSession *allocate_session(const OgIdentity *identity, const OgSessionCo
     if (!s->config.tick_rate) s->config.tick_rate = 30;
     s->config.tick_rate = OG_CLAMP(s->config.tick_rate, 1u, 120u);
     if (!s->config.disk_limit) s->config.disk_limit = 256ull * 1024 * 1024;
+    if (!compat_session_init(s)) {
+        compat_session_free(s);
+        og_world_delete(s->world); og_world_delete(s->replicated); og_world_delete(s->conflict);
+        og_wipe(s, sizeof(*s));
+        og_free(s);
+        return NULL;
+    }
     og_contribution_defaults(&s->contribution);
     bucket_init(&s->incoming, 4000, 8000);
     bucket_init(&s->handshake_rate, 20, 40);
@@ -176,6 +183,22 @@ OgSession *og_session_create(const OgWorld *world, OgPersistence *persistence,
             s->movement_dirty = true;
         }
     }
+    if (world->content_version >= s->release.content_min && world->content_version <= s->release.content_max)
+        s->content = world->content_version;
+    if (persistence) {
+        OgWorldBinding binding;
+        int bound = og_binding_read(og_persistence_directory(persistence), &binding);
+        if (bound < 0 || (bound > 0 && (!og_equal(binding.network, s->network.id, 32) ||
+                                        binding.content_version < s->release.content_min ||
+                                        binding.content_version > s->release.content_max))) {
+            compat_session_free(s);
+            og_world_delete(s->world); og_world_delete(s->replicated); og_world_delete(s->conflict);
+            og_wipe(s, sizeof(*s));
+            og_free(s);
+            return NULL;
+        }
+        if (bound > 0) s->content = binding.content_version;
+    }
     s->persistence = persistence;
     s->coordinator = true;
     s->ready = true;
@@ -201,6 +224,7 @@ OgSession *og_session_create(const OgWorld *world, OgPersistence *persistence,
     init_players(s);
     if (s->world->epoch != s->replicated->epoch) {
         if (!commit_world(s, (const uint8_t *)"resume", 6)) {
+            compat_session_free(s);
             og_world_delete(s->world); og_world_delete(s->replicated); og_world_delete(s->conflict);
             og_wipe(s, sizeof(*s));
             og_free(s);
@@ -307,14 +331,15 @@ fail:
     return false;
 }
 
-OgSession *og_session_join(const char *invitation, const OgIdentity *identity,
-                           const char *replica_directory, const OgSessionConfig *config) {
-    JoinInfo j;
-    if (!decode_join(invitation, &j)) return NULL;
+static OgSession *join_info(JoinInfo *info, const OgIdentity *identity,
+                            const char *replica_directory, const OgSessionConfig *config) {
+    JoinInfo j = *info;
+    og_wipe(info, sizeof(*info));
     OgSession *s = allocate_session(identity, config);
     if (!s) { og_wipe(&j, sizeof(j)); return NULL; }
     if (replica_directory && replica_directory[0] &&
         !og_copy(s->directory, sizeof(s->directory), replica_directory)) {
+        compat_session_free(s);
         og_world_delete(s->world); og_world_delete(s->replicated); og_world_delete(s->conflict);
         og_free(s);
         og_wipe(&j, sizeof(j));
@@ -351,6 +376,31 @@ OgSession *og_session_join(const char *invitation, const OgIdentity *identity,
     return s;
 }
 
+OgSession *og_session_join(const char *invitation, const OgIdentity *identity,
+                           const char *replica_directory, const OgSessionConfig *config) {
+    JoinInfo j;
+    if (!decode_join(invitation, &j)) return NULL;
+    return join_info(&j, identity, replica_directory, config);
+}
+
+OgSession *og_session_resume(const OgResume *resume, const OgIdentity *identity,
+                             const char *replica_directory, const OgSessionConfig *config) {
+    JoinInfo j;
+    memset(&j, 0, sizeof(j));
+    if (!resume || resume->hosting || og_is_zero(resume->host_key, 32) ||
+        og_is_zero(resume->world_id, 16) ||
+        !og_addr_parse(resume->invitation, OG_DEFAULT_PORT, &j.addr) || !j.addr.port) return NULL;
+    memcpy(j.host, resume->host_key, 32);
+    memcpy(j.world, resume->world_id, 16);
+    j.pinned = true;
+    OgSessionConfig cfg;
+    if (config) cfg = *config;
+    else og_session_config_defaults(&cfg);
+    if (resume->port) cfg.port = resume->port;
+    cfg.discovery = resume->lan;
+    return join_info(&j, identity, replica_directory, &cfg);
+}
+
 OgSession *og_session_join_public(const char *address, const OgIdentity *identity,
                                   const char *replica_directory, const OgSessionConfig *config) {
     OgAddr a;
@@ -366,6 +416,11 @@ bool og_discovered_address(const OgDiscovered *world, char *out, size_t cap) {
 
 bool og_session_host(OgSession *s, uint16_t port) {
     if (!s || !s->coordinator || !s->ready) return false;
+    if (!s->multiplayer_allowed) {
+        session_status(s, "Multiplayer is unavailable: %s", og_compat_message(s->compat_result));
+        return false;
+    }
+    if (s->persistence && !compat_bind_world(s, og_persistence_directory(s->persistence))) return false;
     if (s->socket) {
         if (port && og_udp_port(s->socket) != port) {
             session_status(s, "Session already uses another network port");
@@ -560,6 +615,7 @@ static void refresh_online(OgSession *s, int member) {
 void session_disconnected(OgSession *s, Conn *c) {
     if (s->destroying) return;
     tasks_disconnect(s, c);
+    compat_disconnected(s, c);
     bool was_admitted = c->admitted;
     c->admitted = false;
 
@@ -1340,6 +1396,8 @@ void session_receive(OgSession *s, Conn *c, const uint8_t *data, size_t len, boo
         return;
     }
 
+    if (compat_receive(s, c, type, &r, reliable)) return;
+
     if (type == M_UPDATE_REQUEST || type == M_UPDATE_RESPONSE) {
         if (reliable && (c->admitted || c->purpose == PURPOSE_UPDATE))
             updates_receive(s, c, type, &r);
@@ -1806,6 +1864,7 @@ void og_session_update(OgSession *s, double dt) {
     session_pending_update(s);
     tasks_update(s);
     updates_poll(s);
+    compat_update(s);
 
     if (s->coordinator && s->socket) {
         if (now - s->last_heartbeat >= 0.5) {
@@ -2185,6 +2244,7 @@ void og_session_destroy(OgSession *s) {
 
     s->destroying = true;
     updates_detach_session(s);
+    compat_session_free(s);
     tasks_destroy(s);
     net_close(s);
     og_relay_close(s->member_relay);

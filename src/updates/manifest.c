@@ -178,6 +178,19 @@ static bool terminated(const char *s, size_t cap) {
     return memchr(s, 0, cap) != NULL;
 }
 
+bool up_network_valid(const char *name) {
+    if (!name) return false;
+    size_t n = 0;
+    while (n < 48 && name[n]) {
+        char c = name[n];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                  (n > 0 && (c == '.' || c == '_' || c == '-'));
+        if (!ok) return false;
+        n++;
+    }
+    return n > 0 && n < 48;
+}
+
 bool up_manifest_validate(const OgReleaseManifest *m) {
     if (!m || !terminated(m->version, sizeof(m->version)) ||
         !terminated(m->platform, sizeof(m->platform)) ||
@@ -192,6 +205,14 @@ bool up_manifest_validate(const OgReleaseManifest *m) {
         m->save_write < m->save_read_min || m->save_write > m->save_read_max)
         return false;
     if (m->migration != OG_MIGRATION_NONE && m->migration != OG_MIGRATION_BACKUP) return false;
+    if (!terminated(m->network, sizeof(m->network))) return false;
+    if (m->network[0]) {
+        if (!up_network_valid(m->network) || !m->security_level || !m->min_security_level ||
+            m->min_security_level > m->security_level ||
+            !m->content_min || m->content_min > m->content_version ||
+            m->save_write_min < m->save_read_min || m->save_write_min > m->save_write)
+            return false;
+    }
     if (!m->file_count || m->file_count > OG_UPDATE_MAX_FILES) return false;
 
     uint64_t total = 0;
@@ -239,7 +260,7 @@ bool og_update_manifest_sign(const OgReleaseManifest *m, const OgIdentity *key,
     OgWriter w;
     og_writer_init(&w, OG_UPDATE_MANIFEST_MAX);
     og_put(&w, "OGREL001", 8);
-    og_put_u16(&w, 1); /* format version */
+    og_put_u16(&w, m->network[0] ? 2 : 1); /* format version */
     og_put_u8(&w, 1);  /* BLAKE2b-256 */
     og_put_u32(&w, OG_UPDATE_CHUNK);
     og_put_str(&w, m->version);
@@ -266,6 +287,13 @@ bool og_update_manifest_sign(const OgReleaseManifest *m, const OgIdentity *key,
         og_put(&w, f->hash, 32);
         og_put_u32(&w, f->chunk_count);
         og_put(&w, f->chunks, (size_t)f->chunk_count * 32);
+    }
+    if (m->network[0]) {
+        og_put_str(&w, m->network);
+        og_put_u32(&w, m->security_level);
+        og_put_u32(&w, m->min_security_level);
+        og_put_u32(&w, m->content_min);
+        og_put_u32(&w, m->save_write_min);
     }
     uint8_t sig[64];
     if (w.ok) {
@@ -298,7 +326,7 @@ bool og_update_manifest_decode(const void *data, size_t len, const uint8_t publi
     uint16_t format = og_get_u16(&r);
     uint8_t algorithm = og_get_u8(&r);
     uint32_t chunk = og_get_u32(&r);
-    if (!r.ok || memcmp(magic, "OGREL001", 8) || format != 1 || algorithm != 1 ||
+    if (!r.ok || memcmp(magic, "OGREL001", 8) || (format != 1 && format != 2) || algorithm != 1 ||
         chunk != OG_UPDATE_CHUNK) goto fail;
 
     og_get_str(&r, out->version, sizeof(out->version));
@@ -342,6 +370,14 @@ bool og_update_manifest_decode(const void *data, size_t len, const uint8_t publi
         }
         out->file_count++;
     }
+    if (format == 2) {
+        og_get_str(&r, out->network, sizeof(out->network));
+        out->security_level = og_get_u32(&r);
+        out->min_security_level = og_get_u32(&r);
+        out->content_min = og_get_u32(&r);
+        out->save_write_min = og_get_u32(&r);
+        if (!out->network[0]) goto fail;
+    }
     if (!og_reader_done(&r) || !up_manifest_validate(out)) goto fail;
     return true;
 fail:
@@ -378,7 +414,23 @@ void up_baseline(OgReleaseManifest *m) {
     m->protocol_max = m->upgrade_protocol_max = OG_PROTOCOL_MAX;
     m->content_version = OG_CONTENT_VERSION;
     m->save_read_min = 1;
-    m->save_read_max = m->save_write = OG_SAVE_VERSION;
+    m->save_read_max = OG_SAVE_READ_MAX;
+    m->save_write = OG_SAVE_VERSION;
+    og_copy(m->network, sizeof(m->network), OG_NETWORK_NAME);
+    m->security_level = OG_SECURITY_LEVEL;
+    m->min_security_level = OG_MIN_SECURITY_LEVEL;
+    m->content_min = OG_CONTENT_MIN;
+    m->save_write_min = OG_SAVE_VERSION;
+}
+
+uint32_t up_security_level(const OgReleaseManifest *m) {
+    return m->network[0] ? m->security_level : 1;
+}
+uint32_t up_content_min(const OgReleaseManifest *m) {
+    return m->network[0] ? m->content_min : m->content_version;
+}
+uint32_t up_save_write_min(const OgReleaseManifest *m) {
+    return m->network[0] ? m->save_write_min : m->save_write;
 }
 
 static bool overlap(uint16_t amin, uint16_t amax, uint16_t bmin, uint16_t bmax) {
@@ -387,8 +439,18 @@ static bool overlap(uint16_t amin, uint16_t amax, uint16_t bmin, uint16_t bmax) 
 
 bool up_compatible(const OgReleaseManifest *base, const OgReleaseManifest *next, bool rollback) {
     if (strcmp(next->platform, og_platform_name())) return false;
-    if (base->save_write < next->save_read_min || base->save_write > next->save_read_max)
+    if (next->network[0] && strcmp(next->network, OG_NETWORK_NAME)) return false;
+    if (base->network[0] && next->network[0] && strcmp(base->network, next->network)) return false;
+    if (rollback) {
+        /* Rollback may rewrite saves into an older format that the current
+         * release can still write, preserving world progress. */
+        uint32_t floor_write = up_save_write_min(base);
+        if (base->save_write < next->save_read_min) return false;
+        if (base->save_write > next->save_read_max && floor_write > next->save_read_max) return false;
+        if (base->network[0] && up_security_level(next) < base->min_security_level) return false;
+    } else if (base->save_write < next->save_read_min || base->save_write > next->save_read_max) {
         return false;
+    }
     if (rollback) {
         /* The previous release declares which protocols it can communicate with.
          * Require overlap so a rollback does not silently change protocol families. */
@@ -397,6 +459,7 @@ bool up_compatible(const OgReleaseManifest *base, const OgReleaseManifest *next,
                        next->protocol_min, next->protocol_max);
     }
     if (next->save_write < base->save_write) return false;
+    if (base->network[0] && up_security_level(next) < base->min_security_level) return false;
     if (next->save_write != base->save_write && next->migration != OG_MIGRATION_BACKUP) return false;
     return overlap(base->protocol_min, base->protocol_max,
                    next->upgrade_protocol_min, next->upgrade_protocol_max);

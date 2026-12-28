@@ -148,6 +148,9 @@ typedef struct {
     char cache_dir[CL_PATH];
     char live_dir[CL_PATH];
     char managed_dir[CL_PATH];
+    /* Optional check of managed asset bytes before they are applied. */
+    bool (*verify_managed)(void *user, const char *name, const uint8_t *data, size_t len);
+    void *verify_user;
     /* Per watched file and layer: fingerprint of the last observed contents. */
     uint64_t observed[2][CL_MODEL_COUNT + CL_SND_COUNT + 1];
     bool initialized;

@@ -10,11 +10,31 @@
 #include <math.h>
 #include <limits.h>
 
-#define OG_VERSION "0.1.0"
-#define OG_PROTOCOL_MIN 2
-#define OG_PROTOCOL_MAX 2
+#ifndef OG_VERSION
+#define OG_VERSION "0.2.0"
+#endif
+/* Protocol 2 is the legacy city protocol. Protocol 3 adds network identity and
+ * release verification. Protocol 4 adds coordinated upgrades and policy gossip. */
+#define OG_PROTOCOL_LEGACY 2
+#define OG_PROTOCOL_NETWORK 3
+#define OG_PROTOCOL_UPGRADE 4
+#define OG_PROTOCOL_MIN OG_PROTOCOL_LEGACY
+#define OG_PROTOCOL_MAX OG_PROTOCOL_UPGRADE
+#define OG_CONTENT_MIN 2
 #define OG_CONTENT_VERSION 2
+/* Default save format written to disk. Newer extensible formats can be read. */
 #define OG_SAVE_VERSION 3
+#define OG_SAVE_EXTENDED 4
+#define OG_SAVE_READ_MAX OG_SAVE_EXTENDED
+#define OG_SECURITY_LEVEL 2
+#define OG_MIN_SECURITY_LEVEL 1
+
+#ifndef OG_NETWORK_NAME
+#define OG_NETWORK_NAME "opengame"
+#endif
+#ifndef OG_UPDATE_URL
+#define OG_UPDATE_URL ""
+#endif
 
 #define OG_ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 #define OG_MIN(a, b) ((a) < (b) ? (a) : (b))

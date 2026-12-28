@@ -7,12 +7,20 @@
 | 2 | Authenticated multiplayer, movement and edit replication, invitations, reconnection | Initial development |
 | 3 | Bounded distributed procedural generation and verification | Initial development |
 | 4 | Replicated persistence, regional authority, host migration | Initial development |
-| 5 | Signed updates, background downloads, rollback, asset hot-reloading | Initial development |
+| 5 | Signed updates, background downloads, rollback, asset hot-reloading, network separation, cross-version compatibility, and coordinated upgrades | Initial development |
 | 6 | Vehicles, buildings, NPCs and social systems implemented for the city; further expansion and community worlds | Implemented foundation; further community work |
 | 7 | Optional noncustodial wallet integration on test networks | Community |
 | 8 | Large-scale testing, optimization, security review, hardware compatibility | Community |
 
 See [docs/architecture/README.md](docs/architecture/README.md) for the current implementation status and known limits.
+
+## Future compatibility and distribution work
+
+- Publish signed official releases with a pinned release key so official multiplayer uses the signed network.
+- Design a migration path for rotating the release signing key without splitting existing worlds.
+- Resume relayed multiplayer connections automatically after a restart.
+- Add new content versions behind the existing content negotiation as gameplay expands.
+- Evaluate stronger anti-cheat measures that do not require a central authority.
 
 ## Future rendering work
 

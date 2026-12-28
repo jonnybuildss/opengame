@@ -1,5 +1,6 @@
 #include "delta.h"
 #include "monocypher.h"
+#include "../updates/internal.h"
 
 #define PATH_CAP 1024
 #define DEFAULT_DISK_LIMIT (256ull * 1024 * 1024)
@@ -32,6 +33,10 @@ struct OgPersistence {
     uint64_t next_journal;
     bool needs_repair;
     bool current_bad;
+    uint16_t format;
+    uint16_t loaded_format;
+    bool future_checkpoint;
+    bool backup_pending;
 };
 
 static bool path_of(const OgPersistence *p, char out[PATH_CAP], const char *name) {
@@ -190,11 +195,11 @@ static bool unseal(const uint8_t *data, size_t len) {
     return og_equal(h, data + len - 32, 32);
 }
 
-static bool pack(const OgWorld *world, const char magic[4], OgWriter *out) {
+static bool pack_format(const OgWorld *world, const char magic[4], OgWriter *out, uint16_t format) {
     if (!og_world_validate(world)) return false;
     OgWriter raw;
     og_writer_init(&raw, OG_WORLD_BYTES);
-    if (!og_world_encode(world, &raw)) { og_writer_free(&raw); return false; }
+    if (!og_world_encode_format(world, &raw, format)) { og_writer_free(&raw); return false; }
     uint8_t *compressed = NULL;
     size_t clen = 0;
     if (!og_compress(raw.data, raw.len, &compressed, &clen)) {
@@ -215,13 +220,19 @@ static bool pack(const OgWorld *world, const char magic[4], OgWriter *out) {
     return out->ok;
 }
 
+static bool pack(const OgWorld *world, const char magic[4], OgWriter *out) {
+    return pack_format(world, magic, out, OG_SAVE_VERSION);
+}
+
 static uint16_t read_version(const uint8_t *data, size_t len, const char magic[4]) {
     if (len < 6 || memcmp(data, magic, 4)) return 0;
     return (uint16_t)(data[4] | ((uint16_t)data[5] << 8));
 }
 
-static bool unpack(OgWorld *out, const char magic[4], const uint8_t *data, size_t len, bool *legacy) {
+static bool unpack_info(OgWorld *out, const char magic[4], const uint8_t *data, size_t len,
+                        bool *legacy, uint16_t *format, bool *future) {
     uint16_t version = read_version(data, len, magic);
+    if (future) *future = version > 2;
     if (version != 1 && version != 2) return false;
     OgReader r = og_reader(data, len);
     r.pos = 6;
@@ -240,13 +251,18 @@ static bool unpack(OgWorld *out, const char magic[4], const uint8_t *data, size_
         raw = decoded;
     } else if (stored != raw_len) return false;
     og_hash(actual, raw, raw_len);
-    bool ok = og_equal(hash, actual, 32) && og_world_decode(out, raw, raw_len);
-    if (ok && legacy) {
-        uint16_t wv = raw_len >= 6 ? (uint16_t)(raw[4] | ((uint16_t)raw[5] << 8)) : 0;
-        *legacy = version == 1 || wv != OG_SAVE_VERSION;
-    }
+    bool intact = og_equal(hash, actual, 32);
+    uint16_t wv = raw_len >= 6 ? (uint16_t)(raw[4] | ((uint16_t)raw[5] << 8)) : 0;
+    if (format && intact) *format = wv;
+    bool ok = intact && out && og_world_decode(out, raw, raw_len);
+    if (intact && !ok && future) *future = og_world_is_future(raw, raw_len);
+    if (ok && legacy) *legacy = version == 1 || wv < OG_SAVE_VERSION;
     og_free(decoded);
     return ok;
+}
+
+static bool unpack(OgWorld *out, const char magic[4], const uint8_t *data, size_t len, bool *legacy) {
+    return unpack_info(out, magic, data, len, legacy, NULL, NULL);
 }
 
 static void put_ref(OgWriter *w, const SnapshotRef *r) {
@@ -340,14 +356,20 @@ static bool load_checkpoint(OgPersistence *p, const uint8_t hash[32], OgWorld *o
     if (!cp_path(p, hash, path) || !og_file_read(path, &data, &len, OBJECT_LIMIT)) return false;
     uint8_t actual[32];
     og_hash(actual, data, len);
-    bool ok = og_equal(actual, hash, 32) && unpack(out, "OGCP", data, len, legacy);
+    p->future_checkpoint = false;
+    bool ok = og_equal(actual, hash, 32) &&
+              unpack_info(out, "OGCP", data, len, legacy, &p->loaded_format, &p->future_checkpoint);
     og_free(data);
     return ok;
 }
 
 static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out, JournalState *js) {
     memset(js, 0, sizeof(*js));
-    if (!load_checkpoint(p, ref->checkpoint, out, &js->legacy)) return false;
+    p->future_checkpoint = false;
+    if (!load_checkpoint(p, ref->checkpoint, out, &js->legacy)) {
+        js->future = p->future_checkpoint;
+        return false;
+    }
     char path[PATH_CAP];
     j_path(p, ref->journal, path);
 
@@ -403,6 +425,11 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
         uint8_t h[32];
         record_hash(h, js->head, data + pos, RECORD_HEADER + n);
         if (!og_equal(h, data + pos + RECORD_HEADER + n, 32)) { js->damaged = true; break; }
+        if (n && data[pos + RECORD_HEADER] > 2) {
+            js->future = true;
+            og_free(data);
+            return false;
+        }
         if (!og_delta_apply(out, data + pos + RECORD_HEADER, n)) { js->damaged = true; break; }
         memcpy(js->head, h, 32);
         js->records++;
@@ -432,11 +459,18 @@ static bool store_checkpoint(OgPersistence *p, const OgWriter *packed,
     return true;
 }
 
-enum { CP_NORMAL, CP_REPAIR, CP_RESTORE };
+enum { CP_NORMAL, CP_REPAIR, CP_RESTORE, CP_CONVERT };
 
 static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
     double start = og_time();
     if (!p || !world || !og_world_validate(world)) return false;
+    if (p->backup_pending) {
+        if (!og_persistence_backup_files(p->dir, "pre-migration")) {
+            set_status(p, "Migration backup could not be written");
+            return false;
+        }
+        p->backup_pending = false;
+    }
     if (p->saved && p->m.generation && memcmp(p->saved->id, world->id, 16)) {
         set_status(p, "Cannot save a different world into this store");
         return false;
@@ -446,7 +480,9 @@ static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
     og_writer_init(&packed, OBJECT_LIMIT);
     og_writer_init(&journal, 128);
     bool ok = false;
-    if (!pack(world, "OGCP", &packed)) goto done;
+    uint16_t format = p->format;
+    if (mode != CP_CONVERT && world->extension_len) format = OG_SAVE_EXTENDED;
+    if (!pack_format(world, "OGCP", &packed, format)) goto done;
 
     uint8_t hash[32];
     og_hash(hash, packed.data, packed.len);
@@ -463,7 +499,7 @@ static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
     memcpy(next.current.checkpoint, hash, 32);
     next.current.journal = ++p->next_journal;
 
-    if (p->m.generation) {
+    if (p->m.generation && mode != CP_CONVERT) {
         if (mode == CP_NORMAL && !p->current_bad) {
             next.backup = p->m.current;
             next.has_backup = true;
@@ -574,6 +610,7 @@ static OgPersistence *allocate_store(const char *directory, uint64_t disk_limit)
     p->saved = og_world_new();
     if (!p->saved) { og_free(p); return NULL; }
     p->slot = -1;
+    p->format = OG_SAVE_VERSION;
     p->stats.disk_limit = disk_limit ? disk_limit : DEFAULT_DISK_LIMIT;
     return p;
 }
@@ -603,6 +640,7 @@ typedef struct {
     OgWorld *best;
     SnapshotRef ref;
     bool found;
+    bool future;
     unsigned examined;
 } OrphanScan;
 
@@ -624,6 +662,8 @@ static bool orphan_cb(void *user, const char *name, bool is_dir) {
             memcpy(s->ref.checkpoint, hash, 32);
             s->found = true;
         }
+    } else if (s->p->future_checkpoint) {
+        s->future = true;
     }
     og_world_delete(w);
     return true;
@@ -674,6 +714,7 @@ OgPersistence *og_persistence_open(const char *directory, OgWorld *out, uint64_t
     bool found = false, recovered = false, used_backup = false;
     SnapshotRef chosen;
     memset(&chosen, 0, sizeof(chosen));
+    uint16_t chosen_format = OG_SAVE_VERSION;
 
     for (int k = 0; k < 2 && !found; k++) {
         int slot = order[k];
@@ -684,6 +725,7 @@ OgPersistence *og_persistence_open(const char *directory, OgWorld *out, uint64_t
             if (load_snapshot(p, ref, loaded, &js)) {
                 found = true;
                 chosen = *ref;
+                chosen_format = p->loaded_format;
                 p->m = manifests[slot];
                 p->slot = slot;
                 used_backup = b == 1;
@@ -700,7 +742,7 @@ OgPersistence *og_persistence_open(const char *directory, OgWorld *out, uint64_t
         memset(&o, 0, sizeof(o));
         o.p = p; o.best = loaded;
         og_list_dir(p->dir, orphan_cb, &o);
-        if (!o.found) {
+        if (!o.found || o.future) {
             og_world_delete(loaded); free_store(p); return NULL;
         }
         found = true;
@@ -713,6 +755,8 @@ OgPersistence *og_persistence_open(const char *directory, OgWorld *out, uint64_t
         p->m.current = chosen;
     }
 
+    if (chosen_format == OG_SAVE_EXTENDED || loaded->extension_len || loaded->content_version)
+        p->format = OG_SAVE_EXTENDED;
     og_world_copy(p->saved, loaded);
     memcpy(p->journal_head, js.head, 32);
     p->journal_size = js.size;
@@ -727,6 +771,14 @@ OgPersistence *og_persistence_open(const char *directory, OgWorld *out, uint64_t
 
     if (recovered || js.legacy || p->m.version == 1) {
         if (js.damaged && chosen.journal) preserve_damaged_journal(p, &chosen);
+        if (!recovered && (js.legacy || p->m.version == 1) &&
+            !og_persistence_backup_files(p->dir, "pre-migration")) {
+            /* Keep the original files untouched if a backup cannot be made. */
+            p->needs_repair = true;
+            p->backup_pending = true;
+            set_status(p, "World loaded; migration backup could not be written");
+            goto loaded_done;
+        }
         p->needs_repair = true;
         if (used_backup) {
             /* The original current checkpoint is unusable; retain the recovered one. */
@@ -745,6 +797,7 @@ OgPersistence *og_persistence_open(const char *directory, OgWorld *out, uint64_t
         set_status(p, "World loaded");
     }
 
+loaded_done:
     og_world_copy(out, p->saved);
     out->revision++;
     og_world_delete(loaded);
@@ -914,7 +967,121 @@ bool og_persistence_delete(const char *directory) {
     OgPersistence *p = allocate_store(directory, 0);
     if (!p) return false;
     bool ok = true;
-    if (og_file_exists(directory)) ok = cleanup(p, true);
+    if (og_file_exists(directory)) {
+        ok = cleanup(p, true);
+        char binding[PATH_CAP];
+        if (path_of(p, binding, "og-network") && og_file_exists(binding) && !og_file_remove(binding))
+            ok = false;
+        static const char *const backups[] = {"backup-pre-migration", "backup-pre-rollback", "backup-pre-update"};
+        for (size_t i = 0; i < OG_ARRAY_LEN(backups); i++) {
+            char dir[PATH_CAP];
+            if (path_of(p, dir, backups[i]) && og_file_exists(dir)) {
+                if (!og_persistence_delete(dir)) ok = false;
+                up_remove_tree(dir);
+            }
+        }
+    }
     free_store(p);
     return ok;
+}
+
+const char *og_persistence_directory(const OgPersistence *p) {
+    return p ? p->dir : NULL;
+}
+
+bool og_persistence_set_format(OgPersistence *p, uint16_t format) {
+    if (!p || (format != OG_SAVE_VERSION && format != OG_SAVE_EXTENDED)) return false;
+    p->format = format;
+    return true;
+}
+
+uint16_t og_persistence_format(const char *directory) {
+    OgPersistence *p = allocate_store(directory, 0);
+    if (!p) return 0;
+    Manifest best, m;
+    bool found = false;
+    uint16_t result = 0;
+    memset(&best, 0, sizeof(best));
+    for (int i = 0; i < 2; i++) {
+        int st = read_manifest(p, i, &m);
+        if (st == -2) { result = UINT16_MAX; goto done; }
+        if (st == 1 && (!found || m.generation > best.generation)) { best = m; found = true; }
+    }
+    if (found) {
+        char path[PATH_CAP];
+        uint8_t *data = NULL;
+        size_t len = 0;
+        if (cp_path(p, best.current.checkpoint, path) && og_file_read(path, &data, &len, OBJECT_LIMIT)) {
+            uint8_t actual[32];
+            bool future = false;
+            og_hash(actual, data, len);
+            if (og_equal(actual, best.current.checkpoint, 32)) {
+                unpack_info(NULL, "OGCP", data, len, NULL, &result, &future);
+                if (future && !result) result = UINT16_MAX;
+            }
+            og_free(data);
+        }
+    }
+done:
+    free_store(p);
+    return result;
+}
+
+bool og_persistence_convert(const char *directory, uint16_t format) {
+    if (format != OG_SAVE_VERSION && format != OG_SAVE_EXTENDED) return false;
+    OgWorld *w = og_world_new();
+    if (!w) return false;
+    OgPersistence *p = og_persistence_open(directory, w, 0);
+    bool ok = false;
+    if (p) {
+        if (format == OG_SAVE_VERSION) {
+            w->extension_len = 0;
+            memset(w->extensions, 0, sizeof(w->extensions));
+        }
+        p->format = format;
+        ok = checkpoint_impl(p, w, CP_CONVERT);
+        if (ok) {
+            /* Replace the other manifest slot so no reference to the old format remains. */
+            Manifest next = p->m;
+            next.generation++;
+            ok = write_manifest(p, &next);
+        }
+        og_persistence_close(p);
+    }
+    og_world_delete(w);
+    return ok && og_persistence_format(directory) == format;
+}
+
+typedef struct {
+    const char *from, *to;
+    bool ok;
+    unsigned count;
+} BackupCopy;
+
+static bool backup_cb(void *user, const char *name, bool is_dir) {
+    BackupCopy *b = user;
+    if (is_dir || (!file_kind(name) && strcmp(name, "og-network"))) return true;
+    char src[PATH_CAP], dst[PATH_CAP];
+    uint8_t *data = NULL;
+    size_t len = 0;
+    if (++b->count > 1024 || !og_path(src, sizeof(src), b->from, name) ||
+        !og_path(dst, sizeof(dst), b->to, name) || !og_file_read(src, &data, &len, JOURNAL_LIMIT)) {
+        b->ok = false;
+        return false;
+    }
+    if (!og_file_write_atomic(dst, data, len, true)) b->ok = false;
+    og_free(data);
+    return b->ok;
+}
+
+bool og_persistence_backup_files(const char *directory, const char *label) {
+    if (!directory || !label || !label[0] || strlen(label) > 48) return false;
+    for (const char *c = label; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '.')) return false;
+    if (label[0] == '.') return false;
+    char name[64], dst[PATH_CAP];
+    snprintf(name, sizeof(name), "backup-%s", label);
+    if (!og_path(dst, sizeof(dst), directory, name) || !og_mkdirs(dst)) return false;
+    BackupCopy b = {directory, dst, true, 0};
+    return og_list_dir(directory, backup_cb, &b) && b.ok;
 }

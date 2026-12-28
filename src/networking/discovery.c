@@ -7,13 +7,15 @@ struct OgDiscovery {
     OgDiscovered entries[OG_MAX_DISCOVERED];
     size_t count;
     double last_query;
+    OgNetwork network;
+    uint16_t port;
 };
 
-static void send_discovery(OgSocket *sock, const OgWriter *w, bool loopback) {
-    OgAddr local = {0x7f000001u, OG_DISCOVERY_PORT};
+static void send_discovery(OgSocket *sock, const OgWriter *w, bool loopback, uint16_t port) {
+    OgAddr local = {0x7f000001u, port};
     og_udp_send(sock, local, w->data, w->len);
     if (!loopback) {
-        OgAddr all = {0xffffffffu, OG_DISCOVERY_PORT};
+        OgAddr all = {0xffffffffu, port};
         og_udp_send(sock, all, w->data, w->len);
     }
 }
@@ -29,12 +31,16 @@ static bool announce_message(OgSession *s, OgWriter *w) {
     }
     og_put(w, "OD", 2);
     og_put_u8(w, D_ANNOUNCE);
-    og_put_u16(w, OG_PROTOCOL_MAX);
+    og_put_u16(w, s->release.protocol_max);
     og_put(w, s->world->id, 16);
     og_put_str(w, s->world->name);
     og_put_u16(w, og_udp_port(s->socket));
     og_put_u8(w, (uint8_t)players);
     og_put_u8(w, OG_ACCESS_PUBLIC);
+    if (s->release.protocol_max >= OG_PROTOCOL_NETWORK) {
+        og_put(w, s->network.id, 32);
+        og_put_u16(w, compat_protocol_min(s));
+    }
     return w->ok;
 }
 
@@ -43,7 +49,9 @@ void discovery_announce(OgSession *s) {
     if (now - s->last_announce < 2.0) return;
     s->last_announce = now;
     OgWriter w;
-    if (announce_message(s, &w)) send_discovery(s->socket, &w, s->config.loopback_only);
+    if (announce_message(s, &w))
+        send_discovery(s->socket, &w, s->config.loopback_only,
+                       og_network_discovery_port(&s->network, OG_DISCOVERY_PORT));
     og_writer_free(&w);
 }
 
@@ -57,9 +65,18 @@ bool discovery_receive(OgSession *s, OgAddr from, const uint8_t *data, size_t le
 }
 
 OgDiscovery *og_discovery_open(void) {
+    OgNetwork n;
+    if (!og_network_default(&n)) return NULL;
+    return og_discovery_open_network(&n);
+}
+
+OgDiscovery *og_discovery_open_network(const OgNetwork *n) {
+    if (!n) return NULL;
     OgDiscovery *d = (OgDiscovery *)og_calloc(1, sizeof(*d));
     if (!d) return NULL;
-    d->socket = og_udp_open(OG_DISCOVERY_PORT, false, true);
+    d->network = *n;
+    d->port = og_network_discovery_port(n, OG_DISCOVERY_PORT);
+    d->socket = og_udp_open(d->port, false, true);
     if (!d->socket) { og_free(d); return NULL; }
     return d;
 }
@@ -71,9 +88,9 @@ void og_discovery_poll(OgDiscovery *d) {
         d->last_query = now;
         uint8_t query[11] = {'O', 'D', D_QUERY};
         og_random(query + 3, 8);
-        OgAddr local = {0x7f000001u, OG_DISCOVERY_PORT};
+        OgAddr local = {0x7f000001u, d->port};
         og_udp_send(d->socket, local, query, sizeof(query));
-        OgAddr all = {0xffffffffu, OG_DISCOVERY_PORT};
+        OgAddr all = {0xffffffffu, d->port};
         og_udp_send(d->socket, all, query, sizeof(query));
         /* Queries are also sent directly to the default game port. */
         OgAddr game = {0x7f000001u, OG_DEFAULT_PORT};
@@ -102,7 +119,14 @@ void og_discovery_poll(OgDiscovery *d) {
         e.players = og_get_u8(&r);
         e.access = og_get_u8(&r);
         e.seen = now;
-        if (!og_reader_done(&r) || protocol < OG_PROTOCOL_MIN || protocol > OG_PROTOCOL_MAX ||
+        uint16_t protocol_min = protocol;
+        if (protocol >= OG_PROTOCOL_NETWORK) {
+            uint8_t id[32];
+            og_get(&r, id, 32);
+            protocol_min = og_get_u16(&r);
+            if (!r.ok || !og_equal(id, d->network.id, 32)) continue;
+        } else if (d->network.signed_releases || strcmp(d->network.name, "opengame")) continue;
+        if (!og_reader_done(&r) || !net_negotiate(protocol_min, protocol, OG_PROTOCOL_MIN, OG_PROTOCOL_MAX) ||
             e.access != OG_ACCESS_PUBLIC || !e.address.port || e.players > OG_MAX_MEMBERS ||
             !og_text_valid(e.name, sizeof(e.name), false) || og_is_zero(e.world_id, 16)) continue;
 

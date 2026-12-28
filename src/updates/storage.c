@@ -197,10 +197,10 @@ bool up_load_installed(const char *root, const char *id, const uint8_t hash[32],
     return ok;
 }
 
-static bool fill_release(const char *root, const UpState *s, const UpRelease *r, OgUpdateRelease *out) {
+bool up_fill_release(const char *root, const UpState *s, const UpRelease *r, OgUpdateRelease *out) {
     char dir[UP_PATH];
     memset(out, 0, sizeof(*out));
-    if (!up_release_path(dir, root, s->current, NULL)) return false;
+    if (!up_release_path(dir, root, r->id, NULL)) return false;
     bool ok = og_copy(out->version, sizeof(out->version), r->m.version) &&
               up_join(out->directory, sizeof(out->directory), dir, "files") &&
               up_join(out->executable, sizeof(out->executable), out->directory, r->m.executable) &&
@@ -221,13 +221,16 @@ static bool fill_release(const char *root, const UpState *s, const UpRelease *r,
     out->save_write = r->m.save_write;
     out->migration = r->m.migration;
     out->security_update = r->m.security_update;
+    out->security_level = up_security_level(&r->m);
+    out->min_security_level = r->m.network[0] ? r->m.min_security_level : 1;
+    out->content_min = up_content_min(&r->m);
+    out->save_write_min = up_save_write_min(&r->m);
+    og_copy(out->id, sizeof(out->id), r->id);
+    memcpy(out->hash, r->hash, 32);
     return ok;
 }
 
-bool og_update_active_release(const char *install_dir, const uint8_t *public_key, OgUpdateRelease *out) {
-    if (!out) return false;
-    memset(out, 0, sizeof(*out));
-    if (!install_dir || !install_dir[0]) return false;
+bool up_resolve_key(const uint8_t *public_key, uint8_t out[32]) {
     uint8_t compiled[32];
     bool configured = false;
     bool compiled_ok = up_compiled_key(compiled, &configured);
@@ -237,11 +240,21 @@ bool og_update_active_release(const char *install_dir, const uint8_t *public_key
         public_key = compiled;
     }
     if (!up_key_valid(public_key)) return false;
+    memcpy(out, public_key, 32);
+    return true;
+}
+
+bool og_update_active_release(const char *install_dir, const uint8_t *public_key, OgUpdateRelease *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (!install_dir || !install_dir[0]) return false;
+    uint8_t key[32];
+    if (!up_resolve_key(public_key, key)) return false;
     UpState s;
     UpRelease r;
     if (up_state_read(install_dir, &s) != 1) return false;
-    if (!up_load_installed(install_dir, s.current, s.current_hash, public_key, &r)) return false;
-    bool ok = fill_release(install_dir, &s, &r, out);
+    if (!up_load_installed(install_dir, s.current, s.current_hash, key, &r)) return false;
+    bool ok = up_fill_release(install_dir, &s, &r, out);
     uint64_t size = 0;
     if (ok) {
         char path[UP_PATH];

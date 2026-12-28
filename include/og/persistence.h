@@ -30,4 +30,15 @@ bool og_world_import(OgWorld *out, const char *path); /* out allocated */
 /* Remove only files belonging to this world's persistence store. */
 bool og_persistence_delete(const char *directory);
 
+const char *og_persistence_directory(const OgPersistence *p);
+/* Select the checkpoint format written by this store. */
+bool og_persistence_set_format(OgPersistence *p, uint16_t format);
+/* Inspect the current save format without modifying the store.
+ * Returns 0 if unreadable. */
+uint16_t og_persistence_format(const char *directory);
+/* Rewrite a store in another format, keeping its latest progress. */
+bool og_persistence_convert(const char *directory, uint16_t format);
+/* Copy the store's files into a backup subdirectory. */
+bool og_persistence_backup_files(const char *directory, const char *label);
+
 #endif
