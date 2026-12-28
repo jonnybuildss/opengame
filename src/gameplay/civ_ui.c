@@ -310,9 +310,10 @@ void civ_menu(App *a) {
             if (act(a, "Take a contract", CIV_OP_QUEST, 0, 0, 0)) return;
         } else {
             const char *what = p->quest == 1 ? og_civ_good(p->quest_target) :
-                               p->quest == 2 ? c->countries[p->quest_target].name : "";
-            ui_label(a, F("%s %s (%u remaining). Reward %u", og_civ_quest(p->quest), what,
-                          p->quest_amount, (unsigned)p->quest_reward));
+                               p->quest == 2 ? c->countries[p->quest_target].name :
+                               p->quest == 6 ? c->countries[p->quest_target].language : "";
+            ui_label(a, F("%s %s (%u %s). Reward %u", og_civ_quest(p->quest), what,
+                          p->quest_amount, p->quest == 6 ? "% fluency needed" : "remaining", (unsigned)p->quest_reward));
             if (act(a, "Complete contract", CIV_OP_QUEST_DONE, 0, 0, 0)) return;
             if (act(a, "Abandon contract", CIV_OP_QUEST_DROP, 0, 0, 0)) return;
         }
@@ -527,6 +528,12 @@ void civ_menu(App *a) {
         pick(a, "Language", &u->country, OG_COUNTRIES, c->countries[u->country].language);
         ui_label(a, F("Fluency %u%%", p->languages[u->country]));
         if (act(a, "Take a language lesson", CIV_OP_LEARN, u->country, 0, 0)) return;
+        static const char *const words[] = {"hello", "thanks", "food", "money", "friend", "city"};
+        for (int i = 0; i < 6; i++) {
+            char word[16];
+            og_civ_word(w->seed, u->country, 2000 + i, word, sizeof(word));
+            ui_label(a, F("%s: %s", words[i], word));
+        }
         if (act(a, "Meet new people", CIV_OP_SOCIALIZE, 0, 0, 0)) return;
         if (n->festival && act(a, "Join the festival", CIV_OP_FESTIVAL, 0, 0, 0)) return;
         uint32_t q = quantity(a);

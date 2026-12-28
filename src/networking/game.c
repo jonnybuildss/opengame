@@ -297,14 +297,26 @@ static void execute_life(OgSession *s, int actor, const OgAction *a) {
         OgBuilding b;
         og_city_building(w->seed, a->x, a->z, a->y, &b);
         int item = og_city_business_item(&b, (int)a->amount);
-        l->cash -= (uint32_t)og_civ_shop_price(w, actor, item);
+        uint32_t price = (uint32_t)og_civ_shop_price(w, actor, item);
+        l->cash -= price;
         l->items[item]++;
+        if (w->civ && w->civ->rng) {
+            CivCountry *n = &w->civ->countries[og_civ_player_country(w, actor)];
+            n->treasury = OG_MIN(n->treasury + price * n->tax / 100, 2000000000u);
+        }
         break;
     }
     case OG_ACT_USE_ITEM: {
         static const int restore[OG_LIFE_ITEMS] = {25, 60, 40, 0};
         l->items[a->amount]--;
         l->energy = (uint8_t)OG_MIN(100, l->energy + restore[a->amount]);
+        if (w->civ && w->civ->rng && w->civ->players[actor].active) {
+            CivPlayer *cp = &w->civ->players[actor];
+            if (a->amount == OG_ITEM_FLOWERS) {
+                if (cp->friends < 200) cp->friends++;
+                cp->happiness = (uint8_t)OG_MIN(100, cp->happiness + 3);
+            } else cp->hunger = (uint8_t)OG_MIN(100, cp->hunger + restore[a->amount]);
+        }
         break;
     }
     case OG_ACT_START_DELIVERY: {
@@ -321,12 +333,21 @@ static void execute_life(OgSession *s, int actor, const OgAction *a) {
         l->reward = 0;
         if (l->deliveries < 10000000) l->deliveries++;
         l->energy = (uint8_t)(l->energy > 8 ? l->energy - 8 : 0);
+        if (w->civ && w->civ->rng && w->civ->players[actor].active) {
+            CivPlayer *cp = &w->civ->players[actor];
+            cp->reputation = (uint8_t)OG_MIN(100, cp->reputation + 1);
+            cp->skills[CIV_SKILL_TRADE] = (uint8_t)OG_MIN(100, cp->skills[CIV_SKILL_TRADE] + 1);
+        }
         break;
     case OG_ACT_CANCEL_DELIVERY:
         l->delivery = 0;
         l->reward = 0;
         break;
     case OG_ACT_REST:
+        if (l->energy < 50 && w->civ && w->civ->rng && w->civ->players[actor].active) {
+            CivPlayer *cp = &w->civ->players[actor];
+            cp->stress = (uint8_t)OG_MAX(0, cp->stress - 5);
+        }
         l->energy = 100;
         break;
     case OG_ACT_RETURN_HOME: {

@@ -415,6 +415,7 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         earn(p, here, local(c, here, 40 + p->rank * 10u));
         p->reputation = adj(p->reputation, 1);
         if (p->rank < 10 && rnd(c, 8) == 0) p->rank++;
+        if (p->quest == 5 && p->quest_amount) p->quest_amount--;
         return true;
     }
     case CIV_OP_GUILD_CREATE: {
@@ -815,6 +816,7 @@ static bool more_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         p->goods[CIV_STEEL] = (uint16_t)(p->goods[CIV_STEEL] - k->steel);
         c->builds[slot] = (CivBuild){1, (uint8_t)actor, (uint8_t)a->x, 1, bx, bz, (uint8_t)(a->y & 3)};
         skill(p, CIV_SKILL_INDUSTRY, 2);
+        if (p->quest == 7) p->quest_amount = 0;
         return true;
     }
     case CIV_OP_DEMOLISH: case CIV_OP_BUILD_UPGRADE: {

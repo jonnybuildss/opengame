@@ -61,8 +61,9 @@ const char *og_civ_weather(int w) {
     return w >= 0 && w < 6 ? n[w] : "Clear";
 }
 const char *og_civ_quest(int q) {
-    static const char *const n[] = {"None", "Supply goods", "Visit a country", "Win a battle", "Score goals"};
-    return q >= 0 && q <= 4 ? n[q] : "None";
+    static const char *const n[] = {"None", "Supply goods", "Visit a country", "Win a battle", "Score goals",
+                                    "Work shifts", "Learn a language", "Build in the countryside"};
+    return q >= 0 && q <= 7 ? n[q] : "None";
 }
 const char *og_civ_car(int m) {
     static const char *const n[] = {"None", "Compact", "Sedan", "Sports car", "Supercar"};
@@ -929,6 +930,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         earn(p, pc, local(c, pc, 25 + p->rank * 8u + p->education / 4u));
         skill(p, CIV_SKILL_INDUSTRY, 1);
         if (p->rank < 10 && rnd(c, 8) == 0) p->rank++;
+        if (p->quest == 5 && p->quest_amount) p->quest_amount--;
         return true;
     }
     case CIV_OP_FOUND: {
@@ -1458,10 +1460,17 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         return true;
     case CIV_OP_QUEST:
         if (p->quest) NO("Finish your current contract first");
-        p->quest = (uint8_t)(1 + rnd(c, 4));
+        p->quest = (uint8_t)(1 + rnd(c, 7));
         if (p->quest == 3 && p->job != CIV_JOB_SOLDIER) p->quest = 1;
         if (p->quest == 4 && p->job != CIV_JOB_ATHLETE) p->quest = 2;
+        if (p->quest == 5 && p->job == CIV_JOB_NONE) p->quest = 1;
         switch (p->quest) {
+        case 6:
+            p->quest_target = (uint8_t)((here + 1 + rnd(c, OG_COUNTRIES - 1)) % OG_COUNTRIES);
+            p->quest_amount = (uint16_t)OG_MIN(100, p->languages[p->quest_target] + 20);
+            if (p->languages[p->quest_target] >= 100) { p->quest = 7; p->quest_target = 0; p->quest_amount = 1; }
+            break;
+        case 7: p->quest_target = 0; p->quest_amount = 1; break;
         case 1: p->quest_target = (uint8_t)rnd(c, 4); p->quest_amount = (uint16_t)(10 + rnd(c, 20)); break;
         case 2: p->quest_target = (uint8_t)((here + 1 + rnd(c, OG_COUNTRIES - 1)) % OG_COUNTRIES); p->quest_amount = 1; break;
         default: p->quest_target = 0; p->quest_amount = 3; break;
@@ -1475,6 +1484,8 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
             p->goods[p->quest_target] = (uint16_t)(p->goods[p->quest_target] - p->quest_amount);
         } else if (p->quest == 2) {
             if (p->quest_amount && here != p->quest_target) NO("Travel to the requested country");
+        } else if (p->quest == 6) {
+            if (p->languages[p->quest_target] < p->quest_amount) NO("Keep studying that language");
         } else if (p->quest_amount) NO("The contract is not finished yet");
         earn(p, here, local(c, here, p->quest_reward));
         p->reputation = adj(p->reputation, 3);
@@ -1533,9 +1544,9 @@ bool og_civ_validate(const OgCiv *c, int members) {
             (p->employer != CIV_NONE && p->employer >= CIV_COMPANIES) ||
             (p->home != CIV_NONE && p->home >= OG_COUNTRIES) || (p->team != CIV_NONE && p->team >= CIV_TEAMS) ||
             (p->partner != CIV_NONE && p->partner >= OG_COUNTRIES) || p->car_model > 4 || p->home_level > 5 ||
-            p->quest > 4 || p->health > 100 || p->reputation > 100 || p->education > 100) return false;
+            p->quest > 7 || p->health > 100 || p->reputation > 100 || p->education > 100) return false;
         if (p->quest == 1 && p->quest_target >= CIV_GOODS) return false;
-        if (p->quest == 2 && p->quest_target >= OG_COUNTRIES) return false;
+        if ((p->quest == 2 || p->quest == 6) && p->quest_target >= OG_COUNTRIES) return false;
         for (int s = 0; s < CIV_SKILLS; s++) if (p->skills[s] > 100) return false;
         for (int j = 0; j < OG_COUNTRIES; j++) if (p->languages[j] > 100 || p->wallet[j] > MONEY_MAX) return false;
         for (int g = 0; g < CIV_GOODS; g++) if (p->goods[g] > 5000) return false;
