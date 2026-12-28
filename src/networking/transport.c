@@ -232,14 +232,24 @@ void net_close(OgSession *s) {
 
 /* A player may have one address at home and another one on the internet. Each packet
  * that starts a connection goes to the next address until one of them answers. */
+#define EVERYBODY 0xffffffffu
+
 static void add_address(Conn *c, OgAddr a) {
     for (int i = 0; i < c->addr_count; i++) if (og_addr_equal(c->addrs[i], a)) return;
     if (a.ip && a.port && c->addr_count < OG_ARRAY_LEN(c->addrs)) c->addrs[c->addr_count++] = a;
 }
 
 static void add_addresses(const OgSession *s, Conn *c, OgAddr first) {
+    int me = local_index(s);
+    uint32_t host = session_host_ip(s);
+    /* Whoever has the same address on the internet is in this home, but few routers
+     * lead back into it. A player whom another one sent here does not know yet. */
+    bool at_home = me < 0 ? s->reached.port != 0 : s->world->members[me].ip == first.ip;
     if (c->has_pin && same_key(c->pinned, s->reached_key)) add_address(c, s->reached);
+    else if (host && !og_ip_public(first.ip)) add_address(c, (OgAddr){host, first.port});
     add_address(c, first);
+    /* Only the right player can answer a call to everybody at home. */
+    if (at_home && c->has_pin && og_ip_public(first.ip)) add_address(c, (OgAddr){EVERYBODY, first.port});
     if (c->has_pin && s->initial_pinned && same_key(c->pinned, s->initial_key)) {
         add_address(c, s->initial_addr);
         add_address(c, s->initial_outside);
@@ -258,7 +268,11 @@ static bool address_known(const Conn *c, const Route *route) {
     if (route->relayed != c->relayed) return false;
     if (route->relayed) return same_key(route->peer, c->relay_peer);
     if (og_addr_equal(route->addr, c->addr)) return true;
-    for (int i = 0; i < c->addr_count; i++) if (og_addr_equal(route->addr, c->addrs[i])) return true;
+    for (int i = 0; i < c->addr_count; i++) {
+        OgAddr a = c->addrs[i];
+        if (a.ip == EVERYBODY && !og_ip_public(route->addr.ip)) a.ip = route->addr.ip;
+        if (og_addr_equal(route->addr, a)) return true;
+    }
     return false;
 }
 
@@ -464,8 +478,9 @@ static void receive_hello(OgSession *s, const Route *route, const uint8_t *data,
         return;
     }
     if (purpose == PURPOSE_JOIN && !s->hosting && !s->coordinator) {
-        /* A client that is not hosting does not accept new world members. */
-        if (member < 0) {
+        /* A client that is not hosting does not accept new world members. It only
+         * tells those with an invitation who hosts now. */
+        if (member < 0 && !game_expects_guests(s)) {
             send_error(s, route, cid, eph, 3);
             return;
         }
@@ -1270,4 +1285,19 @@ void net_flush(OgSession *s) {
             net_drop(s, c, true);
     }
     net_reap(s);
+}
+
+/* Afterwards, nobody is left who could repeat what gets lost. */
+void net_goodbye(OgSession *s) {
+    net_flush(s);
+    for (int again = 0; again < 2; again++) {
+        bool waited = false;
+        for (int i = 0; i < MAX_CONNS; i++) {
+            Conn *c = s->conns[i];
+            if (!c || c->state != C_ESTABLISHED || !c->send_count || c->send_count > 8) continue;
+            if (!waited) og_sleep_ms(30);
+            waited = true;
+            for (size_t j = 0; j < c->send_count; j++) encrypted_send(s, c, send_at(c, j)->data, send_at(c, j)->len);
+        }
+    }
 }

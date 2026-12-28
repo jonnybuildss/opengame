@@ -10,6 +10,6 @@ typedef struct {
     OgAddr search[2]; /* UPnP */
 } RouterPlace;
 
-OgRouter *router_open_at(uint16_t port, const RouterPlace *place);
+OgRouter *router_open_at(uint16_t port, uint16_t known, const RouterPlace *place);
 
 #endif

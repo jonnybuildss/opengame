@@ -12,9 +12,9 @@
 #define PLACE_TIME 10.0        /* has the computer moved to another network? */
 #define ANSWER_TIME 3.0
 #define ANSWER_CAP 65536
-#define PMP_TRIES 3
-#define SEARCH_TRIES 3
-#define PORT_TRIES 4
+#define PMP_TRIES 3u
+#define SEARCH_TRIES 3u
+#define PORT_TRIES 4u
 #define MAX_SERVICES 4
 
 enum { ASK_ADDRESS, ASK_PORT, SEARCH, DESCRIBE, CALL_ADDRESS, CALL_PORT, REST };
@@ -428,10 +428,11 @@ static RouterPlace find_place(void) {
     return p;
 }
 
-OgRouter *router_open_at(uint16_t port, const RouterPlace *place) {
+OgRouter *router_open_at(uint16_t port, uint16_t known, const RouterPlace *place) {
     OgRouter *r = (OgRouter *)og_calloc(1, sizeof(*r));
     if (!r) return NULL;
-    r->port = r->outside.port = port;
+    r->port = port;
+    r->outside.port = known ? known : port;
     r->socket = og_udp_open(0, false, false);
     r->state = r->socket ? OG_ROUTER_ASKING : OG_ROUTER_SILENT;
     r->checked = og_time();
@@ -441,7 +442,7 @@ OgRouter *router_open_at(uint16_t port, const RouterPlace *place) {
     return r;
 }
 
-OgRouter *og_router_open(uint16_t port) { return router_open_at(port, NULL); }
+OgRouter *og_router_open(uint16_t port, uint16_t known) { return router_open_at(port, known, NULL); }
 
 OgRouterState og_router_state(const OgRouter *r, OgAddr *outside) {
     OgRouterState state = r ? r->state : OG_ROUTER_OFF;
@@ -477,7 +478,7 @@ void og_router_poll(OgRouter *r) {
         }
     }
     if (og_ip_public(r->place.local) && r->place.local != r->place.gateway) {
-        r->outside.ip = r->place.local; /* no router in between */
+        r->outside = (OgAddr){r->place.local, r->port}; /* no router in between */
         r->state = OG_ROUTER_OPEN;
         return;
     }

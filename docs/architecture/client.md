@@ -257,9 +257,12 @@ reveal it. A host without a window writes the same text to the terminal. "Create
 invitation" and `--print-invite` wait up to eight seconds for the router, so that the
 invitation contains the way through it.
 
+The setting also applies to a player who takes over a world: that game then asks its
+own router.
+
 Players who forward the port themselves enter their internet address in the
-network settings or with `--internet-address`. The game then leaves the router
-alone. See [the network protocol](../protocols/network.md#reaching-a-host-over-the-internet).
+network settings or with `--internet-address`. When hosting, the game then leaves the
+router alone. See [the network protocol](../protocols/network.md#reaching-a-host-over-the-internet).
 
 ## Resource limits and diagnostics
 

@@ -286,7 +286,7 @@ static void test_text(void) {
 
     /* The router's address */
     RouterPlace place = {.local = 0x08080404u};
-    host->router = router_open_at(4660, &place);
+    host->router = router_open_at(4660, 0, &place);
     og_router_poll(host->router);
     OgAddr outside;
     CHECK(og_session_internet(host, &outside) == OG_ROUTER_OPEN && outside.ip == place.local && outside.port == 4660);

@@ -180,10 +180,36 @@ hexadecimal digits:
 Versions up to 0.2.1 reject flag 4. The host therefore sets it only if a router has
 opened the port or the player has entered an address.
 
+### When another player takes over
+
+Players in other homes must then find the new host, whose router expects nobody. Four
+things let them play on without a server in between:
+
+- **Sending opens a router.** It lets in answers from an address that something was
+  sent to. During an election everybody contacts everybody, and a new host contacts
+  all others at once, visitors included. Most routers keep a player's port, so the
+  address that the last host saw is also right for the others.
+- **The new host asks its own router** for the port at which the others already look
+  for it, if this player's setting allows it. This also admits players whose router
+  uses another port for each address it sends to.
+- **The list of members has one author.** The last host listed players in its own home
+  with their addresses there. Others therefore combine the port with the address at
+  which they reached that host, and a new host corrects its list this way.
+- **Players with the same internet address share a home,** but few routers lead back
+  into it. The Hello also goes to everybody in the home network, and only the player
+  with the pinned identity can answer it.
+
+A host that leaves repeats its last message twice, because afterwards nobody could.
+
+An invitation stays valid. If its author has returned as a guest, that player's game
+sends members and holders of an open invitation on to the new host. Others learn
+nothing.
+
 ### Limits
 
-- Only the player who starts hosting opens a port. If another member takes over,
-  players in other homes can reach that member only through a relay.
+- After a change of hosts, two players find each other only through a relay if one
+  router uses another port for each address and the other one opens no port on
+  request. Each of them then goes on alone.
 - A router without an internet address of its own cannot help. This includes
   carrier-grade NAT and a router behind another router. These hosts need a relay.
 - There is no STUN, ICE, or TURN, because no server belongs to the game.

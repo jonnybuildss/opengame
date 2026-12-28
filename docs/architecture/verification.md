@@ -15,6 +15,14 @@ leads to nobody or to a neighbor's game, changes the host's address during play,
 and interrupts the connection. Both use only this computer; no test contacts a real
 router.
 
+`test_homes` is about the time after the host leaves or crashes. Six players in three
+homes, their routers, the lines in between, and the clock are simulated in one program:
+the network code is built a second time with other system functions. A hundred minutes
+of play take about a second, and each run is the same. The scenes contain players in
+the same and in different homes, visitors, routers that change ports, hosts that leave
+one after another or return, old invitations, broken lines, and lines that lose every
+twentieth packet. `test_homes NUMBER` plays them with other random numbers.
+
 `tools/check-internet.sh` plays the same between two simulated homes on Linux, with
 the complete game and with `miniupnpd`, the router software that many home routers
 contain. A friend joins through NAT-PMP, through UPnP, over a slow line, while a second

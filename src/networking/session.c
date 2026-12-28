@@ -462,11 +462,20 @@ bool og_session_host(OgSession *s, uint16_t port) {
             return false;
         }
     }
-    if (s->config.internet && !s->config.loopback_only && !s->config.outside.port && !s->router)
-        s->router = og_router_open(og_udp_port(s->socket));
+    session_open_router(s, 0);
     authority_probe(s);
     session_status(s, "Hosting world");
     return true;
+}
+
+uint32_t session_host_ip(const OgSession *s) {
+    bool author = !s->ready || same_key(s->reached_key, s->world->coordinator);
+    return author && og_ip_public(s->reached.ip) ? s->reached.ip : 0;
+}
+
+void session_open_router(OgSession *s, uint16_t known) {
+    if (s->config.internet && !s->config.loopback_only && !s->config.outside.port && !s->router)
+        s->router = og_router_open(og_udp_port(s->socket), known);
 }
 
 void session_broadcast(OgSession *s, const OgWriter *w, bool reliable, bool replicas_only) {
@@ -656,10 +665,6 @@ void session_disconnected(OgSession *s, Conn *c) {
             session_status(s, "World paused: majority of members is unavailable");
     } else if (c->local_id == s->server_conn) {
         s->server_conn = 0;
-        if (c->established > 0 && !c->relayed) {
-            s->reached = c->addr;
-            memcpy(s->reached_key, c->key, 32);
-        }
         if (s->ready && !s->rejected) {
             authority_start_election(s, "Connection to coordinator lost");
         } else if (!s->ready && !s->rejected && !s->incompatible) {
@@ -695,17 +700,22 @@ static void receive_join(OgSession *s, Conn *c, OgReader *r) {
         return;
     }
 
+    uint8_t role = 0;
+    int invite = -1;
     if (!s->coordinator || s->election) {
+        bool welcome = s->ready && game_access(s, c->key, has_token ? token : NULL, &role, &invite);
         og_wipe(token, sizeof(token));
-        int m = og_world_member(s->world, c->key);
-        if (s->ready && m >= 0 && !s->world->members[m].banned) {
+        if (welcome) {
             int coord = og_world_member(s->world, s->world->coordinator);
             if (coord >= 0) {
+                /* The host itself knows only its address at home. */
+                OgAddr a = {s->world->members[coord].ip, s->world->members[coord].port};
+                if (s->reached.port && same_key(s->reached_key, s->world->coordinator)) a = s->reached;
                 OgWriter w;
                 msg_init(&w, M_REDIRECT);
                 og_put(&w, s->world->coordinator, 32);
-                og_put_u32(&w, s->world->members[coord].ip);
-                og_put_u16(&w, s->world->members[coord].port);
+                og_put_u32(&w, a.ip);
+                og_put_u16(&w, a.port);
                 og_put_u64(&w, s->world->epoch);
                 net_send(s, c, &w, true);
                 og_writer_free(&w);
@@ -717,8 +727,6 @@ static void receive_join(OgSession *s, Conn *c, OgReader *r) {
         return;
     }
 
-    uint8_t role = 0;
-    int invite = -1;
     if (!game_access(s, c->key, has_token ? token : NULL, &role, &invite)) {
         og_wipe(token, sizeof(token));
         reject_conn(s, c, "You are not authorized to join this world");
@@ -1413,6 +1421,11 @@ static void send_players(OgSession *s) {
     }
 }
 
+static void remember_host(OgSession *s, const Conn *c) {
+    s->reached = c->relayed ? (OgAddr){0, 0} : c->addr;
+    memcpy(s->reached_key, c->key, 32);
+}
+
 void session_receive(OgSession *s, Conn *c, const uint8_t *data, size_t len, bool reliable) {
     if (!len || c->state != C_ESTABLISHED) return;
     uint8_t type = data[0];
@@ -1483,6 +1496,7 @@ void session_receive(OgSession *s, Conn *c, const uint8_t *data, size_t len, boo
         if (epoch < s->highest_epoch) return;
         bool relayed = s->config.use_relay && (!addr.port || c->relayed);
         if (!addr.port && !relayed) return;
+        if (!s->ready) remember_host(s, c); /* the new one may be in the same home */
         s->server_conn = 0;
         net_drop(s, c, false);
         Conn *n = net_connect(s, addr, key, PURPOSE_JOIN, relayed);
@@ -1507,7 +1521,10 @@ void session_receive(OgSession *s, Conn *c, const uint8_t *data, size_t len, boo
         return;
     }
 
-    if (from_server) s->last_coordinator_seen = og_time();
+    if (from_server) {
+        s->last_coordinator_seen = og_time();
+        remember_host(s, c);
+    }
 
     switch (type) {
     case M_READY:
@@ -2259,7 +2276,7 @@ void og_session_destroy(OgSession *s) {
                 og_writer_free(&w);
             }
         }
-        net_flush(s);
+        net_goodbye(s);
     }
 
     if (s->ready && s->persistence) {

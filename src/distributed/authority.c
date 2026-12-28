@@ -250,6 +250,12 @@ static void promote(OgSession *s, uint64_t epoch) {
     s->writable = true;
     s->probing = false;
     s->server_conn = 0;
+    session_open_router(s, w->members[me].port);
+    /* From now on, this player lists the others. */
+    uint32_t home = session_host_ip(s);
+    for (int i = 0; home && i < w->member_count; i++)
+        if (w->members[i].port && !og_ip_public(w->members[i].ip)) w->members[i].ip = home;
+    authority_probe(s); /* a router lets in only those who have been sent something */
 
     uint64_t base = OG_MAX(w->epoch, s->highest_epoch);
     w->epoch = epoch > base ? epoch : base + 1;

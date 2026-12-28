@@ -487,8 +487,12 @@ static bool join_common(App *a, const char *address, bool public_world) {
     if (!world_path(a, relative, path)) return false;
     OgSessionConfig c;
     session_config(a, &c, relative);
-    /* Joining clients use an ephemeral local port unless explicitly requested. */
-    if (!a->opt.has_port) c.port = 0;
+    /* Joining clients use an ephemeral local port unless explicitly requested. The
+     * address on the internet belongs to the port of a host. */
+    if (!a->opt.has_port) {
+        c.port = 0;
+        c.outside = (OgAddr){0, 0};
+    }
     double start = og_time();
     OgSession *s = public_world ? og_session_join_public(address, &a->identity, path, &c) :
                                   og_session_join(address, &a->identity, path, &c);

@@ -280,7 +280,7 @@ struct OgSession {
     Conn *conns[MAX_CONNS];
     uint64_t server_conn;
     OgAddr initial_addr, initial_outside;
-    OgAddr reached;    /* where the last host was, which may have changed since the invitation */
+    OgAddr reached;    /* where the host is, which may have changed since the invitation */
     uint8_t reached_key[32];
     OgRouter *router;
     uint8_t initial_key[32];
@@ -403,6 +403,13 @@ bool bucket_take(Bucket *b, double amount);
 void bucket_rate(Bucket *b, double rate, double burst);
 double kbps_bytes(uint32_t kbps);
 void session_status(OgSession *s, const char *fmt, ...);
+/* The last host listed players in its own home with their addresses there. From
+ * outside, they share the address of that home's router. Returns 0 inside that home,
+ * or if this player does not know the address. */
+uint32_t session_host_ip(const OgSession *s);
+/* Whoever hosts asks the router. known is the port at which the others look for this
+ * player from outside, or 0. */
+void session_open_router(OgSession *s, uint16_t known);
 void session_event(OgSession *s, const char *fmt, ...);
 int local_index(const OgSession *s);
 Conn *conn_by_id(OgSession *s, uint64_t id);
@@ -416,6 +423,7 @@ Conn *net_connect(OgSession *s, OgAddr addr, const uint8_t *pin, uint8_t purpose
 bool net_send(OgSession *s, Conn *c, const OgWriter *w, bool reliable);
 void net_poll(OgSession *s);
 void net_flush(OgSession *s);
+void net_goodbye(OgSession *s);
 void net_drop(OgSession *s, Conn *c, bool notify);
 void net_reap(OgSession *s);
 bool net_raw_send(OgSession *s, OgAddr to, const void *data, size_t len);
@@ -495,6 +503,8 @@ bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reas
 bool game_execute(OgSession *s, int actor, const OgAction *a);
 bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch);
 bool game_access(OgSession *s, const uint8_t key[32], const uint8_t *token, uint8_t *role, int *invite);
+/* Can somebody still use an invitation to this world? */
+bool game_expects_guests(const OgSession *s);
 bool commit_world(OgSession *s, const uint8_t *event, size_t event_len);
 void session_broadcast(OgSession *s, const OgWriter *w, bool reliable, bool replicas_only);
 bool send_world(OgSession *s, Conn *c, uint8_t type);

@@ -1,5 +1,15 @@
 /* The test plays the router. Its steps and readers are internal, so the source comes along. */
+#include "og/platform.h"
+
+static OgAddr stopped[2]; /* the system sends nothing to these addresses */
+
+static bool send_or_not(OgSocket *s, OgAddr to, const void *data, size_t len) {
+    return !og_addr_equal(to, stopped[0]) && !og_addr_equal(to, stopped[1]) && og_udp_send(s, to, data, len);
+}
+
+#define og_udp_send send_or_not
 #include "../src/networking/router.c"
+#undef og_udp_send
 #include <inttypes.h>
 #ifdef _WIN32
 #include "../src/platform/windows_internal.h"
@@ -310,13 +320,15 @@ static double leave(OgRouter *r, Router *f) {
     return seconds;
 }
 
+static uint16_t known_port; /* where others already look for this player, or 0 */
+
 static OgRouter *arrive(Router *f) {
     snprintf(scene, sizeof(scene), "%s%s error %d twice %d taken %d permanent %d links %d transfer %d",
              f->mapping ? "NAT-PMP " : "", f->upnp ? "UPnP" : "", f->error, f->twice, f->taken, f->permanent,
              f->links, f->transfer);
     start(f);
     RouterPlace place = place_of(f);
-    OgRouter *r = router_open_at(GAME_PORT, &place);
+    OgRouter *r = router_open_at(GAME_PORT, known_port, &place);
     if (!r) exit(1);
     return r;
 }
@@ -382,6 +394,11 @@ static void test_mapping(void) {
     check_open((Router){.mapping = true, .taken = GAME_PORT}, 40001);
     check_open((Router){.mapping = true, .error = 2, .upnp = true}, GAME_PORT);
 
+    /* Others already look for this player at another port. */
+    known_port = 40002;
+    check_open((Router){.mapping = true}, 40002);
+    known_port = 0;
+
     /* A short lease is renewed in time. */
     Router f = {.mapping = true, .lease = 60};
     OgRouter *r = arrive(&f);
@@ -404,11 +421,11 @@ static void test_upnp(void) {
 static void test_blocked(void) {
     Router f = {.mapping = true};
     OgRouter *r = arrive(&f);
-    OgAddr mapping = r->place.mapping, search = r->place.search[0];
     og_copy(scene, sizeof(scene), "nothing gets out");
-    r->place.mapping.port = r->place.search[0].port = 0; /* no system sends to that port */
+    stopped[0] = r->place.mapping;
+    stopped[1] = r->place.search[0];
     CHECK(settle(r, &f) == OG_ROUTER_BLOCKED && !f.questions);
-    r->place.mapping = mapping;
+    memset(stopped, 0, sizeof(stopped));
     double allowed = og_time();
     while (og_router_state(r, NULL) == OG_ROUTER_BLOCKED && og_time() < allowed + 20) {
         og_router_poll(r);
@@ -418,15 +435,17 @@ static void test_blocked(void) {
     CHECK(og_router_state(r, NULL) == OG_ROUTER_OPEN && f.open == GAME_PORT);
 
     /* The player takes the permission back, and it ends the same way. */
-    r->place.mapping.port = 0;
+    stopped[0] = r->place.mapping;
+    stopped[1] = r->place.search[0];
     r->next = 0;
     CHECK(settle(r, &f) == OG_ROUTER_BLOCKED);
 
     /* A firewall that stops only one of the two protocols */
     f.upnp = true;
-    r->place.search[0] = search;
+    memset(&stopped[1], 0, sizeof(stopped[1]));
     r->next = 0;
     CHECK(settle(r, &f) == OG_ROUTER_OPEN && r->forwarded);
+    memset(stopped, 0, sizeof(stopped));
     leave(r, &f);
     CHECK(!f.open);
     stop(&f);
@@ -444,7 +463,7 @@ static void test_no_way(void) {
     RouterPlace none;
     memset(&none, 0, sizeof(none));
     none.local = HOME;
-    OgRouter *r = router_open_at(GAME_PORT, &none);
+    OgRouter *r = router_open_at(GAME_PORT, 0, &none);
     og_router_poll(r);
     CHECK(og_router_state(r, NULL) == OG_ROUTER_SILENT);
     og_router_close(r);
@@ -452,7 +471,7 @@ static void test_no_way(void) {
     /* A computer with its own address on the internet needs no router. */
     none.local = INTERNET;
     OgAddr outside;
-    r = router_open_at(GAME_PORT, &none);
+    r = router_open_at(GAME_PORT, 40001, &none);
     og_router_poll(r);
     CHECK(og_router_state(r, &outside) == OG_ROUTER_OPEN && outside.ip == INTERNET && outside.port == GAME_PORT);
     og_router_close(r);
@@ -659,7 +678,7 @@ static void test_nonsense(double seconds) {
     Router f = {.upnp = true};
     start(&f);
     RouterPlace place = place_of(&f);
-    OgRouter *r = router_open_at(GAME_PORT, &place);
+    OgRouter *r = router_open_at(GAME_PORT, 0, &place);
     char *text = og_alloc(ANSWER_CAP);
     if (!r || !text) exit(1);
     uint64_t cases = 0, requests = 0;

@@ -19,7 +19,9 @@ typedef enum {
     OG_ROUTER_BLOCKED  /* this computer lets nothing out to the router */
 } OgRouterState;
 
-OgRouter *og_router_open(uint16_t port);
+/* known is the port at which others already look for this computer from outside, or 0.
+ * The router opens that one if it can. */
+OgRouter *og_router_open(uint16_t port, uint16_t known);
 void og_router_poll(OgRouter *r);
 /* The address on the internet is known only while the port is open. */
 OgRouterState og_router_state(const OgRouter *r, OgAddr *outside);

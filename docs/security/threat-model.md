@@ -72,6 +72,8 @@ replicas fail or if a coordinator fails before replication completes.
   still require an invitation, a friend entry, or an administrative role.
 - An invitation contains the host's internet address, which reveals the provider
   and the approximate location. It should be sent only to people the host trusts.
+- Members of a world know each other's internet addresses, because everybody must be
+  able to find the others if the host disappears.
 - NAT-PMP and UPnP have no passwords. Any device at home can change the router's
   entries, with or without the game. It can cut the connection this way, but not
   take the host's place, because joining players check the pinned key.
