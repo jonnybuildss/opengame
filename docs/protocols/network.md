@@ -121,7 +121,69 @@ Only public worlds send discovery announcements or answer discovery queries.
 Announcements contain the world name, world identifier, port, and player count.
 Discovery entries expire after eight seconds.
 
-## Relays and NAT limitations
+Queries from internet addresses outside the host's own /16 network get no answer.
+The answer is longer than the query, so a stranger who forges the sender could
+otherwise direct the difference at somebody else.
+
+## Reaching a host over the internet
+
+Most players sit behind a router that drops packets nobody asked for. With
+`OgSessionConfig.internet`, `og_session_host` asks this router to pass the game's
+UDP port on. `src/networking/router.c` tries two protocols:
+
+1. **NAT-PMP** (RFC 6886) needs one packet for the router's address on the
+   internet and one for the port. Each question is repeated up to three times, a
+   quarter of a second apart.
+2. **UPnP** follows if NAT-PMP brings no result: a search, the router's
+   description, and the calls `GetExternalIPAddress` and `AddPortMapping`. If
+   another computer already uses the port, the game asks for up to three others.
+
+Nothing waits for the router. `og_session_internet` returns the state and, once
+the port is open, the address on the internet. The entry lasts one hour and is
+renewed every ten minutes, because a router that restarts forgets it. Ending the
+session deletes it. Some routers know only permanent entries; after a crash, theirs
+stays until the game hosts again. Every ten seconds the game checks whether the
+computer has moved to another network, and then asks the router there.
+
+`OgSessionConfig.outside` replaces the router for players who know the address,
+for example because they forward the port themselves.
+
+Invitations and direct addresses then contain both addresses. A joining player
+sends the Hello to them in turn, every 0.3 seconds, so the attempt succeeds at home
+and elsewhere without a setting. An answer with another identity than the pinned
+one, such as that of a neighbor's game at the same home address, moves the attempt
+on. After an interruption, the address where the host was last reached comes
+first. It may have changed since the invitation, as authenticated packets update
+the path.
+
+### Invitations
+
+An invitation is `og1i:` and a direct address `og1a:`, followed by these fields in
+hexadecimal digits:
+
+| Field | Bytes |
+| --- | --- |
+| Flags: invitation (1), relay (2), address on the internet (4) | 1 |
+| Address and port in the home network | 6 |
+| Host identity | 32 |
+| World identifier | 16 |
+| Relay address and port, with flag 2 | 6 |
+| Internet address and port, with flag 4 | 6 |
+| Token, expiry time, and role, with flag 1 | 41 |
+| Signature of the host | 64 |
+
+Versions up to 0.2.1 reject flag 4. The host therefore sets it only if a router has
+opened the port or the player has entered an address.
+
+### Limits
+
+- Only the player who starts hosting opens a port. If another member takes over,
+  players in other homes can reach that member only through a relay.
+- A router without an internet address of its own cannot help. This includes
+  carrier-grade NAT and a router behind another router. These hosts need a relay.
+- There is no STUN, ICE, or TURN, because no server belongs to the game.
+
+## Relays
 
 `include/og/relay.h` provides an optional relay.
 
@@ -147,11 +209,10 @@ a relay.
 The relay can observe addresses, identities, and traffic sizes. It cannot read
 or modify authenticated session contents without detection.
 
-Direct connections require the host's UDP port to be reachable. The implementation
-does not include UPnP, STUN, ICE, or TURN. Symmetric NATs, carrier-grade NAT, and
-restrictive firewalls may require a relay. Players should not need to disable
-their firewalls, although an operating system may ask whether to allow the game
-to receive connections.
+Direct connections require the host's UDP port to be reachable. If the router does
+not open it, a relay is the way around. Players should not need to disable their
+firewalls, although an operating system may ask whether to allow the game to
+receive connections.
 
 ## Peer update exchange
 

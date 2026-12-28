@@ -32,6 +32,8 @@ Implementations live in `src/platform/`:
 - **Networking.** UDP sockets are nonblocking and allow broadcasts. Oversized
   and empty datagrams are discarded. Address text has the form `a.b.c.d` or
   `a.b.c.d:port`.
+- **Router.** `og_gateway_ip` reads the system's routing table. `og_tcp_open`
+  starts a nonblocking connection, meant for short questions to the router.
 - **Input.** Each window stores its own input state and copies it to the caller
   during polling. Closing a window sets `quit`; the caller then destroys the
   window. Mouse positions are mapped to the most recently presented framebuffer,

@@ -4,6 +4,17 @@ The initial implementation was built on Windows x86-64 with Clang 23.1.8 and CMa
 
 A graphical Windows session verified creating a world, moving, jumping, collecting resources, placing and removing blocks, saving, loading, changing settings, hosting, and exiting. Two separate headless processes connected using an invitation, and the remaining player became coordinator after the host exited.
 
+## Internet verification
+
+`test_router` plays a home router. It speaks NAT-PMP and UPnP in the ways that real
+routers differ: other link styles, name prefixes, chunked or slow answers, taken
+ports, permanent entries, missing leases, and no answer at all. It also feeds
+random and damaged answers to the game and checks every request that follows.
+`test_internet` lets a friend join from another home, where the host's home address
+leads to nobody or to a neighbor's game, changes the host's address during play,
+and interrupts the connection. Both use only this computer; no test contacts a real
+router.
+
 ## Compatibility verification
 
 `test_compat` covers network separation between official and fork networks,
