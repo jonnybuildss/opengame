@@ -404,6 +404,24 @@ static void test_mixer(void) {
     cl_audio_volumes(&a, 0, 1, 1, 1);
     CHECK(strength(&a, 512) == 0);
 
+    /* A recording can take the place of the calculated surroundings. */
+    sounds[CL_SND_AMBIENT] = sounds[CL_SND_STEP];
+    scene.music.station = CL_RADIO_OFF;
+    scene.city = 1;
+    cl_audio_volumes(&a, 1, 1, 1, .5f);
+    for (int i = 0; i < 2; i++) {
+        scene.loop = i;
+        cl_audio_scene(&a, &scene);
+        for (int k = 0; k < 12; k++) strength(&a, 4096);
+        double heard = strength(&a, 4096);
+        CHECK(i ? heard > 5000 && heard < 7000 : heard > 5 && heard < 2000);
+    }
+    scene.loop = false;
+    scene.music.station = 0;
+    cl_audio_volumes(&a, 0, 1, 1, 1);
+    cl_audio_scene(&a, &scene);
+    strength(&a, 512);
+
     /* The music continues while the clock of the world stands still. */
     double clock = a.mixer->clock;
     for (int i = 0; i < 10; i++) {

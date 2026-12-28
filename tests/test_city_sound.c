@@ -263,6 +263,20 @@ static void test_clock(App *a, OgWorld *w) {
     memcpy(w->id, id, 16);
 }
 
+/* A recording from the player replaces the calculated surroundings. */
+static void test_recording(App *a) {
+    char live[CL_PATH], file[CL_PATH];
+    CHECK(!listen(a)->loop);
+    og_path(live, sizeof(live), a->data_dir, "live");
+    og_path(file, sizeof(file), live, "ambient.ogsnd");
+    CHECK(cl_assets_export(&a->assets, live));
+    app_reload(a, false);
+    CHECK(listen(a)->loop && a->audio.ambient_enabled);
+    CHECK(og_file_remove(file));
+    app_reload(a, false);
+    CHECK(!listen(a)->loop && !a->audio.ambient_enabled);
+}
+
 int main(void) {
     App *a = (App *)og_calloc(1, sizeof(App));
     if (!a) return 1;
@@ -307,6 +321,7 @@ int main(void) {
     test_traffic(a);
     test_car(a, w);
     test_clock(a, w);
+    test_recording(a);
 
     /* Leaving soon after a change still saves the station. */
     a->settings.radio_station = 3;
