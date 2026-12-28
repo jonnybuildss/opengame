@@ -270,7 +270,8 @@ og-release policy --key /secure/opengame-release.key --sequence 1 \
 
 Publish releases manually after maintainer review by uploading every file in
 the distribution directory to a GitHub release tagged `v<version>` or
-`<version>`. The CI workflow only builds and tests.
+`<version>`. The CI workflow only builds and tests. Pushing a `v*` tag runs the
+release workflow, which publishes desktop downloads without signed manifests.
 
 ## Limitations
 
