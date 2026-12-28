@@ -512,6 +512,8 @@ void civ_menu(App *a) {
             waypoint(a, stadium.x, stadium.z, og_site_name(OG_SITE_STADIUM));
             return;
         }
+        if (act(a, "Enter a tournament", CIV_OP_TOURNAMENT, 0, 0, 0)) return;
+        if (act(a, "Coach the local team", CIV_OP_COACH, 0, 0, 0)) return;
         if (act(a, "Try out for this team", CIV_OP_TRYOUT, u->team, 0, 0)) return;
         if (t->owner == CIV_NONE && act(a, F("Buy this team for %u %s", (unsigned)cost_of(c, t->country, 20000),
                                              c->countries[t->country].code), CIV_OP_BUY_TEAM, u->team, 0, 0)) return;
@@ -543,6 +545,9 @@ void civ_menu(App *a) {
             ui_label(a, F("%s: %s", words[i], word));
         }
         if (act(a, "Meet new people", CIV_OP_SOCIALIZE, 0, 0, 0)) return;
+        if (act(a, p->art >= 5 ? "Perform a concert" : "Attend a concert", CIV_OP_CONCERT, 0, 0, 0)) return;
+        if (act(a, "Visit a museum", CIV_OP_MUSEUM, 0, 0, 0)) return;
+        if (act(a, "Exhibit your collection", CIV_OP_EXHIBIT, 0, 0, 0)) return;
         if (n->festival && act(a, "Join the festival", CIV_OP_FESTIVAL, 0, 0, 0)) return;
         uint32_t q = quantity(a);
         if (act(a, "Donate to the community", CIV_OP_DONATE, 0, 0, q)) return;

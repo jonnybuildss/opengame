@@ -251,6 +251,57 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
             }
         }
         NO("Go to your cabin to rest");
+    case CIV_OP_CONCERT:
+        if (p->cooldown >= 5) NO("You have done enough today");
+        if (p->art >= 5) {
+            p->cooldown++;
+            earn(p, here, local(c, here, 50 + p->fame * 3u));
+            p->fame = adj(p->fame, 2);
+        } else {
+            if (!spend(p, here, local(c, here, 25))) NO("A ticket costs 25");
+            p->cooldown++;
+            p->happiness = adj(p->happiness, 8);
+            p->stress = adj(p->stress, -8);
+        }
+        return true;
+    case CIV_OP_MUSEUM:
+        if (p->cooldown >= 5) NO("You have done enough today");
+        if (!spend(p, here, local(c, here, 15))) NO("A museum ticket costs 15");
+        p->cooldown++;
+        p->education = adj(p->education, 2);
+        p->languages[here] = adj(p->languages[here], 3);
+        return true;
+    case CIV_OP_EXHIBIT: {
+        int items = 0;
+        for (int i = 0; i < CIV_COLLECTIBLES; i++) items += p->collection[i];
+        if (!items) NO("Collect some items at auction first");
+        if (p->cooldown >= 5) NO("You have done enough today");
+        p->cooldown++;
+        earn(p, here, local(c, here, 20u * (uint32_t)OG_MIN(items, 20)));
+        p->fame = adj(p->fame, 1);
+        n->culture_level = adj(n->culture_level, 1);
+        return true;
+    }
+    case CIV_OP_TOURNAMENT:
+        if (p->cooldown >= 5) NO("You have done enough today");
+        if (m->life.energy < 20) NO("You are too tired");
+        if (!spend(p, here, local(c, here, 50))) NO("Entry costs 50");
+        p->cooldown++;
+        m->life.energy -= 20;
+        skill(p, CIV_SKILL_SPORT, 3);
+        if (p->skills[CIV_SKILL_SPORT] + p->fitness / 2 + (int)rnd(c, 50) > 75) {
+            earn(p, here, local(c, here, 250));
+            p->fame = adj(p->fame, 2);
+            news(c, "%.20s won a tournament in %s.", m->name, n->capital);
+        }
+        return true;
+    case CIV_OP_COACH:
+        if (p->skills[CIV_SKILL_SPORT] < 40) NO("You need 40 athletics to coach");
+        if (p->cooldown >= 5) NO("You have done enough today");
+        p->cooldown++;
+        c->teams[here].rating = adj(c->teams[here].rating, 1);
+        earn(p, here, local(c, here, 60));
+        return true;
     default:
         NO("Unknown action");
     }
