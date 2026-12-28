@@ -82,6 +82,11 @@ static void extra_day(OgWorld *w);
 static bool extra_apply(OgWorld *w, int actor, const CivAction *a, const char **reason);
 static bool extra_validate(const OgCiv *c, int members);
 static void extra_serialize(Ser *s, OgCiv *c);
+static void life_init(OgCiv *c);
+static void life_day(OgWorld *w);
+static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **reason);
+static bool life_validate(const OgCiv *c, int members);
+static void life_serialize(Ser *s, OgCiv *c);
 
 static uint32_t rnd(OgCiv *c, uint32_t n) {
     c->rng = og_mix64(c->rng + 0x9e3779b97f4a7c15ull);
@@ -277,6 +282,7 @@ void og_civ_init(OgCiv *c, uint64_t seed) {
     }
     more_init(c);
     extra_init(c, seed);
+    life_init(c);
     news(c, "A new age begins for nine nations.");
 }
 
@@ -784,6 +790,7 @@ void og_civ_day(OgWorld *w) {
     for (int i = 0; i < w->member_count; i++) simulate_player(w, i);
     more_day(w);
     extra_day(w);
+    life_day(w);
 
     /* New independent companies replace failed ones. */
     if (rnd(c, 5) == 0) {
@@ -1342,6 +1349,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         earn(p, p->home, local(c, p->home, 1200u * p->home_level));
         p->home = CIV_NONE;
         p->home_level = 0;
+        p->home_style = 0;
         return true;
     case CIV_OP_BUY_CAR: {
         if (a->x < 1 || a->x > 4) NO("Unknown car");
@@ -1355,7 +1363,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         if (m->life.driving) NO("Exit the car first");
         CivCountry *d = &c->countries[a->x];
         if (d->relation[p->citizenship] == CIV_REL_WAR && p->job != CIV_JOB_SOLDIER) NO("Travel to that country is closed by war");
-        if (!spend(p, here, local(c, here, 50))) NO("A ticket costs 50 in local currency");
+        if (p->citizenship2 != a->x + 1 && !spend(p, here, local(c, here, 50))) NO("A ticket costs 50 in local currency");
         teleport(w, m, a->x);
         if (p->quest == 2 && p->quest_target == a->x) p->quest_amount = 0;
         return true;
@@ -1543,7 +1551,7 @@ bool og_civ_validate(const OgCiv *c, int members) {
     }
     for (int i = 0; i < c->news_count; i++)
         if (!og_text_valid(c->news[i].text, sizeof(c->news[i].text), true)) return false;
-    return more_validate(c, members) && extra_validate(c, members);
+    return more_validate(c, members) && extra_validate(c, members) && life_validate(c, members);
 }
 
 /* One field list drives both encoding and decoding. */
@@ -1556,9 +1564,9 @@ static void sstr(Ser *s, char *v, size_t cap) { if (s->w) og_put_str(s->w, v); e
 static void sbytes(Ser *s, void *v, size_t n) { if (s->w) og_put(s->w, v, n); else og_get(s->r, v, n); }
 
 static void serialize(Ser *s, OgCiv *c) {
-    uint8_t version = 3;
+    uint8_t version = 4;
     s8(s, &version);
-    if ((version < 1 || version > 3) && s->r) { s->r->ok = false; return; }
+    if ((version < 1 || version > 4) && s->r) { s->r->ok = false; return; }
     s32(s, &c->day); s64(s, &c->rng); s16(s, &c->season); s8(s, &c->champion); s8(s, &c->news_count);
     for (int i = 0; i < OG_COUNTRIES; i++) {
         CivCountry *n = &c->countries[i];
@@ -1630,6 +1638,8 @@ static void serialize(Ser *s, OgCiv *c) {
         extra_init(c, c->rng);
         for (int i = 0; i < OG_MAX_MEMBERS; i++) if (c->players[i].active) extra_player_init(&c->players[i]);
     }
+    if (version >= 4) life_serialize(s, c);
+    else if (s->r->ok) life_init(c);
 }
 
 void og_civ_encode(const OgCiv *c, OgWriter *w) {
@@ -1646,3 +1656,4 @@ bool og_civ_decode(OgCiv *c, OgReader *r) {
 
 #include "civ_more.inc"
 #include "civ_extra.inc"
+#include "civ_life.inc"

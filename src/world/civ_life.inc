@@ -1,0 +1,170 @@
+/* Auctions, collectibles, holidays and personal well-being. */
+
+const char *og_civ_collectible(int k) {
+    static const char *const n[CIV_COLLECTIBLES] = {"Painting", "Sculpture", "Rare coin", "Antique vase",
+                                                    "Vintage watch", "Fossil", "Manuscript", "Jewel"};
+    return k >= 0 && k < CIV_COLLECTIBLES ? n[k] : "Collectible";
+}
+const char *og_civ_title(int k) {
+    static const char *const n[] = {"Citizen", "Honored citizen", "Knight", "Baron", "Duke"};
+    return k >= 0 && k < 5 ? n[k] : "Citizen";
+}
+const char *og_civ_holiday(int k) {
+    static const char *const n[] = {"", "New Year", "Spring festival", "Midsummer", "Harvest day", "Winter lights"};
+    return k >= 0 && k < 6 ? n[k] : "";
+}
+
+static void life_init(OgCiv *c) {
+    for (int i = 0; i < CIV_COLLECTIBLES; i++) c->collectible_value[i] = 500 + rnd(c, 3000);
+    c->holiday = 0;
+}
+
+static void life_day(OgWorld *w) {
+    OgCiv *c = w->civ;
+    uint32_t d = c->day % 120;
+    c->holiday = d < 2 ? 1 : d >= 15 && d < 17 ? 2 : d >= 45 && d < 47 ? 3 : d >= 75 && d < 77 ? 4 : d >= 105 && d < 107 ? 5 : 0;
+    if (c->holiday && (d == 0 || d == 15 || d == 45 || d == 75 || d == 105)) {
+        news(c, "People around the world celebrate %s.", og_civ_holiday(c->holiday));
+        for (int i = 0; i < OG_COUNTRIES; i++) c->countries[i].happiness = adj(c->countries[i].happiness, 3);
+    }
+    for (int i = 0; i < CIV_COLLECTIBLES; i++) {
+        int change = (int)rnd(c, 7) - 3 + (c->cycle > 60 ? 1 : c->cycle < 40 ? -1 : 0);
+        int64_t v = (int64_t)c->collectible_value[i] * (100 + change) / 100;
+        c->collectible_value[i] = (uint32_t)OG_CLAMP(v, 100, 1000000);
+    }
+    for (int i = 0; i < CIV_AUCTIONS; i++) {
+        CivAuction *au = &c->auctions[i];
+        if (!au->active) {
+            if (rnd(c, 6) == 0) {
+                int item = (int)rnd(c, CIV_COLLECTIBLES);
+                *au = (CivAuction){1, (uint8_t)item, CIV_NONE, 5, c->collectible_value[item] * 6 / 10};
+            }
+            continue;
+        }
+        if (au->bidder < w->member_count && rnd(c, 4) == 0 && au->bid < c->collectible_value[au->item] * 12 / 10) {
+            CivPlayer *b = &c->players[au->bidder];
+            b->wallet[0] = addm(b->wallet[0], au->bid);
+            au->bidder = CIV_NONE;
+            au->bid = addm(au->bid, au->bid / 10);
+        }
+        if (au->days) au->days--;
+        if (!au->days) {
+            if (au->bidder < w->member_count) {
+                CivPlayer *b = &c->players[au->bidder];
+                if (b->collection[au->item] < 99) b->collection[au->item]++;
+                news(c, "%.20s won a %s at auction.", w->members[au->bidder].name, og_civ_collectible(au->item));
+            }
+            memset(au, 0, sizeof(*au));
+        }
+    }
+    for (int i = 0; i < w->member_count; i++) {
+        CivPlayer *p = &c->players[i];
+        int delta = p->job ? 1 : -1;
+        if (p->loan) delta++;
+        if (p->home_style) delta--;
+        if (p->pet) delta--;
+        p->stress = adj(p->stress, delta);
+        if (p->stress > 80) p->health = adj(p->health, -2);
+        if (p->home_style && p->home < OG_COUNTRIES) p->happiness = adj(p->happiness, 1);
+    }
+}
+
+static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **reason) {
+    OgCiv *c = w->civ;
+    OgMember *m = &w->members[actor];
+    CivPlayer *p = &c->players[actor];
+    int here = og_civ_player_country(w, actor);
+    CivCountry *n = &c->countries[here];
+    uint32_t amt = a->amount;
+    switch (a->op) {
+    case CIV_OP_BID: {
+        if (a->x < 0 || a->x >= CIV_AUCTIONS || !c->auctions[a->x].active) NO("That auction has ended");
+        CivAuction *au = &c->auctions[a->x];
+        if (au->bidder == actor) NO("You already hold the highest bid");
+        uint32_t bid = addm(au->bid, au->bid / 10 + 1);
+        if (!spend(p, 0, bid)) NO("Not enough base currency for this bid");
+        if (au->bidder < w->member_count) earn(&c->players[au->bidder], 0, au->bid);
+        au->bidder = (uint8_t)actor;
+        au->bid = bid;
+        return true;
+    }
+    case CIV_OP_SELL_COLLECTIBLE:
+        if (a->x < 0 || a->x >= CIV_COLLECTIBLES || !p->collection[a->x]) NO("You do not own that collectible");
+        p->collection[a->x]--;
+        earn(p, 0, c->collectible_value[a->x] * 9 / 10);
+        return true;
+    case CIV_OP_THERAPY:
+        if (!spend(p, here, local(c, here, 50))) NO("Therapy costs 50");
+        p->stress = adj(p->stress, -25);
+        return true;
+    case CIV_OP_DECORATE:
+        if (p->home >= OG_COUNTRIES) NO("Buy a home first");
+        if (p->home_style >= 5) NO("Your home is fully decorated");
+        if (!spend(p, p->home, local(c, p->home, 400u * (p->home_style + 1u)))) NO("Not enough currency");
+        p->home_style++;
+        return true;
+    case CIV_OP_CHARITY:
+        if (!amt || !spend(p, here, amt)) NO("Not enough local currency");
+        p->charity = (uint16_t)OG_MIN(60000u, p->charity + amt / 100);
+        n->health = adj(n->health, amt >= 500 ? 1 : 0);
+        p->reputation = adj(p->reputation, amt >= 100 ? 1 : 0);
+        p->stress = adj(p->stress, -2);
+        return true;
+    case CIV_OP_DUAL_CITIZEN:
+        if (here == p->citizenship) NO("Travel to another country first");
+        if (p->languages[here] < 60) NO("Learn the local language first");
+        if (!spend(p, here, local(c, here, 1500))) NO("Dual citizenship costs 1500");
+        p->citizenship2 = (uint8_t)(here + 1);
+        return true;
+    case CIV_OP_TITLE:
+        if (p->title >= 4) NO("You hold the highest title");
+        if (p->reputation < 40 + p->title * 15 || p->charity < 10 * (p->title + 1)) NO("You need more reputation and charity");
+        p->title++;
+        news(c, "%.20s was named %s.", m->name, og_civ_title(p->title));
+        return true;
+    case CIV_OP_HOLIDAY:
+        if (!c->holiday) NO("There is no holiday today");
+        if (p->cooldown >= 5) NO("You have done enough today");
+        p->cooldown++;
+        p->happiness = adj(p->happiness, 10);
+        p->stress = adj(p->stress, -10);
+        m->life.energy = adj(m->life.energy, 20);
+        return true;
+    default:
+        NO("Unknown action");
+    }
+}
+
+static bool life_validate(const OgCiv *c, int members) {
+    if (c->holiday > 5) return false;
+    for (int i = 0; i < CIV_COLLECTIBLES; i++) if (c->collectible_value[i] > 1000000) return false;
+    for (int i = 0; i < CIV_AUCTIONS; i++) {
+        const CivAuction *au = &c->auctions[i];
+        if (au->active > 1) return false;
+        if (au->active && (au->item >= CIV_COLLECTIBLES || !member_ref(au->bidder, members) || au->bid > MONEY_MAX)) return false;
+    }
+    for (int i = 0; i < members; i++) {
+        const CivPlayer *p = &c->players[i];
+        if (!p->active) continue;
+        if (p->stress > 100 || p->home_style > 5 || p->citizenship2 > OG_COUNTRIES || p->title > 4) return false;
+        for (int k = 0; k < CIV_COLLECTIBLES; k++) if (p->collection[k] > 99) return false;
+    }
+    return true;
+}
+
+static void life_serialize(Ser *s, OgCiv *c) {
+    s8(s, &c->holiday);
+    for (int i = 0; i < CIV_COLLECTIBLES; i++) s32(s, &c->collectible_value[i]);
+    for (int i = 0; i < CIV_AUCTIONS; i++) {
+        CivAuction *au = &c->auctions[i];
+        s8(s, &au->active);
+        if (!au->active) continue;
+        s8(s, &au->item); s8(s, &au->bidder); s8(s, &au->days); s32(s, &au->bid);
+    }
+    for (int i = 0; i < OG_MAX_MEMBERS; i++) {
+        CivPlayer *p = &c->players[i];
+        if (!p->active) continue;
+        sbytes(s, p->collection, CIV_COLLECTIBLES);
+        s8(s, &p->stress); s8(s, &p->home_style); s16(s, &p->charity); s8(s, &p->citizenship2); s8(s, &p->title);
+    }
+}

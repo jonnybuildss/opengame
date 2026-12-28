@@ -6,7 +6,7 @@
 enum {
     P_HOME, P_PROFILE, P_BANK, P_MARKET, P_WORK, P_BUSINESS, P_STOCKS, P_COUNTRIES,
     P_GOVERNMENT, P_WAR, P_SPORTS,     P_SOCIETY, P_PROPERTY, P_CRAFT, P_TRADE, P_NEWS,
-    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME, P_STATE, P_GOALS, P_BUILD, P_POLITICS, P_ROUTES, P_MEDIA, P_WORLD, P_PLAYERS, P_STATS, P_GUIDE,
+    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME, P_STATE, P_GOALS, P_BUILD, P_POLITICS, P_ROUTES, P_MEDIA, P_WORLD, P_PLAYERS, P_STATS, P_GUIDE, P_AUCTION,
     P_COUNT
 };
 
@@ -17,7 +17,7 @@ static const char *const pages[P_COUNT] = {
     "Player trading", "World news",
     "Careers", "Family", "Lifestyle", "Organizations", "Real estate", "Bonds and takeovers",
     "Leisure and games", "Underworld", "National projects", "Milestones", "Construction",
-    "Politics", "Trade routes", "Media", "International affairs", "Other players", "World statistics", "Guide"
+    "Politics", "Trade routes", "Media", "International affairs", "Other players", "World statistics", "Guide", "Auctions and collections"
 };
 
 static const uint32_t colors[OG_COUNTRIES] = {
@@ -209,7 +209,7 @@ void civ_menu(App *a) {
         static const struct { const char *group; int page; } menu[] = {
             {"You", P_GUIDE}, {NULL, P_PROFILE}, {NULL, P_FAMILY}, {NULL, P_LIFESTYLE}, {NULL, P_GOALS},
             {"Money and work", P_BANK}, {NULL, P_MARKET}, {NULL, P_WORK}, {NULL, P_CAREER},
-            {NULL, P_BUSINESS}, {NULL, P_STOCKS}, {NULL, P_FINANCE}, {NULL, P_ROUTES}, {NULL, P_TRADE},
+            {NULL, P_BUSINESS}, {NULL, P_STOCKS}, {NULL, P_FINANCE}, {NULL, P_AUCTION}, {NULL, P_ROUTES}, {NULL, P_TRADE},
             {NULL, P_PROPERTY}, {NULL, P_REALTY}, {NULL, P_CRAFT}, {NULL, P_BUILD},
             {"Nations", P_COUNTRIES}, {NULL, P_GOVERNMENT}, {NULL, P_POLITICS}, {NULL, P_STATE},
             {NULL, P_WORLD}, {NULL, P_WAR}, {NULL, P_NEWS}, {NULL, P_STATS}, {NULL, P_MEDIA},
@@ -611,6 +611,14 @@ void civ_menu(App *a) {
     case P_LIFESTYLE:
         ui_label(a, F("Fitness %u, happiness %u, outfit %s, pet %s", p->fitness, p->happiness,
                       og_civ_outfit(p->outfit), og_civ_pet(p->pet)));
+        ui_label(a, F("Stress %u, title %s", p->stress, og_civ_title(p->title)));
+        if (c->holiday && act(a, F("Celebrate %s", og_civ_holiday(c->holiday)), CIV_OP_HOLIDAY, 0, 0, 0)) return;
+        if (act(a, "See a therapist", CIV_OP_THERAPY, 0, 0, 0)) return;
+        if (p->home < OG_COUNTRIES && act(a, F("Decorate your home (level %u)", p->home_style), CIV_OP_DECORATE, 0, 0, 0)) return;
+        if (act(a, F("Give 500 %s to charity", n->code), CIV_OP_CHARITY, 0, 0, 500)) return;
+        if (act(a, "Apply for an honorary title", CIV_OP_TITLE, 0, 0, 0)) return;
+        if (here != p->citizenship && p->citizenship2 != here + 1 &&
+            act(a, F("Apply for dual citizenship in %s", n->name), CIV_OP_DUAL_CITIZEN, 0, 0, 0)) return;
         if (act(a, "Exercise", CIV_OP_EXERCISE, 0, 0, 0)) return;
         if (act(a, "Relax at a spa", CIV_OP_RELAX, 0, 0, 0)) return;
         if (act(a, "Go sightseeing", CIV_OP_TOUR, 0, 0, 0)) return;
@@ -877,6 +885,20 @@ void civ_menu(App *a) {
         }
         break;
     }
+
+    case P_AUCTION:
+        ui_label(a, F("Auctions use %s. You have %u.", c->countries[0].code, (unsigned)p->wallet[0]));
+        for (int i = 0; i < CIV_AUCTIONS; i++) {
+            CivAuction *au = &c->auctions[i];
+            if (!au->active) continue;
+            if (act(a, F("Bid on %s: %u (%u days%s)", og_civ_collectible(au->item), (unsigned)au->bid, au->days,
+                         au->bidder == me ? ", you lead" : ""), CIV_OP_BID, i, 0, 0)) return;
+        }
+        ui_label_color(a, "Your collection", 0xffffff);
+        for (int i = 0; i < CIV_COLLECTIBLES; i++)
+            if (p->collection[i] && act(a, F("Sell %s x%u (worth %u)", og_civ_collectible(i), p->collection[i],
+                                             (unsigned)c->collectible_value[i]), CIV_OP_SELL_COLLECTIBLE, i, 0, 0)) return;
+        break;
 
     case P_GUIDE:
         ui_label(a, "This world has nine countries, each with its own capital, currency, language and government.");

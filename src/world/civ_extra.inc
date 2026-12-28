@@ -516,7 +516,7 @@ static bool extra_apply(OgWorld *w, int actor, const CivAction *a, const char **
         p->health = (uint8_t)OG_MAX(1, (int)p->health - (int)amt);
         return true;
     default:
-        NO("Unknown action");
+        return life_apply(w, actor, a, reason);
     }
 #undef PAY
 #undef RULER

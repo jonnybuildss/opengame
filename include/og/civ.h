@@ -52,6 +52,8 @@ enum {
 #define CIV_TREATIES 12
 #define CIV_MEDIA 6
 #define CIV_ROUTES 16
+#define CIV_COLLECTIBLES 8
+#define CIV_AUCTIONS 8
 
 enum { CIV_SKILL_TRADE, CIV_SKILL_INDUSTRY, CIV_SKILL_COMBAT, CIV_SKILL_SPORT, CIV_SKILL_POLITICS, CIV_SKILLS };
 
@@ -216,7 +218,21 @@ typedef struct {
     uint8_t spouse_player; /* member + 1 */
     uint8_t proposal;      /* member + 1 who proposed */
     uint16_t contracts;
+    uint8_t collection[CIV_COLLECTIBLES];
+    uint8_t stress;
+    uint8_t home_style;
+    uint16_t charity;
+    uint8_t citizenship2; /* country + 1 */
+    uint8_t title;
 } CivPlayer;
+
+typedef struct {
+    uint8_t active;
+    uint8_t item;
+    uint8_t bidder; /* member or CIV_NONE */
+    uint8_t days;
+    uint32_t bid;
+} CivAuction;
 
 typedef struct {
     uint8_t active;
@@ -294,6 +310,9 @@ struct OgCiv {
     CivMedia media[CIV_MEDIA];
     CivRoute routes[CIV_ROUTES];
     uint8_t climate;
+    CivAuction auctions[CIV_AUCTIONS];
+    uint32_t collectible_value[CIV_COLLECTIBLES];
+    uint8_t holiday;
     uint8_t cycle;      /* global economic cycle 0..100 */
     uint8_t olympics;
     uint16_t medals[OG_COUNTRIES];
@@ -343,6 +362,8 @@ typedef enum {
     CIV_OP_GIFT_GOODS, CIV_OP_TRANSFER_COMPANY, CIV_OP_HIRE_PLAYER, CIV_OP_HURT, CIV_OP_FISH, CIV_OP_FORAGE,
     CIV_OP_MERGE, CIV_OP_FRANCHISE, CIV_OP_SUPPLY, CIV_OP_CONVERT_ALL, CIV_OP_SELL_ALL,
     CIV_OP_TAXI, CIV_OP_HOTEL, CIV_OP_SITE_TRIP,
+    CIV_OP_BID, CIV_OP_SELL_COLLECTIBLE, CIV_OP_THERAPY, CIV_OP_DECORATE,
+    CIV_OP_CHARITY, CIV_OP_DUAL_CITIZEN, CIV_OP_TITLE, CIV_OP_HOLIDAY,
     CIV_OP_COUNT
 } CivOp;
 
@@ -399,6 +420,9 @@ const char *og_civ_party(int k);
 const char *og_civ_office(int k);
 const char *og_civ_degree(int k);
 const char *og_civ_treaty(int k);
+const char *og_civ_collectible(int k);
+const char *og_civ_title(int k);
+const char *og_civ_holiday(int k);
 uint32_t og_civ_local(const OgCiv *c, int country, uint32_t base);
 
 #endif
