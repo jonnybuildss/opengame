@@ -445,8 +445,8 @@ cleanup:
     close_updater(a);
     app_close_launch_window(a);
     if (a->audio_open) og_audio_close();
-    og_pad_close();
     if (a->window) og_window_destroy(a->window);
+    og_pad_close();
     cl_stream_free(&a->stream, NULL);
     cl_renderer_free(&a->renderer);
     cl_mesh_free(&a->character);

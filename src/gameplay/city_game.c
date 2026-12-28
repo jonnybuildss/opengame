@@ -523,8 +523,8 @@ void city_tick(App *a,double dt) {
         c->body_yaw=d.yaw;
         if (d.collided && c->time>c->collision_notice) {
             cl_audio_play(&a->audio,CL_SND_LAND,.35f,0);
-            app_bump(a,.8f,.25f);
             c->collision_notice=c->time+.6;
+            app_bump(a,.8f,.25f);
         }
         if (fabs(c->car_speed)>2 && a->screen==SCR_PLAY) {
             float target=c->car_yaw;

@@ -45,39 +45,51 @@ Restoring over an existing identity requires `--force`.
 The main menu's **Play** button creates a city automatically. **Continue** opens
 the most recently played world.
 
-| Action | Keyboard and mouse | Controller |
-| --- | --- | --- |
-| Walk / steer | W, A, S, D | Left stick |
-| Accelerate, brake and reverse | W, S | Right and left trigger |
-| Look | Mouse | Right stick |
-| Jump / car handbrake | Space | A |
-| Sprint | Shift | Press the left stick |
-| Talk, shop, deliver, rest | E | X |
-| Enter / exit car | F | Y |
-| Switch third-person / first-person camera | V | Press the right stick |
-| City map | M | View |
-| Phone | Tab or P | D-pad up |
-| Chat | T or Enter | D-pad down |
-| Diagnostics | F3 | |
-| Save | F5 | |
-| Return to starting point | H | |
-| Fullscreen | F11 | |
-| Pause | Escape | Menu |
-
-The names are those of an Xbox controller. PlayStation and Nintendo controllers
-use the buttons in the same places, and the game shows the names that are printed
-on them.
+| Action | Default |
+| --- | --- |
+| Walk / accelerate, brake and reverse | W, A, S, D |
+| Look | Mouse |
+| Jump / car handbrake | Space |
+| Sprint | Shift |
+| Talk, shop, deliver, rest | E |
+| Enter / exit car | F |
+| Switch third-person / first-person camera | V |
+| City map | M |
+| Phone | Tab or P |
+| Chat | T or Enter |
+| Diagnostics | F3 |
+| Save | F5 |
+| Return to starting point | H |
+| Fullscreen | F11 |
+| Pause | Escape |
 
 Movement, interaction, vehicle, chat and other main controls can be changed in
 Settings > Controls. Menus support mouse, arrow keys, Tab, Enter and Escape.
 
 ### Controllers
 
-Controllers can be connected at any time and need no setup. `app_controller` in
-`src/gameplay/pad.c` reads the controller once per frame, before the game looks at
-its input. `cl_pad_update` in `src/input/controller.c` then presses the keys from
-the settings and fills in the sticks and triggers as numbers. Menus, text fields
-and new features that use these keys therefore work without code of their own.
+Controllers can be connected at any time and need no setup. These are the names on
+an Xbox controller. PlayStation and Nintendo controllers use the buttons in the
+same places, and the game shows the names that are printed on them.
+
+| Action | Controller |
+| --- | --- |
+| Walk / steer | Left stick |
+| Accelerate / brake and reverse | Right trigger / left trigger |
+| Look | Right stick |
+| Jump / car handbrake | A |
+| Sprint | Press the left stick |
+| Talk, shop, deliver, rest | X |
+| Enter / exit car | Y |
+| Switch camera | Press the right stick |
+| City map / pause | View / Menu |
+| Phone / chat | D-pad up / D-pad down |
+
+`app_controller` in `src/gameplay/pad.c` reads the controller once per frame, before
+the game looks at its input. `cl_pad_update` in `src/input/controller.c` then
+presses the keys from the settings and fills in the sticks and triggers as numbers.
+Menus, text fields and new features that use these keys therefore work without code
+of their own.
 
 - A button that is down while the screen changes is ignored until it is released.
 - In a text field, A opens a keyboard on the screen. On the map, the left stick

@@ -1,8 +1,8 @@
 #ifndef OG_CLIENT_APP_H
 #define OG_CLIENT_APP_H
 
-#include "og/client.h"
 #include "og/controller.h"
+#include "og/client.h"
 #include "city_game.h"
 
 typedef enum {
