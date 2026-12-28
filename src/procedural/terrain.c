@@ -1,4 +1,5 @@
 #include "og/world.h"
+#include "og/building.h"
 #include "og/city.h"
 
 static uint64_t cell_hash(uint64_t seed, int32_t x, int32_t z, uint64_t salt) {
@@ -125,7 +126,9 @@ OgVec3 og_world_spawn(const OgWorld *w) {
 
 bool og_world_solid(const OgWorld *w, int32_t x, int32_t y, int32_t z) {
     const OgEdit *e = og_world_edit(w, OG_EDIT_BLOCK, x, y, z);
-    return e && e->value != OG_MAT_AIR && e->value != OG_MAT_WATER;
+    if (e && e->value != OG_MAT_AIR && e->value != OG_MAT_WATER) return true;
+    const OgEdit *b = og_world_edit(w, OG_EDIT_BUILD, x, y, z);
+    return og_build_block_solid(b);
 }
 
 bool og_terrain_encode(const OgTerrain *t, OgWriter *w) {

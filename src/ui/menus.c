@@ -1,4 +1,5 @@
 #include "../gameplay/app.h"
+#include "../gameplay/building_ui.h"
 #include "og/session_ext.h"
 #include <stdarg.h>
 
@@ -801,10 +802,12 @@ void ui_draw(App *a) {
         if (!a->player_ready) hud(a);
         else {
             city_hud(a);
+            building_hud(a);
             if (a->settings.diagnostics) diagnostics(a);
         }
         break;
     case SCR_MAP: case SCR_PHONE: case SCR_DIALOGUE: city_menu(a); break;
+    case SCR_BUILDING: building_menu(a); break;
     case SCR_PAUSE: pause_menu(a); break;
     case SCR_SETTINGS: settings_menu(a); break;
     case SCR_CONTROLS: controls_menu(a); break;

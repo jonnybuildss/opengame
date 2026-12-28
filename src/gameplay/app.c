@@ -1,4 +1,5 @@
 #include "app.h"
+#include "building_ui.h"
 #include "og/client_updates.h"
 #include "og/session_ext.h"
 #include <stdarg.h>
@@ -274,6 +275,7 @@ static OgWorld *new_world(void) {
 
 static void reset_player(App *a) {
     city_reset(a);
+    building_reset(a);
     a->player_ready = false;
     a->accumulator = 0;
     a->jump_queued = false;
@@ -565,6 +567,8 @@ static void submit_position(App *a) {
         og_session_move(a->session, a->body.position,
                         a->city.driving ? a->city.car_yaw : a->city.body_yaw, a->pitch);
 }
+
+void app_submit_position(App *a) { submit_position(a); }
 
 bool app_save(App *a) {
     if (!a->session) return true;
@@ -1067,7 +1071,7 @@ bool app_interact(App *a, bool place) {
             }
         }
         sound = CL_SND_PLACE;
-    } else if (h->kind == OG_EDIT_BLOCK) {
+    } else if (h->kind == OG_EDIT_BLOCK || h->kind == OG_EDIT_BUILD) {
         act.type = OG_ACT_REMOVE;
         act.x = h->x; act.y = h->y; act.z = h->z;
     } else if (h->kind == OG_EDIT_OBJECT) {
@@ -1169,6 +1173,7 @@ void app_tick(App *a, double dt) {
         }
     }
     sync_entities(a, dt);
+    if (a->player_ready && !a->opt.dedicated) building_tick(a, dt);
     a->ticks++;
 }
 
@@ -1207,6 +1212,7 @@ void app_render(App *a, double alpha) {
                 }
             }
             if (pass == 0) city_render_entities(a, feet);
+            if (pass == 1) building_render(a, true);
         }
         cl_renderer_end(r);
     } else {

@@ -5,11 +5,11 @@
 #define OG_CHUNK_SIZE 16
 #define OG_REGION_CHUNKS 8
 #define OG_WORLD_LIMIT 100000000
-#define OG_MAX_EDITS 8192
+#define OG_MAX_EDITS 24576
 #define OG_MAX_MEMBERS 32
 #define OG_MAX_INVITES 32
 #define OG_MAX_REGIONS 32
-#define OG_EDIT_HASH 16384
+#define OG_EDIT_HASH 32768
 
 typedef enum {
     OG_ACCESS_PUBLIC = 0,
@@ -55,7 +55,8 @@ typedef enum {
 typedef enum {
     OG_EDIT_BLOCK = 1,   /* value = material placed at x,y,z; air removes it */
     OG_EDIT_TERRAIN = 2, /* x,z column; y = 0; terrain height stored in height */
-    OG_EDIT_OBJECT = 3   /* removed procedural object; x,z identify its anchor */
+    OG_EDIT_OBJECT = 3,  /* removed procedural object; x,z identify its anchor */
+    OG_EDIT_BUILD = 4    /* value = OgBuildBlock; height = orientation/state metadata */
 } OgEditKind;
 
 typedef struct {
@@ -118,6 +119,8 @@ typedef struct {
     uint64_t lease_tick;
 } OgRegion;
 
+typedef struct OgBuild OgBuild;
+
 /* Persistent, canonical world state. Runtime chunk caches are separate. */
 typedef struct {
     uint8_t id[16];
@@ -149,6 +152,7 @@ typedef struct {
     uint32_t content_version;
     uint16_t extension_len;
     uint8_t extensions[1024]; /* preserved optional tagged records */
+    OgBuild *build; /* allocated with the world; hand building state */
 } OgWorld;
 
 typedef struct {

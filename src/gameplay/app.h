@@ -8,7 +8,7 @@ typedef enum {
     SCR_MAIN, SCR_CREATE, SCR_LOAD, SCR_PLAY, SCR_PAUSE, SCR_SETTINGS,
     SCR_CONTROLS, SCR_MULTIPLAYER, SCR_PLAYERS, SCR_RESOURCES, SCR_UPDATES,
     SCR_SAVES, SCR_IDENTITY, SCR_INVENTORY, SCR_CHAT, SCR_CONFIRM,
-    SCR_MAP, SCR_PHONE, SCR_DIALOGUE
+    SCR_MAP, SCR_PHONE, SCR_DIALOGUE, SCR_BUILDING
 } AppScreen;
 
 typedef struct {
@@ -167,6 +167,7 @@ typedef struct {
     OgDiscovered discovered[OG_MAX_DISCOVERED];
     size_t discovered_count;
     CityGame city;
+    struct OgBuildUI *building;
 
     OgLocalRelease local;
     OgSessionCompat compat;
@@ -212,6 +213,7 @@ bool city_input(App *a);
 float city_hour(App *a);
 OgMember *city_member(App *a);
 bool app_quick_play(App *a);
+void app_submit_position(App *a);
 
 /* UI primitives */
 const uint8_t *cl_font_glyph(unsigned c);

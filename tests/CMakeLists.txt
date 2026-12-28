@@ -15,3 +15,4 @@ endforeach()
 
 og_add_test(test_city city_test.c)
 og_add_test(test_compat test_compat.c)
+og_add_test(building_test building_test.c)
