@@ -106,7 +106,30 @@ void og_build_block_mesh(ClMesh *m, int kind, uint16_t meta,
     }
     case OG_BLK_LIGHT: {
         rbox(m, rot, x + .42f, y, z + .42f, x + .58f, y + .75f, z + .58f, CL_METAL, 110);
-        rbox(m, rot, x + .28f, y + .75f, z + .28f, x + .72f, y + .98f, z + .72f, CL_LAMP, 180);
+        bool on = (meta & OG_BLK_META_ACTIVE) != 0;
+        rbox(m, rot, x + .28f, y + .75f, z + .28f, x + .72f, y + .98f, z + .72f,
+             on ? CL_LAMP : OG_MAT_CRYSTAL, on ? 180 : 120);
+        return;
+    }
+    case OG_BLK_BED: {
+        rbox(m, rot, x + .06f, y, z + .08f, x + .94f, y + .35f, z + .92f, OG_MAT_WOOD, 112);
+        rbox(m, rot, x + .1f, y + .35f, z + .1f, x + .9f, y + .55f, z + .9f, OG_MAT_CLOTH, 155);
+        rbox(m, rot, x + .1f, y + .55f, z + .1f, x + .9f, y + .63f, z + .38f, CL_WHITE, 170);
+        rbox(m, rot, x + .1f, y + .55f, z + .38f, x + .9f, y + .61f, z + .9f, CL_RED, 135);
+        rbox(m, rot, x + .06f, y, z + .02f, x + .94f, y + .95f, z + .1f, OG_MAT_WOOD, 126);
+        return;
+    }
+    case OG_BLK_TRAPDOOR: {
+        bool open = og_build_meta_open(meta);
+        if (open) {
+            rbox(m, rot, x + .04f, y, z + .08f, x + .16f, y + 1.0f, z + .92f,
+                 OG_MAT_WOOD, 132);
+        } else {
+            rbox(m, rot, x + .04f, y + .78f, z + .04f, x + .96f, y + .9f, z + .96f,
+                 OG_MAT_WOOD, 140);
+            rbox(m, rot, x + .1f, y + .7f, z + .45f, x + .3f, y + .78f, z + .55f,
+                 CL_METAL, 118);
+        }
         return;
     }
     case OG_BLK_SWITCH: {
@@ -158,14 +181,47 @@ void og_build_block_mesh(ClMesh *m, int kind, uint16_t meta,
     }
 }
 
+static void ghost_flags(ClMesh *m) {
+    if (!m) return;
+    for (uint32_t i = 0; i < m->tri_count; i++)
+        m->tris[i].flags |= CL_TRI_WATER | CL_TRI_DOUBLE | CL_TRI_DETAIL;
+    cl_mesh_bounds(m);
+}
+
 void og_build_preview_mesh(ClMesh *m, int kind, uint16_t meta) {
     if (!m) return;
     cl_mesh_free(m);
     og_build_block_mesh(m, kind, meta, 0, 0, 0, 63);
     /* Mark every triangle translucent double-sided so the preview reads as a
      * see-through placement ghost. */
-    for (uint32_t i = 0; i < m->tri_count; i++) {
-        m->tris[i].flags |= CL_TRI_WATER | CL_TRI_DOUBLE | CL_TRI_DETAIL;
+    ghost_flags(m);
+}
+
+void og_build_blueprint_mesh(ClMesh *m, const OgBuildBlueprint *bp, int rotation) {
+    if (!m) return;
+    cl_mesh_free(m);
+    if (!bp || !bp->used) return;
+    rotation &= 3;
+    int count = bp->count <= OG_BLUEPRINT_BLOCKS ? bp->count : OG_BLUEPRINT_BLOCKS;
+    for (int i = 0; i < count; i++) {
+        if (bp->blocks[i].kind <= 0 || bp->blocks[i].kind >= OG_BLK_COUNT) continue;
+        int dx = bp->blocks[i].dx, dz = bp->blocks[i].dz;
+        int rx = dx, rz = dz;
+        if (rotation == 1) { rx = dz; rz = -dx; }
+        else if (rotation == 2) { rx = -dx; rz = -dz; }
+        else if (rotation == 3) { rx = -dz; rz = dx; }
+        uint16_t meta = bp->blocks[i].meta;
+        if (rotation) {
+            uint16_t conn = (uint16_t)((meta & OG_BLK_META_CONN_MASK) >> OG_BLK_META_CONN_SHIFT);
+            uint16_t rot = (uint16_t)((meta + rotation) & OG_BLK_META_ROT_MASK);
+            uint16_t nc = 0;
+            for (int k = 0; k < 4; k++)
+                if (conn & (1u << k)) nc |= (uint16_t)(1u << ((k + rotation) & 3));
+            meta = (uint16_t)((meta & ~(OG_BLK_META_ROT_MASK | OG_BLK_META_CONN_MASK)) |
+                              rot | (nc << OG_BLK_META_CONN_SHIFT));
+        }
+        og_build_block_mesh(m, bp->blocks[i].kind, meta & OG_BLK_META_MAX,
+                            (float)rx, (float)bp->blocks[i].dy, (float)rz, 63);
     }
-    cl_mesh_bounds(m);
+    ghost_flags(m);
 }

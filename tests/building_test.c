@@ -3,6 +3,7 @@
 #include "og/security.h"
 #include "og/platform.h"
 #include "../src/persistence/delta.h"
+#include "../src/rendering/building_render.h"
 
 static int failures, checks;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; \
@@ -111,6 +112,29 @@ static void test_blocks(OgWorld *w, int actor) {
     door = og_world_edit(w, OG_EDIT_BUILD, 5, 90, 0);
     CHECK(door && !og_build_meta_open((uint16_t)door->height));
     CHECK(og_world_solid(w, 5, 90, 0));
+
+    /* Trapdoors open like doors, beds restore energy and lights toggle. */
+    at(w, actor, 4.5, 90, .5);
+    CHECK(place(w, actor, 4, 92, 0, OG_BLK_TRAPDOOR, 0));
+    CHECK(og_world_solid(w, 4, 92, 0));
+    CHECK(og_build_use_block(w, actor, 4, 92, 0, &reason));
+    const OgEdit *trap = og_world_edit(w, OG_EDIT_BUILD, 4, 92, 0);
+    CHECK(trap && og_build_meta_open((uint16_t)trap->height));
+    CHECK(!og_world_solid(w, 4, 92, 0));
+    CHECK(og_build_use_block(w, actor, 4, 92, 0, &reason));
+    CHECK(og_world_solid(w, 4, 92, 0));
+    CHECK(place(w, actor, 5, 92, 0, OG_BLK_BED, 0));
+    w->members[actor].life.energy = 15;
+    CHECK(og_build_use_block(w, actor, 5, 92, 0, &reason));
+    CHECK(w->members[actor].life.energy == 100);
+    CHECK(place(w, actor, 6, 92, 0, OG_BLK_LIGHT, 0));
+    CHECK(og_build_use_block(w, actor, 6, 92, 0, &reason));
+    const OgEdit *lamp = og_world_edit(w, OG_EDIT_BUILD, 6, 92, 0);
+    CHECK(lamp && ((uint16_t)lamp->height & OG_BLK_META_ACTIVE));
+    uint16_t auto_meta = 0;
+    CHECK(og_build_meta_for(w, &w->members[actor], OG_BLK_LIGHT, 0, 0, 0, 0, &auto_meta));
+    CHECK(auto_meta & OG_BLK_META_ACTIVE);
+    CHECK(OG_BLK_COUNT == 24 && og_build_block_name(OG_BLK_TRAPDOOR)[0] == 'T');
 
     /* Switch toggles nearby doors and machines. */
     at(w, actor, 5.5, 90, .5);
@@ -251,7 +275,7 @@ static void test_chests_claims_blueprints(OgWorld *w, int actor, int actor1) {
     CHECK(og_build_claim_remove(w, actor, 12, 90, 30, &why));
     CHECK(og_build_claim_at(w, 12, 90, 30) < 0);
 
-    /* Blueprint capture, rotated placement, export and import. */
+    /* Blueprint ghost mesh, capture, rotated placement, export and import. */
     OgAction mode;
     memset(&mode, 0, sizeof(mode));
     mode.type = OG_ACT_BUILD_MODE;
@@ -263,6 +287,14 @@ static void test_chests_claims_blueprints(OgWorld *w, int actor, int actor1) {
     int slot = og_build_blueprint_capture(w, "Hut", 20, 90, 40, 21, 91, 41, &why);
     CHECK(slot == 0);
     CHECK(w->build->blueprints[0].used && w->build->blueprints[0].count == 3);
+    ClMesh bp_mesh = {0};
+    og_build_blueprint_mesh(&bp_mesh, &w->build->blueprints[0], 1);
+    CHECK(bp_mesh.tri_count > 0);
+    bool ghost_flagged = bp_mesh.tri_count > 0;
+    for (uint32_t i = 0; i < bp_mesh.tri_count; i++)
+        if (!(bp_mesh.tris[i].flags & CL_TRI_WATER)) ghost_flagged = false;
+    CHECK(ghost_flagged);
+    cl_mesh_free(&bp_mesh);
     at(w, actor, 30.5, 90, 40.5);
     OgAction bp;
     memset(&bp, 0, sizeof(bp));

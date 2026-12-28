@@ -8,7 +8,7 @@ static const char *const block_names[OG_BLK_COUNT] = {
     "Air", "Floor", "Wall", "Stairs", "Roof", "Door", "Window",
     "Furniture", "Table", "Chair", "Chest", "Workbench", "Light",
     "Fence", "Path", "Switch", "Lift", "Machine", "Chassis", "Wheel",
-    "Motor", "Seat"
+    "Motor", "Seat", "Bed", "Trapdoor"
 };
 
 static const char *const item_names[OG_BITEM_COUNT] = {
@@ -22,7 +22,7 @@ static const uint8_t block_materials[OG_BLK_COUNT] = {
     OG_MAT_WOOD, OG_MAT_CLOTH, OG_MAT_WOOD, OG_MAT_WOOD, OG_MAT_WOOD,
     OG_MAT_WOOD, OG_MAT_WOOD, OG_MAT_CRYSTAL, OG_MAT_WOOD, OG_MAT_ROAD,
     OG_MAT_CRYSTAL, OG_MAT_STONE, OG_MAT_STONE, OG_MAT_WOOD, OG_MAT_WOOD,
-    OG_MAT_STONE, OG_MAT_CLOTH
+    OG_MAT_STONE, OG_MAT_CLOTH, OG_MAT_CLOTH, OG_MAT_WOOD
 };
 
 static const OgBuildCost block_costs[OG_BLK_COUNT] = {
@@ -47,11 +47,13 @@ static const OgBuildCost block_costs[OG_BLK_COUNT] = {
     {OG_MAT_WOOD, 4, OG_BITEM_IRON, 2},  /* Chassis */
     {OG_MAT_WOOD, 1, OG_BITEM_IRON, 1},  /* Wheel */
     {OG_MAT_STONE, 2, OG_BITEM_GEAR, 2}, /* Motor */
-    {OG_MAT_WOOD, 2, OG_MAT_CLOTH, 1}    /* Seat */
+    {OG_MAT_WOOD, 2, OG_MAT_CLOTH, 1},   /* Seat */
+    {OG_MAT_WOOD, 3, OG_MAT_CLOTH, 2},   /* Bed */
+    {OG_MAT_WOOD, 2, 0, 0}               /* Trapdoor */
 };
 
 static const uint8_t block_connects[OG_BLK_COUNT] = {
-    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0
+    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
 static const OgBuildRecipe recipes[] = {
@@ -131,7 +133,8 @@ uint8_t og_build_block_material(int kind) {
 bool og_build_block_solid(const OgEdit *e) {
     if (!e || e->kind != OG_EDIT_BUILD || e->value == OG_BLK_AIR || e->value >= OG_BLK_COUNT)
         return false;
-    if (e->value == OG_BLK_DOOR && og_build_meta_open((uint16_t)e->height)) return false;
+    if ((e->value == OG_BLK_DOOR || e->value == OG_BLK_TRAPDOOR) &&
+        og_build_meta_open((uint16_t)e->height)) return false;
     return true;
 }
 
@@ -630,6 +633,7 @@ bool og_build_meta_for(const OgWorld *w, const OgMember *m, int kind,
     int rot = (int)floor((yaw + BUILD_PI * 0.25) / (BUILD_PI * 0.5)) & 3;
     (void)m;
     uint16_t v = (uint16_t)rot;
+    if (kind == OG_BLK_LIGHT) v |= OG_BLK_META_ACTIVE;
     if (og_build_block_connects(kind)) {
         uint16_t conn = 0;
         if (conn_neighbor(w, x + 1, y, z, kind)) conn |= 1u;
@@ -864,7 +868,7 @@ bool og_build_use_block(OgWorld *w, int actor, int32_t x, int32_t y, int32_t z,
     if (!be) { *reason = "There is nothing to use here"; return false; }
     uint16_t meta = (uint16_t)be->height;
     int kind = be->value;
-    if (kind == OG_BLK_DOOR) {
+    if (kind == OG_BLK_DOOR || kind == OG_BLK_TRAPDOOR) {
         OgEdit copy = *be;
         copy.height = (int16_t)og_build_meta_set_open(meta, !og_build_meta_open(meta));
         if (!og_world_set_edit(w, &copy)) { *reason = "Could not open door"; return false; }
@@ -887,10 +891,12 @@ bool og_build_use_block(OgWorld *w, int actor, int32_t x, int32_t y, int32_t z,
                 for (int dz = -4; dz <= 4; dz++) {
                     if (!dx && !dy && !dz) continue;
                     const OgEdit *o = edit_at(w, x + dx, y + dy, z + dz);
-                    if (!o || (o->value != OG_BLK_DOOR && o->value != OG_BLK_MACHINE)) continue;
+                    if (!o || (o->value != OG_BLK_DOOR && o->value != OG_BLK_TRAPDOOR &&
+                               o->value != OG_BLK_MACHINE && o->value != OG_BLK_LIGHT))
+                        continue;
                     OgEdit c = *o;
                     uint16_t m = (uint16_t)o->height;
-                    if (o->value == OG_BLK_DOOR)
+                    if (o->value == OG_BLK_DOOR || o->value == OG_BLK_TRAPDOOR)
                         m = og_build_meta_set_open(m, on);
                     else
                         m = on ? (uint16_t)(m | OG_BLK_META_ACTIVE) : (uint16_t)(m & ~OG_BLK_META_ACTIVE);
@@ -901,12 +907,29 @@ bool og_build_use_block(OgWorld *w, int actor, int32_t x, int32_t y, int32_t z,
         }
         return true;
     }
+    case OG_BLK_LIGHT:
+        if (!og_build_can_modify(w, actor, x, y, z)) {
+            *reason = "That block belongs to another player";
+            return false;
+        }
+        {
+            OgEdit copy = *be;
+            copy.height = (int16_t)((meta ^ OG_BLK_META_ACTIVE) & OG_BLK_META_MAX);
+            if (!og_world_set_edit(w, &copy)) { *reason = "Could not toggle light"; return false; }
+        }
+        return true;
+    case OG_BLK_BED:
+        if (!og_build_can_modify(w, actor, x, y, z)) {
+            *reason = "That bed belongs to another player";
+            return false;
+        }
+        w->members[actor].life.energy = 100;
+        return true;
     case OG_BLK_CHEST:
     case OG_BLK_WORKBENCH:
     case OG_BLK_FURNITURE:
     case OG_BLK_TABLE:
     case OG_BLK_CHAIR:
-    case OG_BLK_LIGHT:
     case OG_BLK_WINDOW:
     case OG_BLK_FENCE:
     case OG_BLK_PATH:
@@ -1505,7 +1528,7 @@ bool og_build_validate_action(OgWorld *w, int actor, const OgAction *a, const ch
         if (!e) { *reason = "There is nothing to use here"; return false; }
         if (!block_reach(m, a->x, a->y, a->z)) { *reason = "Block is out of reach"; return false; }
         int kind = e->value;
-        if (kind == OG_BLK_DOOR) return true;
+        if (kind == OG_BLK_DOOR || kind == OG_BLK_TRAPDOOR) return true;
         if (!og_build_can_modify(w, actor, a->x, a->y, a->z)) {
             *reason = "That block belongs to another player";
             return false;
@@ -1542,11 +1565,12 @@ bool og_build_validate_action(OgWorld *w, int actor, const OgAction *a, const ch
             }
             if (!found) { *reason = "No clear lift destination is aligned"; return false; }
         }
-        if (kind != OG_BLK_DOOR && kind != OG_BLK_SWITCH && kind != OG_BLK_CHEST &&
-            kind != OG_BLK_WORKBENCH && kind != OG_BLK_FURNITURE && kind != OG_BLK_TABLE &&
-            kind != OG_BLK_CHAIR && kind != OG_BLK_LIGHT && kind != OG_BLK_WINDOW &&
-            kind != OG_BLK_FENCE && kind != OG_BLK_PATH && kind != OG_BLK_LIFT &&
-            kind != OG_BLK_MACHINE && kind != OG_BLK_CHASSIS) {
+        if (kind != OG_BLK_DOOR && kind != OG_BLK_TRAPDOOR && kind != OG_BLK_SWITCH &&
+            kind != OG_BLK_CHEST && kind != OG_BLK_WORKBENCH && kind != OG_BLK_FURNITURE &&
+            kind != OG_BLK_TABLE && kind != OG_BLK_CHAIR && kind != OG_BLK_LIGHT &&
+            kind != OG_BLK_WINDOW && kind != OG_BLK_FENCE && kind != OG_BLK_PATH &&
+            kind != OG_BLK_LIFT && kind != OG_BLK_MACHINE && kind != OG_BLK_CHASSIS &&
+            kind != OG_BLK_BED) {
             *reason = "There is nothing to use here";
             return false;
         }

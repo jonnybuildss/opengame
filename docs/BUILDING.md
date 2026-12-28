@@ -79,15 +79,16 @@ Choose **Play** or **Continue** from the main menu. Single-player works offline 
 | Place building block / use block | G |
 | Break, dig or collect | X |
 | Rotate block | R |
+| Pick targeted block | Q |
 | Undo last build | Z |
 | Building, crafting, chest, claim and blueprint menu | C |
 | Select hotbar block / cycle blocks | 1-9 / mouse wheel |
 
 ### Hand building and crafting
 
-Press **B** on foot to enter build mode. A see-through preview shows where the selected block will go; **G** places it (or uses a targeted door, switch, chest, workbench, lift, machine or chassis), **X** breaks it, **R** rotates it and **Z** undoes the last placement or removal. **C** opens the building menu for the 22 structural blocks, crafting recipes, creative/survival mode, nearby chest storage, land claims and blueprints.
+Press **B** on foot to enter build mode. A see-through preview shows where the selected block will go; **G** places it (or uses a targeted door, switch, chest, workbench, lift, machine or chassis), **X** breaks it, **R** rotates it and **Z** undoes the last placement or removal. **C** opens the building menu for the 24 structural blocks, crafting recipes, creative/survival mode, nearby chest storage, land claims and blueprints.
 
-Survival players gather wood, stone, ore and plant fibre from trees, rocks, grass and flowers with **X**; tools and workbenches unlock better yields and recipes. Creative mode ignores material costs. Buildable parts include connected walls, floors, stairs, roofs, doors, windows, furniture, lights, fences, paths, switches, lifts and machines; a chassis with nearby wheels, a motor and a seat assembles into a drivable vehicle.
+Survival players gather wood, stone, ore and plant fibre from trees, rocks, grass and flowers with **X**; tools and workbenches unlock better yields and recipes. Creative mode ignores material costs. Buildable parts include connected walls, floors, stairs, roofs, doors, trapdoors, windows, furniture, beds, toggleable lights, fences, paths, switches, lifts and machines; a chassis with nearby wheels, a motor and a seat assembles into a drivable vehicle.
 
 Blueprints capture up to 256 blocks in a 32-block selection, can be rotated and placed again, and export/import as checksummed `.ogbp` files (default `blueprints/blueprint.ogbp` in the data directory). Claims protect builds from other players, and worlds now allow up to 24,576 edits. Building state lives in an optional extension record of the existing extensible save format and in replicated deltas, so saves from version 0.2.0 continue to open.
 

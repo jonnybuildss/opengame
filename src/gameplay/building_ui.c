@@ -34,6 +34,9 @@ typedef struct OgBuildUI {
     bool ghost_ready;
     int32_t chest_x, chest_y, chest_z;
     bool have_chest;
+    int bp_mode; /* blueprint slot being previewed, or -1 */
+    int bp_mesh_rot;
+    bool bp_mesh_ready;
     char bp_name[32];
     char bp_path[CL_PATH];
     int bp_w, bp_h, bp_d;
@@ -54,6 +57,7 @@ static OgBuildUI *bstate(App *a) {
         a->building = (OgBuildUI *)og_calloc(1, sizeof(OgBuildUI));
         if (a->building) {
             a->building->selected_kind = OG_BLK_WALL;
+            a->building->bp_mode = -1;
             a->building->bp_w = 8;
             a->building->bp_h = 6;
             a->building->bp_d = 8;
@@ -79,6 +83,9 @@ void building_reset(App *a) {
     b->menu_page = 0;
     b->undo_count = 0;
     b->have_chest = false;
+    b->bp_mode = -1;
+    b->bp_mesh_ready = false;
+    b->preview_built = false;
     clear_preview(b);
 }
 
@@ -160,6 +167,8 @@ static void push_undo(OgBuildUI *b, int32_t x, int32_t y, int32_t z,
 static bool use_kind(int kind) {
     switch (kind) {
     case OG_BLK_DOOR:
+    case OG_BLK_TRAPDOOR:
+    case OG_BLK_BED:
     case OG_BLK_SWITCH:
     case OG_BLK_CHEST:
     case OG_BLK_WORKBENCH:
@@ -209,6 +218,9 @@ bool building_input(App *a) {
         }
         b->active = !b->active;
         b->rotation = 0;
+        b->bp_mode = -1;
+        b->bp_mesh_ready = false;
+        b->preview_built = false;
         clear_preview(b);
         app_notice(a, b->active ? "Build mode on: G place/use, X break, R rotate, Z undo, C menu."
                                 : "Build mode off.");
@@ -221,6 +233,10 @@ bool building_input(App *a) {
         in->pressed['C'] = false;
         b->menu_page = 0;
         b->have_chest = false;
+        b->bp_mode = -1;
+        b->bp_mesh_ready = false;
+        b->preview_built = false;
+        clear_preview(b);
         app_screen(a, SCR_BUILDING);
         return true;
     }
@@ -254,6 +270,28 @@ bool building_input(App *a) {
         OgHit *h = &a->target;
         if (!b->active) {
             app_interact(a, true);
+            return true;
+        }
+        if (b->bp_mode >= 0) {
+            if (!b->have_preview || !b->preview_valid) {
+                app_notice(a, "Cannot place blueprint: %.100s",
+                           b->have_preview && b->why[0] ? b->why : "no valid position");
+                cl_audio_play(&a->audio, CL_SND_ERROR, .45f, 0);
+                return true;
+            }
+            OgAction act;
+            memset(&act, 0, sizeof(act));
+            act.type = OG_ACT_BLUEPRINT_PLACE;
+            act.x = b->px; act.y = b->py; act.z = b->pz;
+            act.material = (uint8_t)b->bp_mode;
+            act.amount = (uint32_t)(b->rotation & 3);
+            if (build_action(a, &act, CL_SND_PLACE)) {
+                app_notice(a, "Blueprint placed.");
+                b->bp_mode = -1;
+                b->bp_mesh_ready = false;
+                b->preview_built = false;
+                clear_preview(b);
+            }
             return true;
         }
         if (!h->hit) {
@@ -327,6 +365,7 @@ bool building_input(App *a) {
         if (b->active) {
             b->rotation = (b->rotation + 1) & 3;
             b->preview_built = false;
+            b->bp_mesh_ready = false;
         }
         return true;
     }
@@ -344,19 +383,37 @@ bool building_input(App *a) {
         if (in->wheel != 0) {
             int dir = in->wheel > 0 ? 1 : -1;
             in->wheel = 0;
-            int k = b->selected_kind;
-            for (int step = 0; step < OG_BLK_COUNT - 1; step++) {
-                k = ((k - 1 + dir + (OG_BLK_COUNT - 1)) % (OG_BLK_COUNT - 1)) + 1;
-                b->selected_kind = k;
-                break;
-            }
+            int count = OG_BLK_COUNT - 1;
+            b->selected_kind = ((b->selected_kind - 1 + dir + count) % count) + 1;
             b->preview_built = false;
+            return true;
+        }
+        if (in->pressed['Q']) {
+            in->pressed['Q'] = false;
+            app_refresh_target(a);
+            const OgHit *h = &a->target;
+            const OgEdit *e = h->hit ? og_world_edit(w, OG_EDIT_BUILD, h->x, h->y, h->z) : NULL;
+            if (e && e->value > OG_BLK_AIR && e->value < OG_BLK_COUNT) {
+                b->selected_kind = e->value;
+                b->preview_built = false;
+                app_notice(a, "Selected %s.", og_build_block_name(e->value));
+            } else {
+                app_notice(a, "Look at a placed building block to pick it.");
+            }
             return true;
         }
     }
 
     if (in->pressed[OG_KEY_ESCAPE] && b->active) {
         in->pressed[OG_KEY_ESCAPE] = false;
+        if (b->bp_mode >= 0) {
+            b->bp_mode = -1;
+            b->bp_mesh_ready = false;
+            b->preview_built = false;
+            clear_preview(b);
+            app_notice(a, "Blueprint preview cancelled.");
+            return true;
+        }
         b->active = false;
         clear_preview(b);
         app_notice(a, "Build mode off.");
@@ -368,8 +425,8 @@ bool building_input(App *a) {
 void building_tick(App *a, double dt) {
     (void)dt;
     OgBuildUI *b = a->building;
-    if (!b || !b->active || !a->session || !a->player_ready || a->opt.dedicated ||
-        a->screen != SCR_PLAY || a->city.driving) {
+    if (!b || (!b->active && b->bp_mode < 0) || !a->session || !a->player_ready ||
+        a->opt.dedicated || a->screen != SCR_PLAY || a->city.driving) {
         if (b) clear_preview(b);
         return;
     }
@@ -383,6 +440,35 @@ void building_tick(App *a, double dt) {
     if (!h->hit) { clear_preview(b); return; }
     int32_t x, y, z;
     place_cell(a, w, h, &x, &y, &z);
+    if (b->bp_mode >= 0) {
+        if (b->bp_mode >= OG_BUILD_BLUEPRINTS || !w->build->blueprints[b->bp_mode].used) {
+            b->bp_mode = -1;
+            b->preview_built = false;
+            clear_preview(b);
+            return;
+        }
+        OgAction act;
+        memset(&act, 0, sizeof(act));
+        act.type = OG_ACT_BLUEPRINT_PLACE;
+        act.x = x; act.y = y; act.z = z;
+        act.material = (uint8_t)b->bp_mode;
+        act.amount = (uint32_t)(b->rotation & 3);
+        const char *why = "";
+        bool valid = og_build_validate_action(w, actor, &act, &why);
+        b->have_preview = true;
+        b->preview_valid = valid;
+        b->px = x; b->py = y; b->pz = z; b->pmeta = 0;
+        og_copy(b->why, sizeof(b->why), why ? why : "");
+        if (valid && (!b->bp_mesh_ready || b->bp_mesh_rot != b->rotation ||
+                      !b->preview_built)) {
+            og_build_blueprint_mesh(&b->preview, &w->build->blueprints[b->bp_mode],
+                                    b->rotation);
+            b->bp_mesh_rot = b->rotation;
+            b->bp_mesh_ready = true;
+            b->preview_built = true;
+        }
+        return;
+    }
     uint16_t meta = 0;
     if (!og_build_meta_for(w, m, b->selected_kind, a->yaw, x, y, z, &meta)) {
         clear_preview(b);
@@ -493,8 +579,10 @@ void building_hud(App *a) {
                        "Creative (unlimited)" : "Survival (gathered materials)";
     char cost[64];
     cost_text(kind, cost, sizeof(cost));
+    const char *state = b && b->bp_mode >= 0 ? "BLUEPRINT" :
+                        (b && b->active ? "BUILD MODE" : "ON FOOT");
     snprintf(buf, sizeof(buf), "%s  |  %s  |  %s (%s)  |  R rotate %d  |  Undo %d",
-             b && b->active ? "BUILD MODE" : "ON FOOT", mode,
+             state, mode,
              og_build_block_name(kind), cost, b ? b->rotation : 0,
              b ? b->undo_count : 0);
     int bw = OG_MIN(vw - 16, ui_text_width(u, buf, 1.1f) + 16);
@@ -503,7 +591,15 @@ void building_hud(App *a) {
 
     const char *prompt = NULL;
     char pbuf[160];
-    if (b && b->active && b->have_preview) {
+    if (b && b->bp_mode >= 0 && b->have_preview) {
+        if (b->preview_valid)
+            snprintf(pbuf, sizeof(pbuf), "Blueprint %.24s: G place   R rotate   Esc cancel",
+                     w->build->blueprints[b->bp_mode].name);
+        else
+            snprintf(pbuf, sizeof(pbuf), "Cannot place blueprint: %.90s",
+                     b->why[0] ? b->why : "blocked");
+        prompt = pbuf;
+    } else if (b && b->active && b->have_preview) {
         if (b->preview_valid)
             snprintf(pbuf, sizeof(pbuf), "G: Place %s   X: Break   Z: Undo   Esc: Leave build mode",
                      og_build_block_name(b->selected_kind));
@@ -513,9 +609,12 @@ void building_hud(App *a) {
     } else if (a->target.hit && a->target.kind == OG_EDIT_BUILD) {
         const OgEdit *e = og_world_edit(w, OG_EDIT_BUILD, a->target.x, a->target.y, a->target.z);
         if (e && e->value != OG_BLK_AIR) {
-            snprintf(pbuf, sizeof(pbuf), "Target: %s   X: Break%s   G: Use%s",
-                     og_build_block_name(e->value),
-                     "", use_kind(e->value) ? "" : " (structural)");
+            if (use_kind(e->value))
+                snprintf(pbuf, sizeof(pbuf), "Target: %s   G: Use   X: Break",
+                         og_build_block_name(e->value));
+            else
+                snprintf(pbuf, sizeof(pbuf), "Target: %s   X: Break",
+                         og_build_block_name(e->value));
             prompt = pbuf;
         }
     } else if (a->target.hit) {
@@ -748,6 +847,18 @@ static void menu_blueprints(App *a, OgWorld *w, OgMember *m, OgBuildUI *b) {
         }
         snprintf(buf, sizeof(buf), "Slot %d: %.24s (%u blocks)", i + 1, bp->name, bp->count);
         ui_label(a, buf);
+        snprintf(buf, sizeof(buf), "Preview %.24s at crosshair", bp->name);
+        if (ui_button(a, buf)) {
+            b->bp_mode = i;
+            b->rotation = 0;
+            b->bp_mesh_ready = false;
+            b->preview_built = false;
+            b->active = true;
+            clear_preview(b);
+            app_screen(a, SCR_PLAY);
+            app_notice(a, "Blueprint preview: look at a spot, G place, R rotate, Esc cancel.");
+            return;
+        }
         snprintf(buf, sizeof(buf), "Place %.24s in front of me", bp->name);
         if (ui_button(a, buf)) {
             OgAction act;

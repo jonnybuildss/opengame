@@ -38,6 +38,8 @@ typedef enum {
     OG_BLK_WHEEL,
     OG_BLK_MOTOR,
     OG_BLK_SEAT,
+    OG_BLK_BED,
+    OG_BLK_TRAPDOOR,
     OG_BLK_COUNT
 } OgBuildBlock;
 
