@@ -302,6 +302,51 @@ static bool life_apply(OgWorld *w, int actor, const CivAction *a, const char **r
         c->teams[here].rating = adj(c->teams[here].rating, 1);
         earn(p, here, local(c, here, 60));
         return true;
+    case CIV_OP_EMBASSY: case CIV_OP_LIBERATE: case CIV_OP_DISBAND: case CIV_OP_WAR_BONDS: case CIV_OP_VASSAL: {
+        int me = p->citizenship;
+        CivCountry *home = &c->countries[me];
+        if (home->ruler != actor) NO("Only the head of state can do that");
+        if (a->op == CIV_OP_DISBAND) {
+            if (home->army < 1000) NO("The army is already small");
+            home->army -= 500;
+            home->approval = adj(home->approval, 1);
+            return true;
+        }
+        if (a->op == CIV_OP_WAR_BONDS) {
+            uint32_t raised = local(c, me, 20000);
+            home->treasury = addm(home->treasury, raised);
+            home->debt = addm(home->debt, raised + raised / 5);
+            home->approval = adj(home->approval, -2);
+            return true;
+        }
+        if (a->x < 0 || a->x >= OG_COUNTRIES || a->x == me) NO("Choose another country");
+        CivCountry *o = &c->countries[a->x];
+        if (a->op == CIV_OP_EMBASSY) {
+            uint32_t cost = local(c, me, 3000);
+            if (home->relation[a->x] == CIV_REL_WAR) NO("You are at war with that country");
+            if (home->treasury < cost) NO("The treasury cannot afford this");
+            home->treasury -= cost;
+            home->opinion[a->x] = o->opinion[me] = adjo(home->opinion[a->x], 8);
+            return true;
+        }
+        if (a->op == CIV_OP_LIBERATE) {
+            bool any = false;
+            for (int q = 0; q < CIV_PROVINCES; q++)
+                if (o->provinces[q] == me) { o->provinces[q] = (uint8_t)a->x; any = true; }
+            if (!any) NO("You hold none of that country's provinces");
+            if (o->controller == me) o->controller = (uint8_t)a->x;
+            home->opinion[a->x] = o->opinion[me] = adjo(home->opinion[a->x], 30);
+            news(c, "%s returned territory to %s.", home->name, o->name);
+            return true;
+        }
+        if (o->controller != me) NO("You must control that country first");
+        if (o->stability < 30) NO("That country is too unstable to pay tribute");
+        uint32_t tribute = o->treasury / 10;
+        o->treasury -= tribute;
+        home->treasury = addm(home->treasury, og_civ_convert(c, a->x, me, tribute));
+        o->stability = adj(o->stability, -5);
+        return true;
+    }
     default:
         NO("Unknown action");
     }

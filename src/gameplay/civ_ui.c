@@ -485,6 +485,11 @@ void civ_menu(App *a) {
             if (act(a, "Form an alliance", CIV_OP_DIPLOMACY, u->country, CIV_REL_ALLIANCE, 0)) return;
             if (act(a, "Declare war", CIV_OP_DIPLOMACY, u->country, CIV_REL_WAR, 0)) return;
             if (act(a, "Make peace or end agreement", CIV_OP_DIPLOMACY, u->country, CIV_REL_NEUTRAL, 0)) return;
+            if (act(a, "Send a diplomatic mission", CIV_OP_EMBASSY, u->country, 0, 0)) return;
+            if (act(a, "Return captured territory", CIV_OP_LIBERATE, u->country, 0, 0)) return;
+            if (o->controller == p->citizenship && act(a, "Collect tribute", CIV_OP_VASSAL, u->country, 0, 0)) return;
+            if (act(a, "Disband 500 soldiers", CIV_OP_DISBAND, 0, 0, 0)) return;
+            if (act(a, "Issue war bonds", CIV_OP_WAR_BONDS, 0, 0, 0)) return;
         }
         for (int i = 0; i < OG_COUNTRIES; i++)
             for (int j = i + 1; j < OG_COUNTRIES; j++)
