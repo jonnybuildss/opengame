@@ -252,6 +252,9 @@ const ClSettingDef *cl_setting_defs(size_t *count);
 bool cl_settings_parse(ClSettings *s, const char *text, size_t len, char *error, size_t cap);
 bool cl_settings_validate(const ClSettings *s);
 bool cl_settings_load(ClSettings *s, const char *path, char *error, size_t cap);
+/* Load a file that another version of the game, even a newer one, may have saved.
+ * Lines that this version cannot use are skipped, and error describes the first. */
+bool cl_settings_load_saved(ClSettings *s, const char *path, char *error, size_t cap);
 bool cl_settings_save(const ClSettings *s, const char *path);
 const char *cl_key_name(int key, char *out, size_t cap);
 bool cl_parse_int(const char *s, long long min, long long max, long long *out);

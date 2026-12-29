@@ -259,7 +259,8 @@ static bool get_bool(OgReader *r) {
 #define EXT_REQUIRED 0x8000u
 
 bool og_world_encode(const OgWorld *w, OgWriter *o) {
-    return og_world_encode_format(w, o, OG_SAVE_VERSION);
+    bool extended = w->extension_len || w->content_version || (w->civ && w->civ->rng);
+    return og_world_encode_format(w, o, extended ? OG_SAVE_EXTENDED : OG_SAVE_VERSION);
 }
 
 bool og_world_encode_format(const OgWorld *w, OgWriter *o, uint16_t format) {
@@ -337,7 +338,7 @@ bool og_world_encode_format(const OgWorld *w, OgWriter *o, uint16_t format) {
 
 /* Returns 1 ok, 0 malformed, -1 unsupported required extension. */
 static int decode_extensions(OgWorld *t, OgReader *r) {
-    bool content_seen = false;
+    bool content_seen = false, civ_seen = false;
     while (r->ok && r->pos < r->len) {
         size_t start = r->pos;
         uint16_t tag = og_get_u16(r);
@@ -351,8 +352,10 @@ static int decode_extensions(OgWorld *t, OgReader *r) {
             if (c < OG_CONTENT_MIN || c > OG_CONTENT_VERSION) return -1;
             t->content_version = c;
         } else if (tag == EXT_CIV) {
+            if (civ_seen) return 0;
+            civ_seen = true;
             OgReader sub = og_reader(r->data + r->pos, n);
-            if (!og_civ_decode(t->civ, &sub)) return 0;
+            if (!og_civ_decode(t->civ, &sub) || !og_reader_done(&sub) || !t->civ->rng) return 0;
             r->pos += n;
         } else if (tag & EXT_REQUIRED) {
             return -1;

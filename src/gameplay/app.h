@@ -256,6 +256,7 @@ void city_start(App *a);
 void city_tick(App *a, double dt);
 void city_camera(App *a, OgVec3 feet, ClCamera *cam);
 void city_render_entities(App *a, OgVec3 feet);
+bool city_destination(App *a, OgVec3 *out, char *name, size_t cap);
 void city_hud(App *a);
 void city_menu(App *a);
 bool city_input(App *a);

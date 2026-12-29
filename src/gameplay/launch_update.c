@@ -94,10 +94,12 @@ static bool wait_for_updater(App *a, OgUpdateStatus *s) {
 /* Settings are normally loaded once the version to run is known. */
 static void load_preferences(App *a) {
     static const char *const files[] = {"settings.cfg", "live/client.cfg"};
-    char path[CL_PATH], error[160];
+    char path[CL_PATH];
+    /* This copy stays the launcher after updates, so both files can contain
+     * settings that were added later. */
     for (size_t i = 0; i < OG_ARRAY_LEN(files); i++)
         if (og_path(path, sizeof(path), a->data_dir, files[i]) && og_file_exists(path))
-            (void)cl_settings_load(&a->settings, path, error, sizeof(error));
+            (void)cl_settings_load_saved(&a->settings, path, NULL, 0);
 }
 
 LaunchUpdate app_launch_update(App *a) {
@@ -106,7 +108,12 @@ LaunchUpdate app_launch_update(App *a) {
     if (o->managed_child[0] || o->no_relaunch || o->headless || o->screenshot[0]) return LAUNCH_CONTINUE;
 
     LaunchUpdate result = LAUNCH_CONTINUE;
+    const int usual_limit = a->settings.download_kbps;
     load_preferences(a);
+    /* The default speed limit keeps downloads from disturbing play, but the player
+     * is waiting for this one. app_apply_settings restores the limit when the game
+     * starts. A limit that the player chose always applies. */
+    if (a->settings.download_kbps == usual_limit) a->settings.download_kbps = 0;
     if (a->settings.auto_update && a->settings.auto_download &&
         app_create_updater(a) && og_update_check(a->updater, true)) {
         OgUpdateStatus s;

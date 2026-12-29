@@ -20,8 +20,9 @@ was limited to single-player.
 only the window functions and the trusted key, so it also runs without a display.
 It checks which version draws the first frame when an update is available,
 already installed, damaged, or unreachable, when the server answers late or never,
-and when the player skips or closes the update window. The offered release uses a
-newer network protocol and save format than the game.
+when a low download limit is set, when a newer version saved the choice to turn
+updates off, and when the player skips or closes the update window. The offered
+release uses a newer network protocol and save format than the game.
 
 After publishing, the release workflow runs `tools/check-update.sh` on Windows,
 Linux, and macOS. It opens a copy built as version 0.0.1 and checks that the

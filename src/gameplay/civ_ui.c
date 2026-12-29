@@ -766,7 +766,7 @@ void civ_menu(App *a) {
         if (ui_button(a, "Patrol the city")) { activity_start(a, 3); return; }
         if (ui_button(a, "Courier rush")) { activity_start(a, 4); return; }
         if (ui_button(a, "Haul freight to another country")) { activity_start(a, 5); return; }
-        if (u->activity && ui_button(a, "Stop current activity")) { u->activity = 0; a->city.waypoint = false; return; }
+        if (u->activity && ui_button(a, "Stop current activity")) { u->activity = 0; return; }
         uint32_t q = quantity(a);
         if (act(a, "Play at the casino", CIV_OP_CASINO, 0, 0, OG_MIN(q, 5000u))) return;
         break;
@@ -968,7 +968,7 @@ void civ_menu(App *a) {
         ui_label(a, "Farms, mines, factories, stadiums and forts lie in the countryside around each capital.");
         ui_label(a, "Each country uses its own currency. Exchange money at the bank before spending abroad.");
         ui_label(a, "One day in the world economy passes every 30 seconds. Remember to eat.");
-        ui_label(a, "Shortcuts: B world menu, J jobs, K markets, N news.");
+        ui_label(a, "B opens the world menu, J jobs, K markets and N news. Custom bindings take priority. All apps are also on the phone.");
         break;
 
     case P_STATS: {
@@ -1047,10 +1047,6 @@ static void activity_next(App *a) {
         og_country_center(to, &x, &z);
         u->activity_goal = (OgVec3){x, OG_CITY_GROUND, z};
     } else u->activity_goal = random_corner(a, u->activity_step);
-    a->city.waypoint = true;
-    a->city.waypoint_pos = u->activity_goal;
-    static const char *const names[] = {"Taxi destination", "Race checkpoint", "", "Patrol point", "Rush drop-off", "Freight destination"};
-    og_copy(a->city.waypoint_name, sizeof(a->city.waypoint_name), names[u->activity - 1]);
 }
 
 static void activity_start(App *a, int kind) {
@@ -1144,14 +1140,12 @@ static void activities_tick(App *a, double dt) {
         static const int steps[] = {1, 5, 0, 4, 3, 1};
         if (a->now > u->activity_end) {
             u->activity = 0;
-            a->city.waypoint = false;
             app_notice(a, "Time ran out.");
         } else if (hypot(me.x - u->activity_goal.x, me.z - u->activity_goal.z) < 10) {
             if ((kind == 0 || kind == 1 || kind == 5) && !a->city.driving) {
                 app_notice(a, "You need to be driving for this.");
             } else if (++u->activity_step >= steps[kind]) {
                 u->activity = 0;
-                a->city.waypoint = false;
                 if (civ_send(a, CIV_OP_ACTIVITY, kind, 0, 0)) app_notice(a, "Activity complete. You were paid.");
                 cl_audio_play(&a->audio, CL_SND_COLLECT, .6f, 0);
             } else {
@@ -1206,7 +1200,7 @@ void civ_tick(App *a, double dt) {
             og_body_init(&a->body, p);
             a->body.grounded = true;
             a->previous_position = p;
-            if (u->activity) { u->activity = 0; a->city.waypoint = false; }
+            u->activity = 0;
             u->battle = u->soccer = u->police_active = u->pet_placed = false;
             memset(a->city.pedestrians, 0, sizeof(a->city.pedestrians));
             memset(a->city.traffic, 0, sizeof(a->city.traffic));
@@ -1339,7 +1333,7 @@ void civ_world_map(App *a) {
     int vh = (int)((float)a->renderer.height / ui->scale);
     ui_rect(ui, 0, 0, vw, vh, 0x0d141d, 245);
     int size = OG_MIN(vh - 100, vw - 300);
-    if (size < 180) size = OG_MIN(vh - 80, vw - 24);
+    if (size < 180) size = OG_MAX(1, OG_MIN(vh - 150, vw - 48));
     int x = 24, y = 60;
     double extent = OG_COUNTRY_SIZE * 1.5, scale = 2 * extent / size;
 #define WX(v) (x + (int)((extent - (v)) / scale))
@@ -1387,7 +1381,8 @@ void civ_world_map(App *a) {
     }
     for (int i = 0; i < CIV_BUILDS; i++)
         if (c->builds[i].active) ui_rect(ui, WX(c->builds[i].x) - 2, WY(c->builds[i].z) - 2, 4, 4, 0xff9f40, 256);
-    if (a->city.waypoint) ui_rect(ui, WX(a->city.waypoint_pos.x) - 4, WY(a->city.waypoint_pos.z) - 4, 9, 9, 0xffd34f, 256);
+    OgVec3 dest;
+    if (city_destination(a, &dest, NULL, 0)) ui_rect(ui, WX(dest.x) - 4, WY(dest.z) - 4, 9, 9, 0xffd34f, 256);
     ui_rect(ui, OG_CLAMP(WX(a->body.position.x), x, x + size) - 4, OG_CLAMP(WY(a->body.position.z), y, y + size) - 4,
             9, 9, 0x45c8ff, 256);
 #undef WX
@@ -1399,9 +1394,9 @@ void civ_world_map(App *a) {
         ui->x = x; ui->y = y + size + 8; ui->width = size;
     }
     ui->panel_x = ui->x; ui->panel_y = ui->y; ui->panel_w = ui->width; ui->panel_h = size;
-    ui->clip_top = ui->clip_bottom = 0;
+    ui->clip_top = 0; ui->clip_bottom = vh;
     ui->content_height = 0;
-    if (side + 180 < vw) {
+    if (side + 180 < vw && vh >= 420) {
         for (int i = 0; i < OG_COUNTRIES; i++) {
             ui_rect(ui, ui->x, ui->y + 2, 10, 10, colors[i], 256);
             ui_text(ui, ui->x + 18, ui->y + 2, F("%s (%s)", c->countries[i].name, c->countries[i].capital), 0xdce5ed, 1.2f);

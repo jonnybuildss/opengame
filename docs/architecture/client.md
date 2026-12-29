@@ -139,6 +139,10 @@ first, then user settings, then live overrides. During play, a changed file is
 applied when detected. Removing an asset override restores the lower-priority
 asset. Removing a configuration file retains the current settings.
 
+An invalid `client.cfg` is rejected as a whole. In `settings.cfg`, only the lines
+that this version cannot use are skipped, because a newer version may have saved
+the file before a rollback.
+
 Managed release content is enabled when a managed installation is detected or
 when `--install-dir` is specified. Managed files are verified against their
 signed manifest before they are applied.
@@ -198,9 +202,13 @@ instead if:
 - the release fails verification or cannot be installed
 - the player presses Escape, Enter or Space
 
-An unfinished download continues in the background. This step is skipped when
-automatic checks or downloads are turned off, and with `--no-updates`,
-`--no-relaunch`, `--headless`, `--screenshot` or `--managed-child`.
+An unfinished download continues in the background. The default download limit
+applies only there, to keep play smooth. A limit that the player changed always
+applies.
+
+This step is skipped when automatic checks or downloads are turned off, and with
+`--no-updates`, `--no-relaunch`, `--headless`, `--screenshot` or
+`--managed-child`.
 
 While the game runs, each loop calls `og_update_poll`, which schedules periodic
 checks with the updater's jitter and backoff. An update found this way is

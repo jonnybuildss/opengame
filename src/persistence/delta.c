@@ -326,6 +326,9 @@ bool og_delta_apply(OgWorld *w, const uint8_t *data, size_t len) {
         for (uint32_t i = before->edit_count; i < w->edit_count; i++)
             if (!edit_valid(w, &w->edits[i])) goto fail;
     }
+    /* Older journals add members without a civilization record. Wait until
+     * validation succeeds so a rejected delta never changes player state. */
+    if (flags & D_MEMBERS) og_civ_ensure_players(w);
     if (flags) w->revision = before->revision + 1;
     og_free(old_civ);
     og_free(undo); og_free(removed); og_free(before);

@@ -1,6 +1,7 @@
 /* Opens the real game against a local update server and checks which version
  * reaches its first frame. Whatever the server does, some version must. */
 #include "../src/updates/discovery.h"
+#include "og/client.h"
 #include <stdlib.h>
 
 #ifdef _WIN32
@@ -56,16 +57,30 @@ static void dump_events(void) {
 /* ---------- A signed release containing the game itself ---------- */
 
 typedef struct {
-    uint8_t *manifest, *payload;
-    size_t manifest_len, payload_len;
+    uint8_t *data;
+    size_t len;
     char asset[80];
+} Download;
+
+typedef struct {
+    uint8_t *manifest;
+    size_t manifest_len;
+    Download files[2];
     uint8_t key[32];
 } Release;
 
 static Release make_release(const char *game) {
+    static const char *const paths[] = {PAYLOAD, "padding.bin"};
     Release r;
     memset(&r, 0, sizeof(r));
-    CHECK(og_file_read(game, &r.payload, &r.payload_len, OG_UPDATE_MAX_SIZE));
+    CHECK(og_file_read(game, &r.files[0].data, &r.files[0].len, OG_UPDATE_MAX_SIZE));
+    /* At the default speed limit, which is meant for play, this takes 20 s. */
+    ClSettings defaults;
+    cl_settings_defaults(&defaults);
+    r.files[1].len = (size_t)defaults.download_kbps * 1024 * 20;
+    r.files[1].data = og_calloc(r.files[1].len, 1);
+    CHECK(r.files[1].data);
+
     OgReleaseManifest *m = og_calloc(1, sizeof(*m));
     CHECK(m);
     up_baseline(m);
@@ -78,19 +93,21 @@ static Release make_release(const char *game) {
     m->upgrade_protocol_max = UINT16_MAX;
     m->save_read_max = m->save_write = OG_SAVE_READ_MAX + 1;
     m->migration = OG_MIGRATION_BACKUP;
-    m->file_count = 1;
-    m->total_size = r.payload_len;
-    OgReleaseFile *f = &m->files[0];
-    og_copy(f->path, sizeof(f->path), PAYLOAD);
-    f->kind = OG_RELEASE_RUNTIME;
-    f->size = r.payload_len;
-    og_hash(f->hash, r.payload, r.payload_len);
-    f->chunk_count = up_chunk_count(f->size);
-    f->chunks = og_calloc(f->chunk_count, 32);
-    CHECK(f->chunks);
-    for (uint32_t i = 0; i < f->chunk_count; i++)
-        og_hash(f->chunks[i], r.payload + (size_t)i * OG_UPDATE_CHUNK, up_chunk_len(f, i));
-    CHECK(up_asset_name(r.asset, sizeof(r.asset), f->hash));
+    for (; m->file_count < OG_ARRAY_LEN(r.files); m->file_count++) {
+        Download *d = &r.files[m->file_count];
+        OgReleaseFile *f = &m->files[m->file_count];
+        og_copy(f->path, sizeof(f->path), paths[m->file_count]);
+        f->kind = m->file_count ? OG_RELEASE_DATA : OG_RELEASE_RUNTIME;
+        f->size = d->len;
+        m->total_size += d->len;
+        og_hash(f->hash, d->data, d->len);
+        f->chunk_count = up_chunk_count(f->size);
+        f->chunks = og_calloc(f->chunk_count, 32);
+        CHECK(f->chunks);
+        for (uint32_t i = 0; i < f->chunk_count; i++)
+            og_hash(f->chunks[i], d->data + (size_t)i * OG_UPDATE_CHUNK, up_chunk_len(f, i));
+        CHECK(up_asset_name(d->asset, sizeof(d->asset), f->hash));
+    }
 
     OgIdentity signer;
     CHECK(og_identity_generate(&signer, "test-release"));
@@ -117,7 +134,7 @@ typedef struct {
     TestSocket listener;
     TestSocket silent[32];
     size_t silent_count, downloads;
-    double start;
+    double first; /* when the first request arrived */
     OgAtomic stop;
     OgThread *thread;
 } Server;
@@ -147,15 +164,18 @@ static void answer(Server *s, TestSocket c) {
     if (strstr(request, ".manifest ")) {
         body = s->release->manifest;
         len = s->release->manifest_len;
-    } else if (strstr(request, s->release->asset)) {
-        body = s->release->payload;
-        len = s->release->payload_len;
+    }
+    for (size_t i = 0; i < OG_ARRAY_LEN(s->release->files); i++) {
+        const Download *d = &s->release->files[i];
+        if (!strstr(request, d->asset)) continue;
+        body = d->data;
+        len = d->len;
         s->downloads++;
     }
     snprintf(header, sizeof(header), "HTTP/1.1 %s\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
              body ? "200 OK" : "404 Not Found", (unsigned long)len);
     send_all(c, header, strlen(header));
-    if (body == s->release->payload && s->mode == SERVER_DAMAGES) {
+    if (body && body != s->release->manifest && s->mode == SERVER_DAMAGES) {
         uint8_t wrong = (uint8_t)(body[0] ^ 1);
         send_all(c, &wrong, 1);
         body++;
@@ -174,11 +194,12 @@ static void serve(void *arg) {
         if (select((int)s->listener + 1, &set, NULL, NULL, &wait) <= 0) continue;
         TestSocket c = accept(s->listener, NULL, NULL);
         if (c == TEST_INVALID) continue;
+        if (!s->first) s->first = og_time();
         if (s->mode == SERVER_SILENT && s->silent_count < OG_ARRAY_LEN(s->silent)) {
             s->silent[s->silent_count++] = c;
             continue;
         }
-        while (s->mode == SERVER_LATE && og_time() - s->start < 10 && !og_atomic_load(&s->stop)) og_sleep_ms(20);
+        while (s->mode == SERVER_LATE && og_time() - s->first < 10 && !og_atomic_load(&s->stop)) og_sleep_ms(20);
         answer(s, c);
         test_close(c);
     }
@@ -191,12 +212,20 @@ static void server_stop(Server *s) {
     for (size_t i = 0; i < s->silent_count; i++) test_close(s->silent[i]);
 }
 
-/* Start a server and point the settings in the data directory at it. */
+static const char *player_settings = "version=1\n"; /* content of settings.cfg */
+
+static void write_file(const char *data, const char *name, const char *text) {
+    char path[UP_PATH];
+    CHECK(up_join(path, sizeof(path), data, name));
+    CHECK(og_file_write_atomic(path, text, strlen(text), false));
+}
+
+/* Start a server and make the game use it. Its address is in the second file that
+ * the game reads, so that it counts even if the game rejects settings.cfg. */
 static void server_start(Server *s, const Release *release, ServerMode mode, const char *data) {
     memset(s, 0, sizeof(*s));
     s->release = release;
     s->mode = mode;
-    s->start = og_time();
     s->listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     CHECK(s->listener != TEST_INVALID);
     struct sockaddr_in a;
@@ -210,11 +239,12 @@ static void server_start(Server *s, const Release *release, ServerMode mode, con
     s->thread = og_thread_start(serve, s);
     CHECK(s->thread);
 
-    char path[UP_PATH], settings[128];
-    int n = snprintf(settings, sizeof(settings), "version=1\nupdate_source=http://127.0.0.1:%u\n",
-                     (unsigned)ntohs(a.sin_port));
-    CHECK(up_join(path, sizeof(path), data, "settings.cfg"));
-    CHECK(og_file_write_atomic(path, settings, (size_t)n, false));
+    char live[UP_PATH], source[128];
+    CHECK(up_join(live, sizeof(live), data, "live") && og_mkdirs(live));
+    snprintf(source, sizeof(source), "version=1\nupdate_source=http://127.0.0.1:%u\n",
+             (unsigned)ntohs(a.sin_port));
+    write_file(live, "client.cfg", source);
+    write_file(data, "settings.cfg", player_settings);
 }
 
 /* ---------- Running the game ---------- */
@@ -292,8 +322,9 @@ static void expect_overlap(void) {
     og_free(text);
 }
 
-/* Open the game and return once it has drawn a frame and closed again. */
-static void expect_version(const char *data, const char *install, bool updated) {
+/* Open the game and return once it has drawn a frame and closed again. The result
+ * is the time until that frame. */
+static double expect_version(const char *data, const char *install, bool updated) {
     char exe[4096], wanted[4096];
     open_game(data, "");
     double took = wait_event("game-shown", exe, sizeof(exe));
@@ -306,6 +337,7 @@ static void expect_version(const char *data, const char *install, bool updated) 
     CHECK(!find_event("error-opened", exe, sizeof(exe)));
     wait_exit(install);
     printf("  first frame from %s after %.1f s\n", updated ? NEW_VERSION : "the opened copy", took);
+    return took;
 }
 
 static bool installed(const char *install, const Release *r) {
@@ -318,7 +350,7 @@ static void test_available(const Release *r, const char *data, const char *insta
     char exe[4096];
     puts("an update is available");
     server_start(&s, r, SERVER_WORKS, data);
-    expect_version(data, install, true);
+    CHECK(expect_version(data, install, true) < 15); /* the default speed limit was lifted */
     CHECK(find_event("update-shown", exe, sizeof(exe)));
     CHECK(installed(install, r));
     server_stop(&s);
@@ -383,6 +415,7 @@ static void test_late(const Release *r, const char *data, const char *install) {
     char active[UP_PATH];
     CHECK(up_join(active, sizeof(active), install, "active"));
     puts("the server answers late");
+    player_settings = "version=1\ndownload_kbps=100000\n"; /* keep the wait at the main menu short */
     server_start(&s, r, SERVER_LATE, data);
     test_setenv("OG_TEST_QUIT_FILE", active);
     expect_version(data, install, false);
@@ -391,6 +424,28 @@ static void test_late(const Release *r, const char *data, const char *install) {
     test_setenv("OG_TEST_QUIT_FILE", "");
     puts("the next opening");
     expect_version(data, install, true);
+}
+
+/* The player's settings decide, also after a newer version has saved them. */
+static void test_settings(const Release *r, const char *data, const char *install) {
+    Server s;
+    char exe[4096];
+    puts("the player turned updates off in a newer version");
+    player_settings = "version=1\nadded_later=1\nrender_distance=9999\nauto_update=0\n";
+    server_start(&s, r, SERVER_WORKS, data);
+    expect_version(data, install, false);
+    CHECK(!find_event("update-opened", exe, sizeof(exe)));
+    CHECK(!installed(install, r));
+    server_stop(&s);
+    CHECK(!s.first);
+    /* At 1 KB/s the game stops waiting before it has downloaded anything. */
+    puts("the player chose a low speed limit");
+    player_settings = "version=1\ndownload_kbps=1\n";
+    server_start(&s, r, SERVER_WORKS, data);
+    expect_version(data, install, false);
+    CHECK(!installed(install, r));
+    server_stop(&s);
+    CHECK(s.downloads);
 }
 
 /* The player can end the wait at any time. */
@@ -417,7 +472,7 @@ static void test_player(const Release *r, const char *data, const char *install)
 
 int main(int argc, char **argv) {
     if (argc != 3) {
-        fprintf(stderr, "Usage: test_launch <game> updates|relative|unavailable|late|player\n");
+        fprintf(stderr, "Usage: test_launch <game> updates|relative|unavailable|late|settings|player\n");
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -455,11 +510,12 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[2], "updates")) test_updates(&r, data, install);
     else if (!strcmp(argv[2], "unavailable")) test_unavailable(&r, data, install);
     else if (!strcmp(argv[2], "late")) test_late(&r, data, install);
+    else if (!strcmp(argv[2], "settings")) test_settings(&r, data, install);
     else if (!strcmp(argv[2], "player")) test_player(&r, data, install);
     else CHECK(!"unknown scenario");
 
     og_free(r.manifest);
-    og_free(r.payload);
+    for (size_t i = 0; i < OG_ARRAY_LEN(r.files); i++) og_free(r.files[i].data);
     /* Windows keeps an executable locked until its process has fully ended. */
     double start = og_time();
     while (!up_remove_tree(data) && og_time() - start < 10) og_sleep_ms(50);

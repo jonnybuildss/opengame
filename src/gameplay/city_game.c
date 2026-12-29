@@ -877,7 +877,13 @@ static void marker(AppUI *u,int x,int y,int size,uint32_t color) {
     ui_rect(u,x-size,y-size,size*2+1,size*2+1,color,256);
 }
 
-static bool destination(App *a,OgVec3 *out,char *name,size_t cap) {
+bool city_destination(App *a,OgVec3 *out,char *name,size_t cap) {
+    if (a->civ.activity) {
+        static const char *const names[]={"Taxi destination","Race checkpoint","","Patrol point","Rush drop-off","Freight destination"};
+        *out=a->civ.activity_goal;
+        if (name) og_copy(name,cap,names[a->civ.activity-1]);
+        return true;
+    }
     OgWorld *w=og_session_world(a->session);
     OgMember *m=city_member(a);
     if (w && m && m->life.delivery) {
@@ -917,7 +923,7 @@ static void draw_minimap(App *a,int x,int y,int size) {
         }
     }
     OgVec3 dest;
-    bool has=destination(a,&dest,NULL,0);
+    bool has=city_destination(a,&dest,NULL,0);
     if (has) {
         double dx=dest.x-p.x,dz=dest.z-p.z;
         double mx=(dx*rx+dz*rz)/scale, my=-(dx*fx+dz*fz)/scale;
@@ -955,6 +961,13 @@ static void draw_minimap(App *a,int x,int y,int size) {
     int tx=cx+(int)(north_right*(size/2-10));
     int ty=cy-(int)(north_up*(size/2-10));
     centered(u,tx,ty-4,"N",0xffffff,1.25f);
+}
+
+/* Preserve existing custom controls, including those saved before world shortcuts. */
+static bool shortcut_available(const App *a,int key) {
+    for (int i=0;i<CL_ACT_COUNT;i++)
+        if (a->settings.keys[i]==key) return false;
+    return true;
 }
 
 void city_hud(App *a) {
@@ -1018,9 +1031,9 @@ void city_hud(App *a) {
     }
 
     OgVec3 dest; char name[80];
-    if (destination(a,&dest,name,sizeof(name))) {
+    if (city_destination(a,&dest,name,sizeof(name))) {
         double d=dist2(dest,a->body.position);
-        if (m->life.delivery)
+        if (m->life.delivery && !a->civ.activity)
             snprintf(buf,sizeof(buf),"Delivery: %.60s  |  %.0f m  |  $%u",name,d,(unsigned)m->life.reward);
         else snprintf(buf,sizeof(buf),"%.60s  |  %.0f m",name,d);
         int tw=ui_text_width(u,buf,1.4f);
@@ -1046,9 +1059,10 @@ void city_hud(App *a) {
         centered(u,vw/2,y+9,c->prompt,0xffffff,1.5f);
     }
 
-    const char *hint=c->driving?
-        "W Accelerate   S Brake / reverse   A D Steer   F Exit   V Camera   M Map   Tab Phone   B World":
-        "WASD Move   E Interact   F Drive   V Camera   M Map   Tab Phone   B World";
+    char hint[160];
+    snprintf(hint,sizeof(hint),"%s   V Camera   M Map   Tab Phone%s",
+             c->driving?"W Accelerate   S Brake / reverse   A D Steer   F Exit":"WASD Move   E Interact   F Drive",
+             shortcut_available(a,'B')?"   B World":"");
     float hs=1.2f;
     int available=vw-(map+40);
     int tw=ui_text_width(u,hint,hs);
@@ -1092,7 +1106,7 @@ static void full_map(App *a) {
     og_country_center(country,&ox,&oz);
     int32_t obx=(int32_t)(ox/80),obz=(int32_t)(oz/80);
     int size=OG_MIN(vh-100,vw-300);
-    if (size<180) size=OG_MIN(vh-80,vw-24);
+    if (size<180) size=OG_MAX(1,OG_MIN(vh-150,vw-48));
     int x=24,y=60;
     if (vw<size+300) x=(vw-size)/2;
     double extent=OG_CITY_EDGE+50;
@@ -1165,7 +1179,7 @@ static void full_map(App *a) {
     }
 
     OgVec3 dest;
-    if (destination(a,&dest,NULL,0)) {
+    if (city_destination(a,&dest,NULL,0)) {
         int dx=OG_CLAMP(MAPX(dest.x),x,x+size),dy=OG_CLAMP(MAPY(dest.z),y,y+size);
         marker(u,dx,dy,5,0xffd34f);
     }
@@ -1182,9 +1196,9 @@ static void full_map(App *a) {
         u->x=x; u->y=y+size+8; u->width=size;
         u->panel_x=x; u->panel_y=u->y; u->panel_w=size; u->panel_h=40;
     }
-    u->clip_top=0; u->clip_bottom=0;
+    u->clip_top=0; u->clip_bottom=vh;
     u->content_height=0;
-    if (side+180<vw) {
+    if (side+180<vw && vh>=560) {
         ui_label_color(a,"Legend",0xffffff);
         static const struct { const char *name; uint32_t color; } legend[]={
             {"You",0x45c8ff},{"Destination",0xffd34f},{"Offices",0x426f91},
@@ -1197,8 +1211,10 @@ static void full_map(App *a) {
             u->y+=24;
         }
         u->y+=12;
-        ui_label(a,"Click the map to set a waypoint. An active delivery always shows its destination.");
-        if (ui_button(a,"World map")) { a->civ.world_map=true; return; }
+        ui_label(a,"Click the map to set a waypoint. Timed activities and deliveries take priority.");
+    }
+    if (ui_button(a,"World map")) { a->civ.world_map=true; return; }
+    if (side+180<vw) {
         if (ui_button(a,"Clear waypoint")) a->city.waypoint=false;
         if (ui_button(a,"Phone")) { app_screen(a,SCR_PHONE); return; }
     }
@@ -1460,10 +1476,15 @@ bool city_input(App *a) {
         if (!a->player_ready) return false;
         if (in->pressed['V']) { c->first_person=!c->first_person; in->pressed['V']=false; return true; }
         if (in->pressed['M']) { in->pressed['M']=false; app_screen(a,SCR_MAP); return true; }
-        if (in->pressed['B']) { in->pressed['B']=false; civ_open(a,P_HOME); return true; }
-        if (in->pressed['J']) { in->pressed['J']=false; civ_open(a,P_WORK); return true; }
-        if (in->pressed['K']) { in->pressed['K']=false; civ_open(a,P_MARKET); return true; }
-        if (in->pressed['N']) { in->pressed['N']=false; civ_open(a,P_NEWS); return true; }
+        static const struct { int key, page; } shortcuts[]={{'B',P_HOME},{'J',P_WORK},{'K',P_MARKET},{'N',P_NEWS}};
+        for (size_t i=0;i<OG_ARRAY_LEN(shortcuts);i++) {
+            int key=shortcuts[i].key;
+            if (in->pressed[key] && shortcut_available(a,key)) {
+                in->pressed[key]=false;
+                civ_open(a,shortcuts[i].page);
+                return true;
+            }
+        }
         if (in->pressed[OG_KEY_TAB] || in->pressed['P']) {
             in->pressed[OG_KEY_TAB]=in->pressed['P']=false;
             c->phone_tab=0;
@@ -1488,7 +1509,8 @@ bool city_input(App *a) {
     if (a->screen==SCR_MAP && in->pressed['M']) {
         in->pressed['M']=false; app_screen(a,SCR_PLAY); return true;
     }
-    if (a->screen==SCR_CIV && in->pressed['B'] && a->civ.page!=P_BUSINESS && a->civ.page!=P_GUILD) {
+    if (a->screen==SCR_CIV && in->pressed['B'] && shortcut_available(a,'B') &&
+        a->civ.page!=P_BUSINESS && a->civ.page!=P_GUILD) {
         in->pressed['B']=false; app_screen(a,SCR_PLAY); return true;
     }
     if (a->screen==SCR_PHONE && (in->pressed[OG_KEY_TAB] || in->pressed['P'])) {

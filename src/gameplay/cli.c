@@ -53,6 +53,7 @@ static const struct { const char *name; bool value; const char *help; } options[
     {"--relay-bandwidth", true, "Set relay forwarding limit in kbit/s"},
     {"--preview", true, "Screenshot preview: street, interior, park, countryside, drive, map, phone"},
     {"--hour", true, "Set the displayed time of day for a screenshot (0-24)"},
+    /* Copies that players downloaded earlier start newer versions with this option. */
     {"--managed-child", true, "Internal: indicate a forwarded managed launch"},
     {"--resume", false, "Internal: rejoin the world saved before a restart"}
 };

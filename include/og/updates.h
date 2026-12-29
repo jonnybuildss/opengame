@@ -3,6 +3,8 @@
 #include "og/platform.h"
 #include "og/security.h"
 
+/* Every copy that players already have enforces these limits. A release beyond
+ * them would never reach those copies. */
 #define OG_UPDATE_CHUNK (64 * 1024)
 #define OG_UPDATE_MAX_FILES 32
 #define OG_UPDATE_MAX_SIZE (128 * 1024 * 1024)
