@@ -21,6 +21,7 @@ with traffic, or modify saved files.
 | Reflected handshake traffic | Address-verification cookies and rate limits |
 | Excessive resource use | Bounded messages, queues, caches, worker counts, and bandwidth |
 | Invalid gameplay | Coordinator validation of permissions, reach, movement, collisions, and inventories |
+| Working out the luck in the economy beforehand | The host adds new random numbers to every action and every day |
 | Incorrect distributed results | Redundant computation and local recomputation |
 | Corrupted saves | Checksums, journal chains, and backup checkpoints |
 | Malicious updates | Hash verification; the updater must verify official signed manifests |

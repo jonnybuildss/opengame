@@ -96,7 +96,7 @@ static int bits(uint16_t v) { int n = 0; while (v) { n += v & 1; v >>= 1; } retu
 static void more_day(OgWorld *w) {
     OgCiv *c = w->civ;
     int season = (int)((c->day / 30) % 4);
-    c->cycle = (uint8_t)OG_CLAMP((int)c->cycle + (int)rnd(c, 7) - 3 + (c->cycle > 70 ? -1 : c->cycle < 30 ? 1 : 0), 0, 100);
+    c->cycle = adj(c->cycle, (int)rnd(c, 7) - 3 + (c->cycle > 70 ? -1 : c->cycle < 30 ? 1 : 0));
     if (c->day % 30 == 0) news(c, "%s has arrived across the world.", og_civ_season(c->day));
     if (rnd(c, 15) == 0) {
         int i = (int)rnd(c, OG_COUNTRIES);

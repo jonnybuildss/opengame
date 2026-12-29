@@ -239,6 +239,62 @@ static void test_survival_and_crafting(OgWorld *w, int actor) {
     CHECK(og_build_item_count(w, actor, OG_BITEM_IRON) == 1);
 }
 
+/* What a player owns: nothing, or exactly what this kind of block costs. */
+static void own(OgWorld *w, int actor, const OgBuildCost *cost) {
+    memset(w->members[actor].inventory, 0, sizeof(w->members[actor].inventory));
+    memset(w->build->members[actor].items, 0, sizeof(w->build->members[actor].items));
+    for (int i = 0; cost && i < 2; i++)
+        if (cost->need[i].count)
+            CHECK(og_build_add_stock(w, actor, cost->need[i].kind, cost->need[i].id, cost->need[i].count));
+}
+
+static uint32_t owned(const OgWorld *w, int actor) {
+    uint32_t n = 0;
+    for (int i = 0; i < OG_MAT_COUNT; i++) n += w->members[actor].inventory[i];
+    for (int i = 0; i < OG_BITEM_COUNT; i++) n += w->build->members[actor].items[i];
+    return n;
+}
+
+/* In survival, every block can be paid for, and it costs the same in a blueprint. */
+static void test_costs(OgWorld *w, int actor) {
+    OgAction mode;
+    memset(&mode, 0, sizeof(mode));
+    mode.type = OG_ACT_BUILD_MODE;
+    mode.amount = OG_BUILD_MODE_SURVIVAL;
+    CHECK(run_action(w, actor, &mode, NULL));
+    at(w, actor, 62.5, 90, 60.5);
+    const char *why = "";
+    for (int kind = 1; kind < OG_BLK_COUNT; kind++) {
+        OgBuildCost cost;
+        CHECK(og_build_block_cost(kind, &cost) && cost.need[0].count);
+        uint32_t price = cost.need[0].count + cost.need[1].count;
+        own(w, actor, NULL);
+        CHECK(!place(w, actor, 60, 92, 60, kind, 0));
+        own(w, actor, &cost);
+        CHECK(owned(w, actor) == price);
+        CHECK(place(w, actor, 60, 92, 60, kind, 0));
+        CHECK(owned(w, actor) == 0);
+
+        CHECK(og_build_blueprint_capture(w, "One", 60, 92, 60, 60, 92, 60, &why) == 0);
+        OgAction bp;
+        memset(&bp, 0, sizeof(bp));
+        bp.type = OG_ACT_BLUEPRINT_PLACE;
+        bp.x = 60; bp.y = 92; bp.z = 58;
+        CHECK(!run_action(w, actor, &bp, &why));
+        own(w, actor, &cost);
+        CHECK(run_action(w, actor, &bp, &why));
+        CHECK(owned(w, actor) == 0);
+
+        CHECK(og_build_remove_block(w, actor, 60, 92, 60, &why));
+        CHECK(owned(w, actor) == price);
+        CHECK(og_build_remove_block(w, actor, 60, 92, 58, &why));
+        CHECK(owned(w, actor) == 2 * price);
+        bp.type = OG_ACT_BLUEPRINT_DELETE;
+        CHECK(run_action(w, actor, &bp, &why));
+    }
+    own(w, actor, NULL);
+}
+
 static void test_chests_claims_blueprints(OgWorld *w, int actor, int actor1) {
     /* Chest deposit and withdraw through actions. */
     at(w, actor, 14.5, 90, 30.5);
@@ -494,6 +550,7 @@ int main(void) {
     CHECK(og_world_validate(w));
     test_blocks(w, 0);
     test_survival_and_crafting(w, 0);
+    test_costs(w, 0);
     test_chests_claims_blueprints(w, 0, actor1);
     free_world(w);
     test_serialization_delta(43, &owner);

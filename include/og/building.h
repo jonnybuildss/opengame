@@ -83,11 +83,9 @@ typedef struct {
     OgBuildStack input[3];
 } OgBuildRecipe;
 
+/* What placing a block uses up. An unused entry has a count of 0. */
 typedef struct {
-    uint8_t mat;       /* material consumed when placing; 0 = none */
-    uint8_t mat_count;
-    uint8_t item;      /* crafted item consumed when placing; 0 = none */
-    uint8_t item_count;
+    OgBuildStack need[2];
 } OgBuildCost;
 
 typedef struct {
