@@ -452,11 +452,8 @@ bool og_session_host(OgSession *s, uint16_t port) {
         return false;
     }
     s->hosting = true;
-    int me = local_index(s);
-    if (me >= 0) {
-        OgMember *m = &s->world->members[me];
-        m->ip = s->config.loopback_only ? 0x7f000001u : og_local_ip();
-        m->port = og_udp_port(s->socket);
+    if (local_index(s) >= 0) {
+        session_list_self(s);
         if (!commit_world(s, (const uint8_t *)"host", 4)) {
             s->hosting = false;
             return false;
@@ -471,6 +468,13 @@ bool og_session_host(OgSession *s, uint16_t port) {
 uint32_t session_host_ip(const OgSession *s) {
     bool author = !s->ready || same_key(s->reached_key, s->world->coordinator);
     return author && og_ip_public(s->reached.ip) ? s->reached.ip : 0;
+}
+
+void session_list_self(OgSession *s) {
+    OgMember *m = &s->world->members[local_index(s)];
+    if (og_ip_public(m->ip)) s->outside_ip = m->ip;
+    m->ip = s->config.loopback_only ? 0x7f000001u : og_local_ip();
+    m->port = og_udp_port(s->socket);
 }
 
 void session_open_router(OgSession *s, uint16_t known) {

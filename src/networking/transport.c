@@ -230,10 +230,10 @@ void net_close(OgSession *s) {
     s->server_conn = 0;
 }
 
-/* A player may have one address at home and another one on the internet. Each packet
- * that starts a connection goes to the next address until one of them answers. */
 #define EVERYBODY 0xffffffffu
 
+/* A player may have one address at home and another one on the internet. Each packet
+ * that starts a connection goes to the next address until one of them answers. */
 static void add_address(Conn *c, OgAddr a) {
     for (int i = 0; i < c->addr_count; i++) if (og_addr_equal(c->addrs[i], a)) return;
     if (a.ip && a.port && c->addr_count < OG_ARRAY_LEN(c->addrs)) c->addrs[c->addr_count++] = a;
@@ -244,7 +244,8 @@ static void add_addresses(const OgSession *s, Conn *c, OgAddr first) {
     uint32_t host = session_host_ip(s);
     /* Whoever has the same address on the internet is in this home, but few routers
      * lead back into it. A player whom another one sent here does not know yet. */
-    bool at_home = me < 0 ? s->reached.port != 0 : s->world->members[me].ip == first.ip;
+    bool at_home = me < 0 ? s->reached.port != 0 :
+                   first.ip == s->world->members[me].ip || first.ip == s->outside_ip;
     if (c->has_pin && same_key(c->pinned, s->reached_key)) add_address(c, s->reached);
     else if (host && !og_ip_public(first.ip)) add_address(c, (OgAddr){host, first.port});
     add_address(c, first);

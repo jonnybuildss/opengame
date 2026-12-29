@@ -261,8 +261,7 @@ static void promote(OgSession *s, uint64_t epoch) {
     w->epoch = epoch > base ? epoch : base + 1;
     s->highest_epoch = w->epoch;
     memcpy(w->coordinator, s->identity.public_key, 32);
-    w->members[me].ip = s->config.loopback_only ? 0x7f000001u : og_local_ip();
-    w->members[me].port = og_udp_port(s->socket);
+    session_list_self(s);
 
     for (int i = 0; i < w->member_count; i++) s->players[i].online = i == me;
     for (int i = 0; i < w->region_count; i++) {

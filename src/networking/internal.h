@@ -282,6 +282,7 @@ struct OgSession {
     OgAddr initial_addr, initial_outside;
     OgAddr reached;    /* where the host is, which may have changed since the invitation */
     uint8_t reached_key[32];
+    uint32_t outside_ip; /* where the last host saw this home, or 0 */
     OgRouter *router;
     uint8_t initial_key[32];
     bool initial_pinned;
@@ -407,6 +408,8 @@ void session_status(OgSession *s, const char *fmt, ...);
  * outside, they share the address of that home's router. Returns 0 inside that home,
  * or if this player does not know the address. */
 uint32_t session_host_ip(const OgSession *s);
+/* Enter this computer's address at home in the list of members, as hosts do. */
+void session_list_self(OgSession *s);
 /* Whoever hosts asks the router. known is the port at which the others look for this
  * player from outside, or 0. */
 void session_open_router(OgSession *s, uint16_t known);

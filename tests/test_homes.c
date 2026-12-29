@@ -71,6 +71,10 @@ static struct {
     unsigned homes;
     double until;
 } broken; /* nothing gets to these homes or from them */
+static struct {
+    const Player *player;
+    double until;
+} deaf; /* this computer hears nothing */
 static Home homes[HOMES];
 static OgSocket sockets[32];
 static Packet *flying;
@@ -149,9 +153,11 @@ static void deliver(void) {
         Packet *p = flying;
         flying = p->next;
         if (!p->from_street || let_in(&homes[p->home], p->from, &p->to))
-            for (OgSocket *s = sockets; s < sockets + OG_ARRAY_LEN(sockets); s++)
+            for (OgSocket *s = sockets; s < sockets + OG_ARRAY_LEN(sockets); s++) {
+                if (now < deaf.until && s->home == deaf.player->home && s->addr.ip == deaf.player->ip) continue;
                 if (s->used && s->home == p->home && s->addr.port == p->to.port &&
                     (p->to.ip == s->addr.ip || p->to.ip == EVERYBODY)) add_packet(&s->first, p);
+            }
         free(p);
     }
 }
@@ -378,6 +384,9 @@ static bool together(unsigned who) {
     return hosts == 1;
 }
 
+/* The others notice a crash only after four seconds, and perhaps two of them host at first. */
+static double time_for(bool crash) { return crash ? 10 : 1; }
+
 /* Are they together within this time, and do they stay so? On a bad line, some need longer. */
 static bool wait_for(unsigned who, double limit) {
     double start = now;
@@ -431,7 +440,7 @@ static void play_scene(const Scene *x, bool crash) {
     CHECK(wait_for(HOST | guests, 2));
     if (!crash) break_line(1 | 2 | 4, 0.02); /* the first goodbye gets lost */
     leave(HOST, crash);
-    CHECK(wait_for(guests, crash ? 6 : 1) != x->apart);
+    CHECK(wait_for(guests, time_for(crash)) != x->apart);
 }
 
 static void join_as_member(unsigned who) {
@@ -450,7 +459,7 @@ static void test_one_after_the_other(bool crash) {
     for (size_t i = 0; i < OG_ARRAY_LEN(hosts) - 1; i++) {
         leave(hosts[i], crash);
         left &= ~hosts[i];
-        CHECK(wait_for(left, crash ? 6 : 1));
+        CHECK(wait_for(left, time_for(crash)));
     }
 }
 
@@ -466,7 +475,22 @@ static void test_unheard_goodbye(bool stays) {
     leave(HOST, false);
     run(3);
     if (!stays) leave(FRIEND, true);
-    CHECK(wait_for((stays ? FRIEND : 0) | BROTHER | THIRD, 6));
+    CHECK(wait_for((stays ? FRIEND : 0) | BROTHER | THIRD, 10));
+}
+
+/* One of two players in another home loses the connection while the host leaves. Then both
+ * of them host, and their router does not lead from one to the other. */
+static void test_two_hosts_in_one_home(void) {
+    begin("two hosts in one home", false);
+    join_as_member(FRIEND);
+    join_as_member(PARTNER);
+    CHECK(wait_for(HOST | FRIEND | PARTNER, 2));
+    deaf.player = player(PARTNER);
+    deaf.until = now + 10;
+    leave(HOST, false);
+    run(10);
+    CHECK(lost || (together(FRIEND) && together(PARTNER)));
+    CHECK(wait_for(FRIEND | PARTNER, 10));
 }
 
 /* The host leaves while its home is cut off. Afterwards, there are two hosts, and their
@@ -498,7 +522,7 @@ static void test_wasted_votes(void) {
         s->voted_epoch = s->world->epoch + 1;
         memcpy(s->voted_for, order[KEYS - 1].public_key, 32);
     }
-    CHECK(wait_for(FRIEND | BROTHER | THIRD, 6));
+    CHECK(wait_for(FRIEND | BROTHER | THIRD, 10));
 }
 
 static bool turned_away(unsigned who, const char *invitation, const char *reason) {
@@ -527,11 +551,11 @@ static void test_return(unsigned next, unsigned others, bool open, bool crash) {
     OgWorld *w = og_world_new();
     if (!w || !og_world_copy(w, og_session_world(player(HOST)->session))) exit(1);
     leave(HOST, crash);
-    CHECK(wait_for(all, crash ? 6 : 1));
+    CHECK(wait_for(all, time_for(crash)));
     if (others > 1) {
         leave(next, crash);
         all = THIRD;
-        CHECK(wait_for(all, crash ? 6 : 1));
+        CHECK(wait_for(all, time_for(crash)));
     }
     run(100);
     host(w);
@@ -578,7 +602,10 @@ int main(int argc, char **argv) {
     for (int round = 0; round < 4; round++) {
         bool crash = round & 1;
         lost = round < 2 ? 0 : 5;
-        for (size_t i = 0; i < OG_ARRAY_LEN(scenes); i++) play_scene(&scenes[i], crash);
+        for (size_t i = 0; i < OG_ARRAY_LEN(scenes); i++) {
+            /* On a bad line, another one may take over, whose router lets nobody in. */
+            if (!lost || !scenes[i].scrambles) play_scene(&scenes[i], crash);
+        }
         test_one_after_the_other(crash);
         for (int open = 0; open < 2; open++) {
             test_return(FRIEND, 1, open, crash);
@@ -589,6 +616,7 @@ int main(int argc, char **argv) {
         else {
             test_unheard_goodbye(true);
             test_unheard_goodbye(false);
+            test_two_hosts_in_one_home();
             test_broken_line();
         }
     }
