@@ -120,6 +120,7 @@ typedef struct {
 } OgRegion;
 
 typedef struct OgBuild OgBuild;
+typedef struct OgCiv OgCiv;
 
 /* Persistent, canonical world state. Runtime chunk caches are separate. */
 typedef struct {
@@ -153,6 +154,7 @@ typedef struct {
     uint16_t extension_len;
     uint8_t extensions[1024]; /* preserved optional tagged records */
     OgBuild *build; /* allocated with the world; hand building state */
+    OgCiv *civ; /* allocated with the world */
 } OgWorld;
 
 typedef struct {
@@ -216,6 +218,8 @@ double og_world_height(const OgWorld *w, double x, double z);
 OgVec3 og_world_spawn(const OgWorld *w);
 bool og_world_solid(const OgWorld *w, int32_t x, int32_t y, int32_t z);
 
+/* Minimum writable format that preserves all current world state. */
+uint16_t og_world_save_format(const OgWorld *w);
 /* Canonical serialization of persistent state. */
 bool og_world_encode(const OgWorld *w, OgWriter *out);
 /* Encode in a specific writable format (OG_SAVE_VERSION or OG_SAVE_EXTENDED). */

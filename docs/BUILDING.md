@@ -70,7 +70,9 @@ Choose **Play** or **Continue** from the main menu. Single-player works offline 
 | Talk, shop, or deliver | E |
 | Enter or exit a car | F |
 | Switch camera | V |
-| Map / phone | M / Tab |
+| Map / phone | M / Tab or P |
+| World overview | O |
+| Jobs / markets / news | J / K / N |
 | Chat | T or Enter |
 | Diagnostics | F3 |
 | Save | F5 |
@@ -83,6 +85,8 @@ Choose **Play** or **Continue** from the main menu. Single-player works offline 
 | Undo last build | Z |
 | Building, crafting, chest, claim and blueprint menu | C |
 | Select hotbar block / cycle blocks | 1-9 / mouse wheel |
+
+Custom key bindings take priority over shortcuts. Restore the default controls to free a shortcut you've reassigned.
 
 ### Hand building and crafting
 
@@ -113,9 +117,18 @@ The Release workflow takes the version from the tag, builds and tests all
 three platforms, then signs the universal Mac app on a separate runner. It
 waits for Apple to accept the app, staples the ticket and verifies the final
 ZIP after extraction. It then signs an update manifest for each platform.
-Publication requires all checks to pass. If a runner
-or Apple is temporarily unavailable, rerun the failed jobs for the same tag.
-Ordinary pushes to `main` run CI without publishing.
+Publication requires all checks to pass. If Apple is temporarily unavailable,
+the owner can rerun the failed jobs for the same tag. Ordinary pushes to `main`
+run CI without publishing.
+
+GitHub also stops a job that has waited 15 minutes for a free machine, which
+happens often with Macs. The workflow only accepts restarts by the repository
+owner, so this script restarts such jobs from the owner's computer until the
+release is public. It needs the [GitHub CLI](https://cli.github.com):
+
+```sh
+tools/watch-release.sh v0.2.1
+```
 
 Publishing also updates players: every copy since version 0.2.1 installs the
 release the next time it is opened. As a last step, the workflow opens an older

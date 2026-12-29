@@ -34,6 +34,7 @@ typedef enum {
     OG_ACT_CANCEL_DELIVERY,
     OG_ACT_REST,          /* rest inside an apartment lobby */
     OG_ACT_RETURN_HOME,   /* return to the starting sidewalk */
+    OG_ACT_CIV,           /* material = CivOp; x, y, z, amount and text are arguments */
     OG_ACT_BUILD_PLACE,   /* x,y,z; material = block kind; amount = metadata */
     OG_ACT_BUILD_USE,     /* x,y,z building block interaction */
     OG_ACT_BUILD_CRAFT,   /* material = recipe index; amount = times */

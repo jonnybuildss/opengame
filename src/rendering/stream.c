@@ -296,6 +296,13 @@ bool cl_build_chunk(ClMesh *out, const OgWorld *w, const OgTerrain *t,
         object_mesh(&m, &obj, bx, bz, assets, low_spec);
     }
 
+    for (int i = 0; i < (OG_CHUNK_SIZE + 1) * (OG_CHUNK_SIZE + 1); i++) {
+        if (t->heights[i] >= 0) continue;
+        float p0[3] = {0, 0, 0}, p1[3] = {0, 0, 16}, p2[3] = {16, 0, 16}, p3[3] = {16, 0, 0};
+        quad(&m, p0, p1, p2, p3, OG_MAT_WATER, 128, CL_TRI_WATER | CL_TRI_DOUBLE);
+        break;
+    }
+
     cl_city_ground(&m, w, t);
     cl_city_chunk(&m, w, t, assets, low_spec);
 

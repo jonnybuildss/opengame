@@ -1,4 +1,5 @@
 #include "og/world.h"
+#include "og/civ.h"
 #include "og/building.h"
 #include "og/security.h"
 #include "og/platform.h"
@@ -16,7 +17,6 @@ static OgWorld *make_world(uint64_t seed, OgIdentity *owner, int *out_actor1) {
     if (!og_identity_from_seed(owner, s, "Builder")) return NULL;
     OgWorld *w = (OgWorld *)og_calloc(1, sizeof(OgWorld));
     if (!w) return NULL;
-    if (!og_world_alloc(w)) { og_free(w); return NULL; }
     if (!og_world_init(w, "Build Test", seed, owner)) {
         og_world_free(w); og_free(w); return NULL;
     }
@@ -418,12 +418,19 @@ static void test_serialization_delta(uint64_t seed, const OgIdentity *owner) {
     if (copy) {
         CHECK(place(w, actor, 6, 90, 0, OG_BLK_LIGHT, 0));
         CHECK(og_build_add_item(w, actor, OG_BITEM_LAMP, 3));
+        uint32_t previous = w->civ->players[actor].wallet[0];
+        w->civ->players[actor].wallet[0] += 17;
         OgWriter delta;
         og_writer_init(&delta, OG_DELTA_BYTES);
         bool changed = false;
         CHECK(og_delta_encode(copy, w, &delta, &changed));
         CHECK(changed && delta.ok && delta.len > 0);
+        CHECK(!og_delta_apply(copy, delta.data, delta.len - 1));
+        CHECK(copy->civ->players[actor].wallet[0] == previous);
+        CHECK(copy->build->members[actor].items[OG_BITEM_LAMP] == 0);
+        CHECK(og_world_edit(copy, OG_EDIT_BUILD, 6, 90, 0) == NULL);
         CHECK(og_delta_apply(copy, delta.data, delta.len));
+        CHECK(copy->civ->players[actor].wallet[0] == previous + 17);
         CHECK(copy->edit_count == w->edit_count);
         CHECK(copy->build->members[actor].items[OG_BITEM_LAMP] == 3);
         CHECK(og_world_edit(copy, OG_EDIT_BUILD, 6, 90, 0) != NULL);
@@ -450,10 +457,10 @@ static void test_edit_limit(uint64_t seed, const OgIdentity *owner) {
     CHECK(w != NULL);
     if (!w) return;
     CHECK(OG_MAX_EDITS >= 16384);
-    int total = 8200;
+    int total = OG_MAX_EDITS;
     for (int i = 0; i < total; i++) {
-        int32_t x = (i % 100) * 3;
-        int32_t y = 60 + (i / 100) * 3;
+        int32_t x = (i % 256) * 3;
+        int32_t y = 60 + (i / 256) * 3;
         if (!set_block(w, x, y, 500, OG_BLK_WALL, 0, 0)) {
             CHECK(0);
             break;
@@ -491,6 +498,7 @@ int main(void) {
     free_world(w);
     test_serialization_delta(43, &owner);
     test_edit_limit(44, &owner);
+    CHECK(og_mem_stats().current == 0);
     printf("building: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -249,6 +249,8 @@ static void controls_menu(App *a) {
     char buf[160], key[32];
     ui_panel(a, "Controls");
     ui_label(a, "V: switch camera. M: city map. Tab or P: phone. Mouse: look around.");
+    ui_label(a, "B toggles build mode and C opens the building menu. O opens the world overview, J jobs, K markets and N news.");
+    ui_label(a, "Custom bindings take priority over these shortcuts.");
     ui_label(a, "Choose an action, then press its new key. Assigning a used key swaps the two bindings.");
     for (int i = 0; i < CL_ACT_COUNT; i++) {
         if (!names[i][0]) continue;
@@ -801,13 +803,14 @@ void ui_draw(App *a) {
     case SCR_PLAY:
         if (!a->player_ready) hud(a);
         else {
-            city_hud(a);
-            building_hud(a);
+            if (building_active(a)) building_hud(a);
+            else city_hud(a);
             if (a->settings.diagnostics) diagnostics(a);
         }
         break;
     case SCR_MAP: case SCR_PHONE: case SCR_DIALOGUE: city_menu(a); break;
     case SCR_BUILDING: building_menu(a); break;
+    case SCR_CIV: civ_menu(a); break;
     case SCR_PAUSE: pause_menu(a); break;
     case SCR_SETTINGS: settings_menu(a); break;
     case SCR_CONTROLS: controls_menu(a); break;

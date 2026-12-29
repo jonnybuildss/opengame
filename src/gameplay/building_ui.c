@@ -199,6 +199,16 @@ static bool use_kind(int kind) {
     }
 }
 
+bool building_active(const App *a) {
+    return a->building && a->building->active && !a->city.driving;
+}
+
+static bool build_key(App *a, int key) {
+    if (!a->ui.in.pressed[key] || !app_shortcut_available(a, key)) return false;
+    a->ui.in.pressed[key] = false;
+    return true;
+}
+
 bool building_input(App *a) {
     if (!a->session) return false;
     OgInput *in = &a->ui.in;
@@ -206,9 +216,9 @@ bool building_input(App *a) {
     if (!b) return false;
 
     if (a->screen == SCR_BUILDING) {
-        if (in->pressed[OG_KEY_ESCAPE] || in->pressed['C']) {
-            if (in->pressed[OG_KEY_ESCAPE]) in->pressed[OG_KEY_ESCAPE] = false;
-            if (in->pressed['C']) in->pressed['C'] = false;
+        /* The Blueprints page accepts names and paths containing C. */
+        if (in->pressed[OG_KEY_ESCAPE] || (b->menu_page != 5 && build_key(a, 'C'))) {
+            in->pressed[OG_KEY_ESCAPE] = false;
             app_screen(a, SCR_PLAY);
             return true;
         }
@@ -221,8 +231,7 @@ bool building_input(App *a) {
     if (!w || !w->build || actor < 0) return false;
     bool driving = a->city.driving || m->life.driving;
 
-    if (in->pressed['B']) {
-        in->pressed['B'] = false;
+    if (build_key(a, 'B')) {
         if (driving) {
             app_notice(a, "Get out of the vehicle to build.");
             return true;
@@ -240,8 +249,7 @@ bool building_input(App *a) {
     }
     if (driving) return false;
 
-    if (in->pressed['C']) {
-        in->pressed['C'] = false;
+    if (build_key(a, 'C')) {
         b->menu_page = 0;
         b->have_chest = false;
         b->bp_mode = -1;
@@ -254,8 +262,7 @@ bool building_input(App *a) {
 
     /* Breaking, digging and collecting work on foot whether or not build mode
      * is on, so the existing world interaction is always reachable. */
-    if (in->pressed['X']) {
-        in->pressed['X'] = false;
+    if (build_key(a, 'X')) {
         app_refresh_target(a);
         OgHit *h = &a->target;
         if (h->hit && h->kind == OG_EDIT_BUILD) {
@@ -275,8 +282,7 @@ bool building_input(App *a) {
         return true;
     }
 
-    if (in->pressed['G']) {
-        in->pressed['G'] = false;
+    if (build_key(a, 'G')) {
         app_refresh_target(a);
         OgHit *h = &a->target;
         if (!b->active) {
@@ -322,8 +328,10 @@ bool building_input(App *a) {
                 if (kind == OG_BLK_CHEST) {
                     b->chest_x = ux; b->chest_y = uy; b->chest_z = uz;
                     b->have_chest = true;
+                    b->menu_page = 3;
                     app_screen(a, SCR_BUILDING);
                 } else if (kind == OG_BLK_WORKBENCH) {
+                    b->menu_page = 1;
                     app_screen(a, SCR_BUILDING);
                 }
             }
@@ -346,8 +354,7 @@ bool building_input(App *a) {
         return true;
     }
 
-    if (in->pressed['Z']) {
-        in->pressed['Z'] = false;
+    if (build_key(a, 'Z')) {
         if (!b->undo_count) {
             app_notice(a, "Nothing to undo.");
             return true;
@@ -371,8 +378,7 @@ bool building_input(App *a) {
         return true;
     }
 
-    if (in->pressed['R']) {
-        in->pressed['R'] = false;
+    if (build_key(a, 'R')) {
         if (b->active) {
             b->rotation = (b->rotation + 1) & 3;
             b->preview_built = false;
@@ -383,8 +389,7 @@ bool building_input(App *a) {
 
     if (b->active) {
         for (int i = 0; i < 9; i++) {
-            if (in->pressed['1' + i]) {
-                in->pressed['1' + i] = false;
+            if (build_key(a, '1' + i)) {
                 b->hot_index = i;
                 b->selected_kind = hotbar_blocks[i];
                 b->preview_built = false;
@@ -399,8 +404,7 @@ bool building_input(App *a) {
             b->preview_built = false;
             return true;
         }
-        if (in->pressed['Q']) {
-            in->pressed['Q'] = false;
+        if (build_key(a, 'Q')) {
             app_refresh_target(a);
             const OgHit *h = &a->target;
             const OgEdit *e = h->hit ? og_world_edit(w, OG_EDIT_BUILD, h->x, h->y, h->z) : NULL;
@@ -537,7 +541,7 @@ static void cost_text(int kind, char *out, size_t cap) {
 
 void building_hud(App *a) {
     AppUI *u = &a->ui;
-    if (!a->session || !a->player_ready) return;
+    if (!a->session || !a->player_ready || !building_active(a)) return;
     OgWorld *w = og_session_world(a->session);
     OgMember *m = city_member(a);
     int actor = actor_index(w, m);
@@ -585,24 +589,22 @@ void building_hud(App *a) {
 
     /* Status and controls. */
     int cy = y0 - 46;
-    int kind = b->active && b ? b->selected_kind : OG_BLK_WALL;
+    int kind = b->selected_kind;
     const char *mode = og_build_mode(w, actor) == OG_BUILD_MODE_CREATIVE ?
                        "Creative (unlimited)" : "Survival (gathered materials)";
     char cost[64];
     cost_text(kind, cost, sizeof(cost));
-    const char *state = b && b->bp_mode >= 0 ? "BLUEPRINT" :
-                        (b && b->active ? "BUILD MODE" : "ON FOOT");
+    const char *state = b->bp_mode >= 0 ? "BLUEPRINT" : "BUILD MODE";
     snprintf(buf, sizeof(buf), "%s  |  %s  |  %s (%s)  |  R rotate %d  |  Undo %d",
              state, mode,
-             og_build_block_name(kind), cost, b ? b->rotation : 0,
-             b ? b->undo_count : 0);
+             og_build_block_name(kind), cost, b->rotation, b->undo_count);
     int bw = OG_MIN(vw - 16, ui_text_width(u, buf, 1.1f) + 16);
     ui_rect(u, (vw - bw) / 2, cy, bw, 20, 0x10231f, 195);
     ui_text(u, (vw - bw) / 2 + 8, cy + 4, buf, 0xffe6a8, 1.1f);
 
     const char *prompt = NULL;
     char pbuf[160];
-    if (b && b->bp_mode >= 0 && b->have_preview) {
+    if (b->bp_mode >= 0 && b->have_preview) {
         if (b->preview_valid)
             snprintf(pbuf, sizeof(pbuf), "Blueprint %.24s: G place   R rotate   Esc cancel",
                      w->build->blueprints[b->bp_mode].name);
@@ -610,7 +612,7 @@ void building_hud(App *a) {
             snprintf(pbuf, sizeof(pbuf), "Cannot place blueprint: %.90s",
                      b->why[0] ? b->why : "blocked");
         prompt = pbuf;
-    } else if (b && b->active && b->have_preview) {
+    } else if (b->have_preview) {
         if (b->preview_valid)
             snprintf(pbuf, sizeof(pbuf), "G: Place %s   X: Break   Z: Undo   Esc: Leave build mode",
                      og_build_block_name(b->selected_kind));
@@ -640,8 +642,8 @@ void building_hud(App *a) {
     }
     const char *help = "B build | G place/use | X break | R rotate | Z undo | Q pick | C menu | Creative: Space up, Shift down";
     int hw = OG_MIN(vw - 16, ui_text_width(u, help, 1.0f) + 12);
-    ui_rect(u, (vw - hw) / 2, y0 - 72, hw, 18, 0x10231f, 160);
-    ui_text(u, (vw - hw) / 2 + 6, y0 - 69, help, 0xdce6d9, 1.0f);
+    ui_rect(u, (vw - hw) / 2, y0 - 94, hw, 18, 0x10231f, 160);
+    ui_text(u, (vw - hw) / 2 + 6, y0 - 91, help, 0xdce6d9, 1.0f);
 }
 
 static void menu_header(App *a, const char *title) {
@@ -930,7 +932,7 @@ void building_menu(App *a) {
         return;
     }
     ui_panel(a, "Building & crafting");
-    if (ui_button(a, "Close (C / Esc)")) { app_screen(a, SCR_PLAY); return; }
+    if (ui_button(a, "Close (Esc)")) { app_screen(a, SCR_PLAY); return; }
     static const char *const pages[] = {"Blocks", "Craft", "Mode", "Chest", "Claims", "Blueprints"};
     for (int i = 0; i < 6; i++) {
         char label[64];

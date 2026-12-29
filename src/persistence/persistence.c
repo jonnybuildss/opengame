@@ -1,5 +1,4 @@
 #include "delta.h"
-#include "og/building.h"
 #include "monocypher.h"
 #include "../updates/internal.h"
 
@@ -222,9 +221,7 @@ static bool pack_format(const OgWorld *world, const char magic[4], OgWriter *out
 }
 
 static bool pack(const OgWorld *world, const char magic[4], OgWriter *out) {
-    bool extended = world->extension_len || world->content_version ||
-                    (world->build && !og_build_is_default(world->build));
-    return pack_format(world, magic, out, extended ? OG_SAVE_EXTENDED : OG_SAVE_VERSION);
+    return pack_format(world, magic, out, og_world_save_format(world));
 }
 
 static uint16_t read_version(const uint8_t *data, size_t len, const char magic[4]) {
@@ -428,7 +425,7 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
         uint8_t h[32];
         record_hash(h, js->head, data + pos, RECORD_HEADER + n);
         if (!og_equal(h, data + pos + RECORD_HEADER + n, 32)) { js->damaged = true; break; }
-        if (n && data[pos + RECORD_HEADER] > 2) {
+        if (n && data[pos + RECORD_HEADER] > 3) {
             js->future = true;
             og_free(data);
             return false;
@@ -484,8 +481,8 @@ static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
     og_writer_init(&journal, 128);
     bool ok = false;
     uint16_t format = p->format;
-    if (mode != CP_CONVERT && (world->extension_len ||
-        (world->build && !og_build_is_default(world->build)))) format = OG_SAVE_EXTENDED;
+    if (mode != CP_CONVERT && og_world_save_format(world) == OG_SAVE_EXTENDED)
+        format = OG_SAVE_EXTENDED;
     if (!pack_format(world, "OGCP", &packed, format)) goto done;
 
     uint8_t hash[32];
@@ -759,8 +756,7 @@ OgPersistence *og_persistence_open(const char *directory, OgWorld *out, uint64_t
         p->m.current = chosen;
     }
 
-    if (chosen_format == OG_SAVE_EXTENDED || loaded->extension_len || loaded->content_version ||
-        (loaded->build && !og_build_is_default(loaded->build)))
+    if (chosen_format == OG_SAVE_EXTENDED || og_world_save_format(loaded) == OG_SAVE_EXTENDED)
         p->format = OG_SAVE_EXTENDED;
     og_world_copy(p->saved, loaded);
     memcpy(p->journal_head, js.head, 32);
