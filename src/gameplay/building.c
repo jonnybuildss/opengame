@@ -25,32 +25,36 @@ static const uint8_t block_materials[OG_BLK_COUNT] = {
     OG_MAT_STONE, OG_MAT_CLOTH, OG_MAT_CLOTH, OG_MAT_WOOD
 };
 
+#define MAT(id, count) {0, OG_MAT_##id, count}
+#define ITEM(id, count) {1, OG_BITEM_##id, count}
 static const OgBuildCost block_costs[OG_BLK_COUNT] = {
-    {0, 0, 0, 0},
-    {OG_MAT_WOOD, 1, 0, 0},              /* Floor */
-    {OG_MAT_BRICK, 1, 0, 0},             /* Wall */
-    {OG_MAT_WOOD, 1, 0, 0},              /* Stairs */
-    {OG_MAT_ROOF, 1, 0, 0},              /* Roof */
-    {OG_MAT_WOOD, 2, 0, 0},              /* Door */
-    {OG_MAT_SAND, 1, OG_BITEM_GLASS, 1}, /* Window */
-    {OG_MAT_WOOD, 2, 0, 0},              /* Furniture */
-    {OG_MAT_WOOD, 2, 0, 0},              /* Table */
-    {OG_MAT_WOOD, 1, 0, 0},              /* Chair */
-    {OG_MAT_WOOD, 3, 0, 0},              /* Chest */
-    {OG_MAT_WOOD, 4, 0, 0},              /* Workbench */
-    {OG_MAT_CRYSTAL, 1, OG_BITEM_LAMP, 1}, /* Light */
-    {OG_MAT_WOOD, 1, 0, 0},              /* Fence */
-    {OG_MAT_STONE, 1, 0, 0},             /* Path */
-    {OG_MAT_WOOD, 1, OG_BITEM_SWITCH, 1},/* Switch */
-    {OG_MAT_WOOD, 2, OG_BITEM_GEAR, 1},  /* Lift */
-    {OG_MAT_STONE, 4, OG_BITEM_GEAR, 2}, /* Machine */
-    {OG_MAT_WOOD, 4, OG_BITEM_IRON, 2},  /* Chassis */
-    {OG_MAT_WOOD, 1, OG_BITEM_IRON, 1},  /* Wheel */
-    {OG_MAT_STONE, 2, OG_BITEM_GEAR, 2}, /* Motor */
-    {OG_MAT_WOOD, 2, OG_MAT_CLOTH, 1},   /* Seat */
-    {OG_MAT_WOOD, 3, OG_MAT_CLOTH, 2},   /* Bed */
-    {OG_MAT_WOOD, 2, 0, 0}               /* Trapdoor */
+    {{{0, 0, 0}}},
+    {{MAT(WOOD, 1)}},                     /* Floor */
+    {{MAT(BRICK, 1)}},                    /* Wall */
+    {{MAT(WOOD, 1)}},                     /* Stairs */
+    {{MAT(ROOF, 1)}},                     /* Roof */
+    {{MAT(WOOD, 2)}},                     /* Door */
+    {{MAT(SAND, 1), ITEM(GLASS, 1)}},     /* Window */
+    {{MAT(WOOD, 2)}},                     /* Furniture */
+    {{MAT(WOOD, 2)}},                     /* Table */
+    {{MAT(WOOD, 1)}},                     /* Chair */
+    {{MAT(WOOD, 3)}},                     /* Chest */
+    {{MAT(WOOD, 4)}},                     /* Workbench */
+    {{MAT(CRYSTAL, 1), ITEM(LAMP, 1)}},   /* Light */
+    {{MAT(WOOD, 1)}},                     /* Fence */
+    {{MAT(STONE, 1)}},                    /* Path */
+    {{MAT(WOOD, 1), ITEM(SWITCH, 1)}},    /* Switch */
+    {{MAT(WOOD, 2), ITEM(GEAR, 1)}},      /* Lift */
+    {{MAT(STONE, 4), ITEM(GEAR, 2)}},     /* Machine */
+    {{MAT(WOOD, 4), ITEM(IRON, 2)}},      /* Chassis */
+    {{MAT(WOOD, 1), ITEM(IRON, 1)}},      /* Wheel */
+    {{MAT(STONE, 2), ITEM(GEAR, 2)}},     /* Motor */
+    {{MAT(WOOD, 2), MAT(CLOTH, 1)}},      /* Seat */
+    {{MAT(WOOD, 3), MAT(CLOTH, 2)}},      /* Bed */
+    {{MAT(WOOD, 2)}},                     /* Trapdoor */
 };
+#undef MAT
+#undef ITEM
 
 static const uint8_t block_connects[OG_BLK_COUNT] = {
     0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0
@@ -208,6 +212,7 @@ bool og_build_validate(const OgBuild *b, int member_count) {
     }
     for (int i = 0; i < OG_BUILD_BLUEPRINTS; i++) {
         const OgBuildBlueprint *bp = &b->blueprints[i];
+        if (bp->used > 1) return false;
         if (!bp->used) continue;
         if (!og_text_valid(bp->name, sizeof(bp->name), false)) return false;
         if (bp->count == 0 || bp->count > OG_BLUEPRINT_BLOCKS) return false;
@@ -377,12 +382,6 @@ static uint32_t items_get(const OgWorld *w, int actor, int item) {
     if (!w || !w->build || actor < 0 || actor >= w->member_count ||
         item <= 0 || item >= OG_BITEM_COUNT) return 0;
     return w->build->members[actor].items[item];
-}
-
-static uint32_t materials_get(const OgWorld *w, int actor, int mat) {
-    if (!w || actor < 0 || actor >= w->member_count || mat <= 0 || mat >= OG_MAT_COUNT)
-        return 0;
-    return w->members[actor].inventory[mat];
 }
 
 bool og_build_add_item(OgWorld *w, int actor, int item, uint32_t amount) {
@@ -592,21 +591,19 @@ static bool cost_available(const OgWorld *w, int actor, int kind) {
     if (og_build_mode(w, actor) == OG_BUILD_MODE_CREATIVE) return true;
     OgBuildCost cost;
     if (!og_build_block_cost(kind, &cost)) return false;
-    if (cost.mat && materials_get(w, actor, cost.mat) < cost.mat_count) return false;
-    if (cost.item && items_get(w, actor, cost.item) < cost.item_count) return false;
+    for (int i = 0; i < 2; i++)
+        if (cost.need[i].count &&
+            stock_count_world(w, actor, cost.need[i].kind, cost.need[i].id) < cost.need[i].count) return false;
     return true;
 }
 
 static bool cost_consume(OgWorld *w, int actor, int kind) {
     if (og_build_mode(w, actor) == OG_BUILD_MODE_CREATIVE) return true;
     OgBuildCost cost;
-    if (!og_build_block_cost(kind, &cost)) return false;
-    if (cost.mat && !stock_take(&w->members[actor], &w->build->members[actor], 0, cost.mat, cost.mat_count))
-        return false;
-    if (cost.item && !stock_take(&w->members[actor], &w->build->members[actor], 1, cost.item, cost.item_count)) {
-        if (cost.mat) stock_add(&w->members[actor], &w->build->members[actor], 0, cost.mat, cost.mat_count);
-        return false;
-    }
+    if (!cost_available(w, actor, kind) || !og_build_block_cost(kind, &cost)) return false;
+    for (int i = 0; i < 2; i++)
+        if (cost.need[i].count)
+            og_build_take_stock(w, actor, cost.need[i].kind, cost.need[i].id, cost.need[i].count);
     return true;
 }
 
@@ -614,11 +611,12 @@ static bool cost_refund(OgWorld *w, int actor, int kind) {
     if (og_build_mode(w, actor) == OG_BUILD_MODE_CREATIVE) return true;
     OgBuildCost cost;
     if (!og_build_block_cost(kind, &cost)) return false;
-    if (cost.mat && !stock_add(&w->members[actor], &w->build->members[actor], 0, cost.mat, cost.mat_count))
-        return false;
-    if (cost.item && !stock_add(&w->members[actor], &w->build->members[actor], 1, cost.item, cost.item_count))
-        return true; /* material refunded; item could not be returned */
-    return true;
+    /* The second ingredient is lost if there is no more room for it. */
+    bool ok = !cost.need[0].count ||
+              og_build_add_stock(w, actor, cost.need[0].kind, cost.need[0].id, cost.need[0].count);
+    if (ok && cost.need[1].count)
+        (void)og_build_add_stock(w, actor, cost.need[1].kind, cost.need[1].id, cost.need[1].count);
+    return ok;
 }
 
 static int conn_neighbor(const OgWorld *w, int32_t x, int32_t y, int32_t z, int kind) {
@@ -1323,8 +1321,8 @@ static bool blueprint_place_impl(OgWorld *w, int actor, int index,
         }
         OgBuildCost cost;
         if (og_build_block_cost(kind, &cost)) {
-            if (cost.mat) need_mat[cost.mat] += cost.mat_count;
-            if (cost.item) need_item[cost.item] += cost.item_count;
+            for (int k = 0; k < 2; k++)
+                (cost.need[k].kind ? need_item : need_mat)[cost.need[k].id] += cost.need[k].count;
         }
     }
     if (!creative) {

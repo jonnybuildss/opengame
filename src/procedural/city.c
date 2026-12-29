@@ -29,8 +29,9 @@ int og_country_at(double x, double z) {
 }
 
 int32_t og_city_origin(int32_t block) {
-    int32_t g = og_floor_div(block + OG_COUNTRY_BLOCKS / 2, OG_COUNTRY_BLOCKS);
-    return OG_CLAMP(g, -1, 1) * OG_COUNTRY_BLOCKS;
+    /* Any number is allowed here: damaged worlds are checked with this function, too. */
+    if (block < -OG_COUNTRY_BLOCKS / 2) return -OG_COUNTRY_BLOCKS;
+    return block < OG_COUNTRY_BLOCKS - OG_COUNTRY_BLOCKS / 2 ? 0 : OG_COUNTRY_BLOCKS;
 }
 
 double og_city_center_axis(double c) {

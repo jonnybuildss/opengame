@@ -527,21 +527,17 @@ void building_render(App *a, bool water_pass) {
 
 static void cost_text(int kind, char *out, size_t cap) {
     OgBuildCost c;
-    if (!og_build_block_cost(kind, &c)) { og_copy(out, cap, ""); return; }
     size_t used = 0;
-    out[0] = 0;
-    if (c.mat) {
-        int n = snprintf(out, cap, "%s x%u", cl_material_name(c.mat), c.mat_count);
-        if (n > 0) used = (size_t)n < cap ? (size_t)n : cap - 1;
+    og_copy(out, cap, "");
+    if (!og_build_block_cost(kind, &c)) return;
+    for (int i = 0; i < 2; i++) {
+        const OgBuildStack *n = &c.need[i];
+        if (!n->count || used + 1 >= cap) continue;
+        snprintf(out + used, cap - used, "%s%s x%u", used ? ", " : "",
+                 n->kind ? og_build_item_name(n->id) : cl_material_name(n->id), n->count);
+        used = strlen(out);
     }
-    if (c.item) {
-        if (used && used + 1 < cap) {
-            snprintf(out + used, cap - used, ", %s x%u", og_build_item_name(c.item), c.item_count);
-        } else {
-            snprintf(out, cap, "%s x%u", og_build_item_name(c.item), c.item_count);
-        }
-    }
-    if (!out[0]) og_copy(out, cap, "free");
+    if (!used) og_copy(out, cap, "free");
 }
 
 void building_hud(App *a) {

@@ -41,6 +41,7 @@
 #endif
 
 #define OG_ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+/* These use their arguments more than once, so an argument must not change anything. */
 #define OG_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define OG_MAX(a, b) ((a) > (b) ? (a) : (b))
 #define OG_CLAMP(a, lo, hi) OG_MIN(OG_MAX((a), (lo)), (hi))
