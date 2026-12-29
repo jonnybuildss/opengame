@@ -358,20 +358,25 @@ void cl_gl_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw, const 
     add_lights(g, d);
 }
 
-static void find_planes(const OgMat4 *m, float planes[5][4]) {
+/* The sides of what the camera sees: left, right, bottom, top, and near. */
+typedef struct { float side[5][4]; } Planes;
+
+static Planes find_planes(const OgMat4 *m) {
+    Planes planes;
     for (int k = 0; k < 4; k++) {
         float w = m->m[k * 4 + 3];
-        planes[0][k] = w + m->m[k * 4];
-        planes[1][k] = w - m->m[k * 4];
-        planes[2][k] = w + m->m[k * 4 + 1];
-        planes[3][k] = w - m->m[k * 4 + 1];
-        planes[4][k] = w + m->m[k * 4 + 2];
+        planes.side[0][k] = w + m->m[k * 4];
+        planes.side[1][k] = w - m->m[k * 4];
+        planes.side[2][k] = w + m->m[k * 4 + 1];
+        planes.side[3][k] = w - m->m[k * 4 + 1];
+        planes.side[4][k] = w + m->m[k * 4 + 2];
     }
+    return planes;
 }
 
-static bool in_view(const float planes[5][4], const GlDraw *d) {
+static bool in_view(const Planes *planes, const GlDraw *d) {
     for (int i = 0; i < 5; i++) {
-        const float *p = planes[i];
+        const float *p = planes->side[i];
         float most = p[3];
         for (int k = 0; k < 3; k++) most += p[k] * (p[k] > 0 ? d->hi[k] : d->lo[k]);
         if (most < 0) return false;
@@ -551,13 +556,13 @@ static void draw_landscape(ClGL *g, const GlProgram *p, const GlLandscape *part,
 /* Everything solid, from near to far, and then the sky where nothing else is. */
 static void draw_world(ClGL *g, ClRenderer *r, const OgMat4 *view, bool mirrored) {
     const OgGL *gl = &g->gl;
-    float planes[5][4], detail = og_gl_quality(g->quality)->detail;
-    find_planes(view, planes);
+    Planes planes = find_planes(view);
+    float detail = og_gl_quality(g->quality)->detail;
     gl->glEnable(GL_CULL_FACE);
     gl->glUseProgram(g->program.world.id);
     for (uint32_t i = 0; i < g->draw_count; i++) {
         const GlDraw *d = &g->draws[i];
-        bool shown = d->opacity >= 1 && in_view(planes, d) && !(mirrored && d->hi[1] + g->frame.camera[1] < 0);
+        bool shown = d->opacity >= 1 && in_view(&planes, d) && !(mirrored && d->hi[1] + g->frame.camera[1] < 0);
         if (!mirrored) shown ? r->stats.chunks_visible++ : r->stats.chunks_culled++;
         if (!shown) continue;
         uint32_t count = d->mesh->solid;
@@ -602,8 +607,7 @@ static bool any_water(const ClGL *g) {
 static void draw_water(ClGL *g, const OgMat4 *view, bool mirror, bool known) {
     const OgGL *gl = &g->gl;
     const GlProgram *p = &g->program.water;
-    float planes[5][4];
-    find_planes(view, planes);
+    Planes planes = find_planes(view);
     int slot = (int)(g->number % GL_QUERIES);
     if (g->looking[slot]) {
         GLuint seen = 1;
@@ -622,7 +626,7 @@ static void draw_water(ClGL *g, const OgMat4 *view, bool mirror, bool known) {
     gl->glUniform2f(p->turn, 0, 0);
     for (uint32_t i = 0; i < g->draw_count; i++) {
         const GlDraw *d = &g->draws[i];
-        if (!d->mesh->water || d->opacity < 1 || !in_view(planes, d)) continue;
+        if (!d->mesh->water || d->opacity < 1 || !in_view(&planes, d)) continue;
         gl->glUniform4f(p->place, d->x, d->y, d->z, GL_UNITS);
         gl->glBindVertexArray(d->mesh->vao);
         draw(g, d->mesh->solid + d->mesh->detail, d->mesh->water);
