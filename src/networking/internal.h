@@ -386,6 +386,7 @@ struct OgSession {
     bool upgrade_local_done;
     uint8_t successor[32];
     OgAddr successor_addr;
+    double last_civ_day;
 };
 
 /* Common utilities */
@@ -486,6 +487,7 @@ void action_encode(OgWriter *w, const OgAction *a);
 void action_decode(OgReader *r, OgAction *a);
 bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reason);
 bool game_execute(OgSession *s, int actor, const OgAction *a);
+void game_shuffle(OgWorld *w);
 bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch);
 /* The same direction between -pi and pi. Other players choose these numbers. */
 float wrap_angle(float a);

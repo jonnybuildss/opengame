@@ -3,7 +3,6 @@
  * read outside its data, or leave it with a state that it would refuse. */
 #include "hostile.h"
 #include "og/client.h"
-#include "../src/persistence/delta.h"
 #include "../src/platform/internal.h"
 #include "../src/updates/discovery.h"
 #include "monocypher.h"
@@ -61,10 +60,96 @@ static void part_world(void) {
     og_writer_free(&w);
 }
 
+/* Claim that there are more chests or protected areas than fit into a world. */
+static void miscount(uint8_t *data, size_t len) {
+    uint8_t magic[4];
+    for (int i = 0; i < 4; i++) magic[i] = (uint8_t)(OG_BUILD_MAGIC >> (8 * i));
+    for (size_t at = 0; at + 14 <= len; at++) {
+        if (memcmp(data + at, magic, 4)) continue;
+        uint8_t *count = data + at + (pick(2) ? 10 : 12);
+        uint16_t n = (uint16_t)(pick(2) ? pick(100) : odd_number());
+        count[0] = (uint8_t)n;
+        count[1] = (uint8_t)(n >> 8);
+        return;
+    }
+    CHECK(!"the buildings are part of the world");
+}
+
+/* The byte with this number, in one of each kind of thing that the world contains. */
+static uint8_t *byte_of(OgWorld *w, size_t n) {
+    OgCiv *c = w->civ;
+    int company = 0, guild = 0, order = 0, build = 0, treaty = 0, route = 0, auction = 0;
+    while (company < CIV_COMPANIES - 1 && !c->companies[company].active) company++;
+    while (guild < CIV_GUILDS - 1 && !c->guilds[guild].active) guild++;
+    while (order < CIV_ORDERS - 1 && !c->orders[order].active) order++;
+    while (build < CIV_BUILDS - 1 && !c->builds[build].active) build++;
+    while (treaty < CIV_TREATIES - 1 && !c->treaties[treaty].active) treaty++;
+    while (route < CIV_ROUTES - 1 && !c->routes[route].active) route++;
+    while (auction < CIV_AUCTIONS - 1 && !c->auctions[auction].active) auction++;
+    const struct { void *data; size_t size; } things[] = {
+        {c, offsetof(OgCiv, countries)}, {&c->countries[1], sizeof(CivCountry)},
+        {&c->companies[company], sizeof(CivCompany)}, {&c->teams[1], sizeof(CivTeam)},
+        {&c->players[P_MEMBER], sizeof(CivPlayer)}, {&c->orders[order], sizeof(CivOrder)},
+        {&c->guilds[guild], sizeof(CivGuild)}, {&c->builds[build], sizeof(CivBuild)},
+        {&c->treaties[treaty], sizeof(CivTreaty)}, {&c->media[0], sizeof(CivMedia)},
+        {&c->routes[route], sizeof(CivRoute)}, {&c->auctions[auction], sizeof(CivAuction)},
+        {&c->holiday, 1}, {&w->build->members[P_MEMBER], sizeof(OgBuildMember)},
+        {&w->build->chests[0], sizeof(OgBuildChest)}, {&w->build->claims[0], sizeof(OgBuildClaim)},
+        {&w->build->blueprints[0], offsetof(OgBuildBlueprint, blocks) + sizeof(w->build->blueprints[0].blocks[0])}
+    };
+    for (size_t i = 0; i < OG_ARRAY_LEN(things); n -= things[i++].size)
+        if (n < things[i].size) return (uint8_t *)things[i].data + n;
+    return NULL;
+}
+
+/* One byte after the other is too large for anything to exist with this number. */
+static void part_bytes(void) {
+    CHECK(og_world_copy(target, sample));
+    uint8_t *byte = byte_of(target, (size_t)(part_case % 4096));
+    if (!byte) return;
+    *byte = 200;
+    OgWriter w;
+    og_writer_init(&w, 1 << 20);
+    if (og_world_encode_format(target, &w, OG_SAVE_EXTENDED) && og_world_decode(target, w.data, w.len)) {
+        played++;
+        check_references(target);
+    }
+    og_writer_free(&w);
+}
+
+/* A well-formed world with any numbers in it, which a dishonest host can send. */
+static void part_numbers(void) {
+    CHECK(og_world_copy(target, sample));
+    odd_numbers(target);
+    OgWriter w;
+    og_writer_init(&w, 1 << 20);
+    if (og_world_encode_format(target, &w, OG_SAVE_EXTENDED)) {
+        if (!pick(16)) miscount(w.data, w.len);
+        uint8_t *data = exact(w.data, w.len);
+        if (og_world_decode(target, data, w.len)) play(target);
+        free(data);
+    }
+    og_writer_free(&w);
+}
+
 static void change_world(OgWorld *w) {
+    static OgWorld *trial;
+    if (!trial) trial = og_world_new();
+    if (!trial) exit(1);
     for (uint32_t n = 1 + pick(4); n; n--) {
         OgMember *m = &w->members[pick(w->member_count)];
-        switch (pick(9)) {
+        const char *why;
+        OgAction a;
+        switch (pick(12)) {
+        case 9: a = civ_deed(); (void)civ_do(w, trial, (int)pick(P_VISITOR), &a); break;
+        case 10: og_civ_day(w); break;
+        case 11:
+            a = build_deed(w);
+            m = &w->members[pick(P_VISITOR)];
+            m->x = a.x + 2.5; m->y = a.y; m->z = a.z + .5;
+            if (og_build_validate_action(w, (int)(m - w->members), &a, &why))
+                (void)og_build_execute_action(w, (int)(m - w->members), &a);
+            break;
         case 0: w->epoch += 1 + pick(3); break;
         case 1: w->sequence++; next_random(); memset(w->head, (int)pick(256), 32); break;
         case 2: w->access = (uint8_t)pick(4); w->replication = (uint8_t)(1 + pick(5)); break;
@@ -600,7 +685,8 @@ static void part_compress(void) {
 
 int main(int argc, char **argv) {
     static const Part parts[] = {
-        {"world", 4000, part_world},       {"delta", 6000, part_delta},
+        {"world", 4000, part_world},       {"bytes", 4096, part_bytes},
+        {"numbers", 4000, part_numbers},   {"delta", 4000, part_delta},
         {"import", 1500, part_import},     {"save", 60, part_save},
         {"manifest", 1500, part_manifest}, {"policy", 1000, part_policy},
         {"github", 20000, part_github},    {"records", 800, part_records},

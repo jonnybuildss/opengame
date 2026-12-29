@@ -232,6 +232,17 @@ static OgAction sensible_action(OgSession *s, int member) {
     OgBuilding b;
     OgCar car;
     OgVec3 at;
+    if (!pick(3)) {
+        a = civ_deed();
+        at = civ_place(w, member, &a);
+        walk(s, member, at.x, at.y, at.z);
+        return a;
+    }
+    if (!pick(3)) {
+        a = build_deed(w);
+        walk(s, member, a.x + 2.5, a.y, a.z + .5);
+        return a;
+    }
     memset(&a, 0, sizeof(a));
     a.type = (uint8_t)(pick(4) ? 1 + pick(OG_ACT_RETURN_HOME) : ruling[pick(sizeof(ruling))]);
     a.material = (uint8_t)(1 + pick(OG_MAT_COUNT - 1));
@@ -301,7 +312,8 @@ static void put_action(OgWriter *w, OgSession *s, int member) {
 static void rewrite(OgWorld *w) {
     for (uint32_t n = 1 + pick(3); n; n--) {
         OgMember *m = &w->members[pick(w->member_count)];
-        switch (pick(12)) {
+        switch (pick(15)) {
+        case 12: case 13: case 14: odd_numbers(w); break;
         case 0: m->role = (uint8_t)pick(8); break;
         case 1: m->banned = !m->banned; break;
         case 2: memcpy(m->key, people[pick(P_COUNT + 1)].public_key, 32); break;
@@ -609,9 +621,107 @@ static bool used_invitation(const OgWorld *a, const OgWorld *b) {
     return false;
 }
 
+/* Was it this kind of action? Nobody knows which one a damaged packet contained. */
+static bool did(const OgAction *a, uint8_t type) { return !a || a->type == type; }
+
+/* What a player owns in the economy never becomes less by what somebody else does. */
+static void check_wealth(const CivPlayer *x, const CivPlayer *y) {
+    for (int i = 0; i < OG_COUNTRIES; i++) CHECK(y->wallet[i] >= x->wallet[i]);
+    for (int i = 0; i < CIV_GOODS; i++) CHECK(y->goods[i] >= x->goods[i]);
+    CHECK(y->savings >= x->savings && y->pension_fund >= x->pension_fund && y->loan <= x->loan);
+    CHECK(y->home == x->home && y->home_level == x->home_level && y->car_model == x->car_model);
+    CHECK(!memcmp(x->property_country, y->property_country, sizeof(x->property_country)));
+    CHECK(!memcmp(x->property_kind, y->property_kind, sizeof(x->property_kind)));
+    CHECK(!memcmp(x->bond_value, y->bond_value, sizeof(x->bond_value)));
+    CHECK(!memcmp(x->collection, y->collection, sizeof(x->collection)));
+    CHECK(!memcmp(x->skills, y->skills, sizeof(x->skills)));
+}
+
+/* May this player change what is built here? Not if it belongs to somebody else. */
+static bool may_change(const OgWorld *w, int player, uint8_t role, int32_t x, int32_t y, int32_t z) {
+    if (role >= OG_ROLE_ADMIN) return true;
+    for (int i = 0; i < w->build->claim_count; i++) {
+        const OgBuildClaim *c = &w->build->claims[i];
+        if (c->owner != player && x >= c->x0 && x <= c->x1 && y >= c->y0 && y <= c->y1 && z >= c->z0 && z <= c->z1)
+            return false;
+    }
+    for (uint32_t i = 0; i < w->edit_count; i++) {
+        const OgEdit *e = &w->edits[i];
+        if ((e->kind == OG_EDIT_BLOCK || e->kind == OG_EDIT_BUILD) && e->value && e->owner != player &&
+            e->x == x && e->y == y && e->z == z) return false;
+    }
+    return true;
+}
+
+/* Outside of the economy's own menu, there is only the tax on what somebody buys. */
+static bool same_economy(const OgCiv *a, const OgCiv *b, bool taxed) {
+    for (int i = 0; i < OG_COUNTRIES; i++) {
+        CivCountry n;
+        memcpy(&n, &b->countries[i], sizeof(n));
+        if (taxed && n.treasury > a->countries[i].treasury) n.treasury = a->countries[i].treasury;
+        if (memcmp(&n, &a->countries[i], sizeof(n))) return false;
+    }
+    size_t rest = offsetof(OgCiv, companies), orders = offsetof(OgCiv, orders);
+    return !memcmp(a, b, offsetof(OgCiv, countries)) &&
+           !memcmp(&a->companies, &b->companies, offsetof(OgCiv, players) - rest) &&
+           !memcmp(&a->orders, &b->orders, sizeof(OgCiv) - orders);
+}
+
+/* Buildings and the economy, from world a to world b. */
+static void check_society(const OgWorld *a, const OgWorld *b, int player, uint8_t role, const OgAction *act) {
+    bool civ = did(act, OG_ACT_CIV) && role >= OG_ROLE_MEMBER, admin = role >= OG_ROLE_ADMIN;
+    CHECK(civ || same_economy(a->civ, b->civ, did(act, OG_ACT_BUY)));
+    for (int i = 0; i < a->member_count; i++) {
+        const CivPlayer *x = &a->civ->players[i], *y = &b->civ->players[i];
+        if (i == player) continue;
+        CHECK(civ || !memcmp(x, y, sizeof(*x)));
+        check_wealth(x, y);
+        CHECK(!memcmp(&a->build->members[i], &b->build->members[i], sizeof(OgBuildMember)));
+    }
+
+    int claims = 0;
+    for (int i = 0; i < b->build->claim_count; i++) claims += b->build->claims[i].used;
+    for (int i = 0; i < a->build->claim_count; i++) {
+        const OgBuildClaim *x = &a->build->claims[i];
+        if (!x->used) continue;
+        int k = og_build_claim_at(b, x->x0, x->y0, x->z0);
+        CHECK(k >= 0 ? b->build->claims[k].owner == x->owner : did(act, OG_ACT_BUILD_UNCLAIM));
+        CHECK(k >= 0 || x->owner == player || admin);
+        claims -= k >= 0;
+    }
+    CHECK(!claims || (claims == 1 && did(act, OG_ACT_BUILD_CLAIM) && role >= OG_ROLE_MEMBER));
+    CHECK(role >= OG_ROLE_MEMBER || !memcmp(a->build->blueprints, b->build->blueprints, sizeof(a->build->blueprints)));
+    for (int i = 0; i < a->build->chest_count; i++) {
+        const OgBuildChest *x = &a->build->chests[i], *y = NULL;
+        for (int k = 0; k < b->build->chest_count; k++) {
+            const OgBuildChest *c = &b->build->chests[k];
+            if (c->used && c->x == x->x && c->y == x->y && c->z == x->z) y = c;
+        }
+        if (x->used && (!y || memcmp(&x->chest, &y->chest, sizeof(x->chest))))
+            CHECK(may_change(a, player, role, x->x, x->y, x->z));
+    }
+}
+
+/* What this action may do to a building block that was there before. */
+static void check_block(const OgWorld *a, const OgEdit *x, const OgEdit *y, int player, uint8_t role,
+                        const OgAction *act) {
+    bool here = !act || (act->x == x->x && act->y == x->y && act->z == x->z);
+    bool open = x->value == OG_BLK_DOOR || x->value == OG_BLK_TRAPDOOR;
+    if (x->value != y->value || x->owner != y->owner) {
+        CHECK(role >= OG_ROLE_MEMBER);
+        CHECK(x->value == OG_BLK_AIR || (here && did(act, OG_ACT_REMOVE) && y->value == OG_BLK_AIR));
+        CHECK(may_change(a, player, role, x->x, x->y, x->z));
+    } else if (x->height != y->height && did(act, OG_ACT_BUILD_USE)) {
+        const OgEdit *used = here ? x : og_world_edit(a, OG_EDIT_BUILD, act->x, act->y, act->z);
+        CHECK(used && (here ? open || may_change(a, player, role, x->x, x->y, x->z)
+                            : used->value == OG_BLK_SWITCH));
+    } else CHECK(x->height == y->height || role >= OG_ROLE_MEMBER); /* it connects to a new neighbor */
+}
+
 /* From world a to world b, this player did something with this role, or joined. The
  * player is -1 without being a member. */
-static void check_rights(const OgWorld *a, const OgWorld *b, int player, uint8_t role, bool joined) {
+static void check_rights(const OgWorld *a, const OgWorld *b, int player, uint8_t role, bool joined,
+                         const OgAction *act) {
     uint8_t given = used_invitation(a, b) ? OG_ROLE_VISITOR : OG_ROLE_MEMBER;
     int added = joined && player < 0;
     bool admin = role >= OG_ROLE_ADMIN, moderator = role >= OG_ROLE_MODERATOR, member = role >= OG_ROLE_MEMBER;
@@ -645,16 +755,20 @@ static void check_rights(const OgWorld *a, const OgWorld *b, int player, uint8_t
         CHECK(x->friend_ == y->friend_ || admin);
         CHECK(mine || (x->x == y->x && x->y == y->y && x->z == y->z));
         CHECK(mine || (x->life.cash == y->life.cash && x->life.energy == y->life.energy));
-        CHECK(member || !memcmp(x->inventory, y->inventory, sizeof(x->inventory)));
+        bool chest = mine && (did(act, OG_ACT_BUILD_DEPOSIT) || did(act, OG_ACT_BUILD_WITHDRAW));
+        CHECK(member || chest || !memcmp(x->inventory, y->inventory, sizeof(x->inventory)));
         for (int m = 0; m < OG_MAT_COUNT; m++) CHECK(mine || y->inventory[m] >= x->inventory[m]);
     }
 
-    CHECK(b->edit_count == a->edit_count || (member && b->edit_count == a->edit_count + 1));
+    uint32_t blocks = did(act, OG_ACT_BLUEPRINT_PLACE) ? OG_BLUEPRINT_BLOCKS : 1;
+    CHECK(b->edit_count == a->edit_count || (member && b->edit_count - a->edit_count <= blocks));
+    check_society(a, b, player, role, act);
     for (uint32_t i = 0; i < a->edit_count; i++) {
         const OgEdit *x = &a->edits[i], *y = og_world_edit(b, x->kind, x->x, x->y, x->z);
         CHECK(y);
         if (!y) return;
-        CHECK(member || (x->value == y->value && x->height == y->height));
+        if (x->kind == OG_EDIT_BUILD) check_block(a, x, y, player, role, act);
+        else CHECK(member || (x->value == y->value && x->height == y->height));
         if (x->kind == OG_EDIT_BLOCK && x->value && x->owner != player)
             CHECK(admin || (x->value == y->value && x->owner == y->owner));
     }
@@ -705,6 +819,17 @@ static int whose_action(const OgSession *s, const bool waiting[64], int sender) 
     return sender;
 }
 
+/* The action that a message has carried out, or an earlier one that waited for an answer. */
+static OgAction carried_out(const OgSession *s, const bool waiting[64], const OgWriter *w) {
+    OgAction a;
+    memset(&a, 0, sizeof(a));
+    for (int i = 0; i < 64; i++) if (waiting[i] && !s->pending[i].used) return s->pending[i].action;
+    if (w->len < 13 || w->data[0] != M_ACTION) return a;
+    OgReader r = og_reader(w->data + 13, w->len - 13); /* after the number and the epoch */
+    action_decode(&r, &a);
+    return a;
+}
+
 static void to_host(void) {
     size_t memory = og_mem_stats().current;
     OgSession *s = open_host();
@@ -736,7 +861,16 @@ static void to_host(void) {
         bool joined = !playing && c->admitted;
         int actor = whose_action(s, waiting, player);
         uint8_t role = playing ? before->members[actor].role : OG_ROLE_NONE;
-        check_rights(before, s->world, playing || joined ? actor : -1, role, joined);
+        OgAction act = carried_out(s, waiting, &w);
+        if (act.type == OG_ACT_CIV && before->civ->rng != s->world->civ->rng) {
+            /* The player has tried it out beforehand, but it turns out differently. */
+            int target = og_world_member(before, act.target);
+            CivAction c = {act.material, act.x, act.y, act.z, act.amount, act.text, target};
+            const char *why;
+            CHECK(og_world_copy(life, before) && og_civ_apply(life, actor, &c, &why));
+            CHECK(life->civ->rng != s->world->civ->rng);
+        }
+        check_rights(before, s->world, playing || joined ? actor : -1, role, joined, &act);
         if (joined) {
             CHECK(kind != SEARCHING && w.data[0] == M_JOIN);
             for (int i = 0; i < MAX_CONNS; i++) CHECK(s->conns[i] == c || !plays_as(s->conns[i], c->key));
@@ -976,7 +1110,7 @@ static void to_transport(void) {
             og_writer_free(&f);
         }
         CHECK(og_world_validate(s->world));
-        check_rights(before, s->world, member, OG_ROLE_VISITOR, false);
+        check_rights(before, s->world, member, OG_ROLE_VISITOR, false, NULL);
         if (!pick(4)) drain(s);
         else net_reap(s);
     }

@@ -37,11 +37,16 @@ world still opens when one of its files is damaged.
 `test_hostile_net` takes the role of a player, a host, or a helper with a modified
 game. It sends valid, impossible, and damaged messages to a real session. After each
 one it checks that the world is still valid, that nobody changed more than their role
-allows, and that people outside the world learned nothing about it. It also damages
+allows, and that people outside the world learned nothing about it. That includes
+buildings, chests, protected areas, and what others own in the economy. It also damages
 packets and handshakes, and joins a world over a connection that loses, damages,
 repeats, and reorders packets.
 
-Both tests repeat the same cases every time. To search longer or try other cases, run
+`test_hostile_play` runs the game without a window. It opens the menus, the map, and the
+view in well-formed worlds full of odd numbers, which a dishonest host can send, and
+presses any keys there.
+
+These tests repeat the same cases every time. To search longer or try other cases, run
 `test_hostile_net SECONDS SEED PART` in a build with `OG_SANITIZE=ON`; the arguments
 are optional.
 

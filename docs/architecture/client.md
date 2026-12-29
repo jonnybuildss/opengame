@@ -51,8 +51,9 @@ the most recently played world.
 | Look | Mouse |
 | Jump / car handbrake | Space |
 | Sprint | Shift |
-| Talk, shop, deliver, rest | E |
+| Talk, shop, deliver, rest / car horn | E |
 | Enter / exit car | F |
+| Previous / next radio station, in a car | Q / R |
 | Switch third-person / first-person camera | V |
 | City map | M |
 | Phone | Tab or P |
@@ -63,8 +64,52 @@ the most recently played world.
 | Fullscreen | F11 |
 | Pause | Escape |
 
-Movement, interaction, vehicle, chat and other main controls can be changed in
-Settings > Controls. Menus support mouse, arrow keys, Tab, Enter and Escape.
+Movement, interaction, vehicle, radio, chat and other main controls can be changed
+in Settings > Controls. Menus support mouse, arrow keys, Tab, Enter and Escape.
+
+Settings > Audio and interface has separate volumes for effects, music and ambient
+sound. The radio, music and sounds are described in [sound](sound.md).
+
+### Controllers
+
+Controllers can be connected at any time and need no setup. These are the names on
+an Xbox controller. PlayStation and Nintendo controllers use the buttons in the
+same places, and the game shows the names that are printed on them.
+
+| Action | Controller |
+| --- | --- |
+| Walk / steer | Left stick |
+| Accelerate / brake and reverse | Right trigger / left trigger |
+| Look | Right stick |
+| Jump / car handbrake | A |
+| Sprint | Press the left stick |
+| Talk, shop, deliver, rest / car horn | X |
+| Enter / exit car | Y |
+| Previous / next radio station, in a car | D-pad left / D-pad right |
+| Start / stop building | Right shoulder button |
+| Choose blocks, craft | Left shoulder button |
+| Place or use / break or collect | Right trigger / left trigger |
+| Previous / next block, while building | D-pad left / D-pad right |
+| Rotate / undo / pick block, while building | B / X / Y |
+| Fly up / down, while building in creative mode | A / press the left stick |
+| Switch camera | Press the right stick |
+| City map / pause | View / Menu |
+| Phone / chat | D-pad up / D-pad down |
+
+`app_controller` in `src/gameplay/pad.c` reads the controller once per frame, before
+the game looks at its input. `cl_pad_update` in `src/input/controller.c` then
+presses the keys from the settings and fills in the sticks and triggers as numbers.
+Menus, text fields and new features that use these keys therefore work without code
+of their own.
+
+- A button that is down while the screen changes is ignored until it is released.
+- In a text field, A opens a keyboard on the screen. On the map, the left stick
+  moves a pointer.
+- Hints show the buttons while the controller is in use, and the keys as soon as
+  the keyboard or mouse is used again.
+- If the controller in use is disconnected during play, the game pauses.
+- Settings has the speed of looking and vibration. Inverted look applies to both
+  the mouse and the controller.
 
 ## City life
 
@@ -158,7 +203,8 @@ Asset files:
 - `materials.ogmat`
 - `canopy.ogmesh`, `grass.ogmesh`, `flower.ogmesh`, `vehicle.ogmesh`
 - `step.ogsnd`, `jump.ogsnd`, `land.ogsnd`, `place.ogsnd`, `collect.ogsnd`,
-  `dig.ogsnd`, `click.ogsnd`, `ambient.ogsnd`, `error.ogsnd`
+  `dig.ogsnd`, `click.ogsnd`, `ambient.ogsnd`, `error.ogsnd`, `crash.ogsnd`,
+  `door.ogsnd`
 
 An invalid override is rejected and the previous asset remains active. Only
 data is hot-reloaded; executable updates require a restart.
