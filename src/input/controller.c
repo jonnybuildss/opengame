@@ -53,21 +53,35 @@ static bool keyboard_or_mouse(ClPad *p, const OgInput *in) {
     return used;
 }
 
-static void play(ClPad *p, const OgPad *s, uint32_t down, uint32_t pressed, const int *keys, bool *want) {
-    static const struct { int button, control; } controls[] = {
-        {OG_PAD_SOUTH, CL_ACT_JUMP},     /* the handbrake in a car */
-        {OG_PAD_WEST, CL_ACT_INVENTORY}, /* talk */
-        {OG_PAD_NORTH, CL_ACT_REMOVE},   /* get into a car or out of it */
-        {OG_PAD_LEFT, CL_ACT_PREVIOUS}, {OG_PAD_RIGHT, CL_ACT_NEXT},
-        {OG_PAD_DOWN, CL_ACT_CHAT}, {OG_PAD_START, CL_ACT_PAUSE}
-    };
-    static const struct { int button, key; } fixed[] = {
+typedef struct { int button, key; } Button;
+
+/* The triggers and shoulder buttons build on foot, the others only in build mode. */
+static const Button building[] = {
+    {OG_PAD_RIGHT_SHOULDER, 'B'}, {OG_PAD_LEFT_SHOULDER, 'C'},
+    {OG_PAD_RIGHT_TRIGGER, 'G'}, {OG_PAD_LEFT_TRIGGER, 'X'},
+    {OG_PAD_EAST, 'R'}, {OG_PAD_WEST, 'Z'}, {OG_PAD_NORTH, 'Q'}
+};
+enum { BUILDING_ON_FOOT = 4 };
+
+static void press(uint32_t down, const Button *buttons, size_t count, bool *want) {
+    for (size_t i = 0; i < count; i++)
+        if (down & OG_PAD_BIT(buttons[i].button)) want[buttons[i].key] = true;
+}
+
+static void play(ClPad *p, const OgPad *s, uint32_t down, uint32_t pressed, const int *keys, OgInput *in, bool *want) {
+    const Button always[] = {
+        {OG_PAD_SOUTH, keys[CL_ACT_JUMP]}, /* the handbrake in a car */
+        {OG_PAD_DOWN, keys[CL_ACT_CHAT]}, {OG_PAD_START, keys[CL_ACT_PAUSE]},
         {OG_PAD_BACK, 'M'}, {OG_PAD_UP, OG_KEY_TAB}, {OG_PAD_RIGHT_STICK, 'V'}
     };
-    for (size_t i = 0; i < OG_ARRAY_LEN(controls); i++)
-        if (down & OG_PAD_BIT(controls[i].button)) want[keys[controls[i].control]] = true;
-    for (size_t i = 0; i < OG_ARRAY_LEN(fixed); i++)
-        if (down & OG_PAD_BIT(fixed[i].button)) want[fixed[i].key] = true;
+    const Button city[] = {
+        {OG_PAD_WEST, keys[CL_ACT_INVENTORY]}, /* talk, or the horn of a car */
+        {OG_PAD_NORTH, keys[CL_ACT_REMOVE]},   /* get into a car or out of it */
+        {OG_PAD_LEFT, keys[CL_ACT_PREVIOUS]}, {OG_PAD_RIGHT, keys[CL_ACT_NEXT]} /* the radio */
+    };
+    bool build = p->use == CL_PAD_BUILD;
+    press(down, always, OG_ARRAY_LEN(always), want);
+    if (!build) press(down, city, OG_ARRAY_LEN(city), want);
 
     if (p->use == CL_PAD_DRIVE) {
         /* Small movements steer finely. */
@@ -79,8 +93,15 @@ static void play(ClPad *p, const OgPad *s, uint32_t down, uint32_t pressed, cons
         return;
     }
     stick(s->left_x, s->left_y, &p->move_x, &p->move_y);
-    if (pressed & OG_PAD_BIT(OG_PAD_LEFT_STICK)) p->sprint = !p->sprint;
-    if (p->move_x * p->move_x + p->move_y * p->move_y < .25f) p->sprint = false;
+    press(down, building, build ? OG_ARRAY_LEN(building) : BUILDING_ON_FOOT, want);
+    if (build) {
+        /* Another block. Sprinting also descends in the air, so it ends with the button. */
+        in->wheel += !!(pressed & OG_PAD_BIT(OG_PAD_RIGHT)) - !!(pressed & OG_PAD_BIT(OG_PAD_LEFT));
+        p->sprint = down & OG_PAD_BIT(OG_PAD_LEFT_STICK);
+    } else {
+        if (pressed & OG_PAD_BIT(OG_PAD_LEFT_STICK)) p->sprint = !p->sprint;
+        if (p->move_x * p->move_x + p->move_y * p->move_y < .25f) p->sprint = false;
+    }
     if (p->sprint) want[keys[CL_ACT_SPRINT]] = true;
 }
 
@@ -151,8 +172,8 @@ void cl_pad_update(ClPad *p, const OgPad *state, ClPadUse use, const int *keys,
     bool want[OG_KEY_COUNT] = {false};
     float time = (float)OG_CLAMP(dt, 0.0, .1);
     p->move_x = p->move_y = p->turn_x = p->turn_y = p->steer = p->gas = p->brake = 0;
-    if (use == CL_PAD_WALK || use == CL_PAD_DRIVE) {
-        play(p, s, down, pressed, keys, want);
+    if (use == CL_PAD_WALK || use == CL_PAD_DRIVE || use == CL_PAD_BUILD) {
+        play(p, s, down, pressed, keys, in, want);
         float x, y;
         stick(s->right_x, s->right_y, &x, &y);
         /* Small movements aim, large ones turn around. */
@@ -181,6 +202,18 @@ const char *cl_pad_button(OgPadKind kind, int button) {
     };
     if (button < 0 || button >= OG_PAD_BUTTONS || (size_t)kind >= OG_ARRAY_LEN(names)) return "";
     return names[kind][button];
+}
+
+const char *cl_pad_key(const ClPad *p, const char *key) {
+    static const struct { const char *key; int button; } others[] = {
+        {"E", OG_PAD_WEST}, {"Esc", OG_PAD_START}, {"Space", OG_PAD_SOUTH}, {"Shift", OG_PAD_LEFT_STICK}
+    };
+    if (!p->active) return key;
+    for (size_t i = 0; i < OG_ARRAY_LEN(others); i++)
+        if (!strcmp(key, others[i].key)) return cl_pad_button(p->kind, others[i].button);
+    for (size_t i = 0; i < OG_ARRAY_LEN(building); i++)
+        if (key[0] == building[i].key && !key[1]) return cl_pad_button(p->kind, building[i].button);
+    return key;
 }
 
 const char *cl_pad_hint(const ClPad *p, const char *text, char *out, size_t cap) {

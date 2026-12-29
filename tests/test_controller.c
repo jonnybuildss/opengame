@@ -126,6 +126,60 @@ static void test_buttons(void) {
     }
     CHECK(keys[CL_ACT_INVENTORY] == 'E' && keys[CL_ACT_REMOVE] == 'F');
 
+    /* The triggers and shoulder buttons build on foot, and the others in build mode. */
+    static const struct { int button; int key, walk, drive; } build[] = {
+        {OG_PAD_RIGHT_SHOULDER, 'B', 'B', OG_KEY_SPACE}, {OG_PAD_LEFT_SHOULDER, 'C', 'C', 0},
+        {OG_PAD_RIGHT_TRIGGER, 'G', 'G', 0}, {OG_PAD_LEFT_TRIGGER, 'X', 'X', 0},
+        {OG_PAD_EAST, 'R', 0, 0}, {OG_PAD_WEST, 'Z', 'E', 'E'}, {OG_PAD_NORTH, 'Q', 'F', 'F'},
+        {OG_PAD_LEFT, 0, 'Q', 'Q'}, {OG_PAD_RIGHT, 0, 'R', 'R'},
+        {OG_PAD_SOUTH, OG_KEY_SPACE, OG_KEY_SPACE, OG_KEY_SPACE}, {OG_PAD_START, OG_KEY_ESCAPE, OG_KEY_ESCAPE, OG_KEY_ESCAPE},
+        {OG_PAD_LEFT_STICK, OG_KEY_SHIFT, 0, 0}
+    };
+    for (size_t i = 0; i < OG_ARRAY_LEN(build); i++) {
+        const struct { ClPadUse use; int key; } expected[] = {
+            {CL_PAD_BUILD, build[i].key}, {CL_PAD_WALK, build[i].walk}, {CL_PAD_DRIVE, build[i].drive}
+        };
+        for (int u = 0; u < 3; u++) {
+            reset();
+            step(expected[u].use, 0);
+            pad.buttons = OG_PAD_BIT(build[i].button);
+            pad.left_trigger = build[i].button == OG_PAD_LEFT_TRIGGER;
+            pad.right_trigger = build[i].button == OG_PAD_RIGHT_TRIGGER;
+            step(expected[u].use, 0);
+            int down = 0;
+            for (int k = 0; k < OG_KEY_COUNT; k++) down += in.down[k];
+            CHECK(down == (expected[u].key != 0) && (!down || in.pressed[expected[u].key]));
+            int wheel = expected[u].use != CL_PAD_BUILD ? 0 : (build[i].button == OG_PAD_RIGHT) - (build[i].button == OG_PAD_LEFT);
+            CHECK(in.wheel == wheel);
+            step(expected[u].use, 0);
+            CHECK(in.wheel == 0); /* one block at a time */
+        }
+    }
+
+    /* The button that starts building does not end it again. */
+    reset();
+    pad.buttons = OG_PAD_BIT(OG_PAD_RIGHT_SHOULDER);
+    step(CL_PAD_WALK, 0);
+    CHECK(in.pressed['B']);
+    step(CL_PAD_BUILD, 0);
+    step(CL_PAD_BUILD, 0);
+    CHECK(!in.down['B']);
+    pad.buttons = 0;
+    step(CL_PAD_BUILD, 0);
+    pad.buttons = OG_PAD_BIT(OG_PAD_RIGHT_SHOULDER);
+    step(CL_PAD_BUILD, 0);
+    CHECK(in.pressed['B']);
+
+    /* In build mode, the left stick's button also descends, but only while it is down. */
+    reset();
+    pad.left_y = 1;
+    pad.buttons = OG_PAD_BIT(OG_PAD_LEFT_STICK);
+    step(CL_PAD_BUILD, 0);
+    CHECK(in.down[OG_KEY_SHIFT]);
+    pad.buttons = 0;
+    step(CL_PAD_BUILD, 0);
+    CHECK(!in.down[OG_KEY_SHIFT] && p.move_y > .9f);
+
     /* Sprinting lasts until the stick comes back. */
     reset();
     pad.left_y = 1;
@@ -252,6 +306,11 @@ static void test_names(void) {
     CHECK(!strcmp(cl_pad_hint(&p, "E  Deliver package to Block E  ($20)", out, sizeof(out)),
                   "Square  Deliver package to Block E  ($20)"));
     CHECK(!strcmp(cl_pad_hint(&p, "F  Exit car", out, 6), "Trian"));
+    CHECK(!strcmp(cl_pad_key(&p, "G"), "R2") && !strcmp(cl_pad_key(&p, "Esc"), "Options"));
+    CHECK(!strcmp(cl_pad_key(&p, "Z"), "Square") && !strcmp(cl_pad_key(&p, "Space"), "Cross"));
+    CHECK(!strcmp(cl_pad_key(&p, "Gx"), "Gx"));
+    p.active = false;
+    CHECK(!strcmp(cl_pad_key(&p, "G"), "G") && !strcmp(cl_pad_key(&p, "Esc"), "Esc"));
     for (int kind = OG_PAD_XBOX; kind <= OG_PAD_NINTENDO; kind++)
         for (int i = 0; i < OG_PAD_BUTTONS; i++) CHECK(*cl_pad_button((OgPadKind)kind, i));
     CHECK(!*cl_pad_button(OG_PAD_XBOX, -1) && !*cl_pad_button(OG_PAD_XBOX, OG_PAD_BUTTONS));

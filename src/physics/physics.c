@@ -1,4 +1,5 @@
 #include "og/physics.h"
+#include "og/building.h"
 #include "og/city.h"
 
 /* Small thread-local cache avoids regenerating terrain for every collision query. */
@@ -345,8 +346,14 @@ OgHit og_world_raycast(const OgWorld *w, OgVec3 origin, OgVec3 direction, double
         if (end >= max_distance) break;
     }
     if (hit.hit && hit.kind == OG_EDIT_BLOCK) {
-        const OgEdit *e = og_world_edit(w, OG_EDIT_BLOCK, hit.x, hit.y, hit.z);
-        if (e) hit.material = e->value;
+        const OgEdit *b = og_world_edit(w, OG_EDIT_BUILD, hit.x, hit.y, hit.z);
+        if (b && b->value != OG_BLK_AIR) {
+            hit.kind = OG_EDIT_BUILD;
+            hit.material = og_build_block_material(b->value);
+        } else {
+            const OgEdit *e = og_world_edit(w, OG_EDIT_BLOCK, hit.x, hit.y, hit.z);
+            if (e) hit.material = e->value;
+        }
     }
     return hit;
 }

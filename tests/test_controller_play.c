@@ -1,7 +1,9 @@
 /* Play the game with a scripted controller. Give a directory to get pictures of it. */
 #include "../src/gameplay/pad.h"
 #include "../src/gameplay/runtime.h"
+#include "../src/gameplay/building_ui.h"
 #include "../src/networking/internal.h"
+#include "og/building.h"
 
 static App *a;
 static OgPad pad;
@@ -35,7 +37,9 @@ static void frame(void) {
     }
     if (pictures && a->session && a->player_ready)
         cl_stream_update(&a->stream, a->session, &a->assets, a->body.position, 4, 20, true);
-    app_render(a, 1);
+    /* Menus read their input while they are drawn. Drawing the city takes long and changes nothing. */
+    static unsigned drawn;
+    if (pictures || a->screen != SCR_PLAY || drawn++ % 8 == 0) app_render(a, 1);
     /* The window starts every frame with the keys that are really down: none. */
     memset(in, 0, sizeof(*in));
 }
@@ -52,6 +56,7 @@ static void tap(int button) {
 static void picture(const char *name) {
     char path[CL_PATH];
     if (!pictures) return;
+    app_render(a, 1);
     snprintf(path, sizeof(path), "%s/%s.ppm", pictures, name);
     if (!cl_write_image(path, a->renderer.pixels, a->renderer.width, a->renderer.height)) puts("no picture");
 }
@@ -213,6 +218,85 @@ static void walk(void) {
     picture("walk");
 }
 
+static void pull(float *trigger) {
+    *trigger = 1;
+    frame();
+    *trigger = 0;
+    frame();
+}
+
+static OgEdit last_block; /* the newest one */
+static unsigned blocks(void) {
+    const OgWorld *w = og_session_world(a->session);
+    unsigned n = 0;
+    for (uint32_t i = 0; i < w->edit_count; i++) {
+        if (w->edits[i].kind != OG_EDIT_BUILD || w->edits[i].value == OG_BLK_AIR) continue;
+        last_block = w->edits[i];
+        n++;
+    }
+    return n;
+}
+
+/* Down to a button of the menu, counted from the top, and press it. */
+static void choose(int button) {
+    for (int i = 0; i < 40 && a->ui.focus != button; i++) tap(OG_PAD_DOWN);
+    CHECK(a->ui.focus == button);
+    tap(OG_PAD_SOUTH);
+}
+
+static void build(void) {
+    const OgWorld *w = og_session_world(a->session);
+    place((OgVec3){400.5, og_world_height(w, 400.5, 400.5) + .1, 400.5}, 0);
+    a->pitch = -.7f;
+    frames(30);
+    tap(OG_PAD_RIGHT_SHOULDER);
+    CHECK(building_active(a) && a->pad.use == CL_PAD_BUILD && strstr(a->notice, "RT place/use") != NULL);
+    tap(OG_PAD_LEFT_SHOULDER);
+    CHECK(a->screen == SCR_BUILDING && a->pad.use == CL_PAD_MENU);
+    int me = og_world_member(w, a->identity.public_key);
+    CHECK(og_build_mode(w, me) == OG_BUILD_MODE_SURVIVAL);
+    choose(3); /* below "Close", "Blocks" and "Craft" is "Mode", */
+    choose(7); /* and below the pages is "Switch to creative mode" */
+    CHECK(og_build_mode(w, me) == OG_BUILD_MODE_CREATIVE);
+    tap(OG_PAD_EAST);
+    CHECK(a->screen == SCR_PLAY && building_active(a));
+
+    frames(5);
+    CHECK(blocks() == 0);
+    pull(&pad.right_trigger);
+    CHECK(blocks() == 1);
+    OgEdit first = last_block;
+    picture("build");
+    tap(OG_PAD_WEST); /* undo */
+    CHECK(blocks() == 0);
+    tap(OG_PAD_RIGHT);
+    tap(OG_PAD_EAST);
+    pull(&pad.right_trigger);
+    CHECK(blocks() == 1 && last_block.value == first.value + 1 && last_block.height != first.height);
+    frames(5);
+    pull(&pad.left_trigger);
+    CHECK(blocks() == 0);
+
+    double y = a->body.position.y;
+    pad.buttons = OG_PAD_BIT(OG_PAD_SOUTH);
+    frames(60);
+    double high = a->body.position.y;
+    CHECK(high > y + 3);
+    pad.buttons = OG_PAD_BIT(OG_PAD_LEFT_STICK);
+    frames(30);
+    CHECK(a->body.position.y < high - 1.5);
+    pad.buttons = 0;
+    double here = a->body.position.y;
+    pad.left_y = 1;
+    frames(30);
+    pad.left_y = 0;
+    CHECK(fabs(a->body.position.y - here) < .01); /* it does not keep going down */
+    tap(OG_PAD_RIGHT_SHOULDER);
+    CHECK(!building_active(a));
+    frames(90);
+    a->pitch = 0;
+}
+
 static void drive(void) {
     OgCar car;
     CHECK(og_city_parked_car(og_session_world(a->session)->seed, 0, 0, 0, &car));
@@ -360,6 +444,7 @@ int main(int argc, char **argv) {
     menus();
     walk();
     if (a->session) {
+        build();
         drive();
         screens();
         CHECK(app_close_world(a));
@@ -367,6 +452,7 @@ int main(int argc, char **argv) {
     cl_stream_free(&a->stream, NULL);
     cl_renderer_free(&a->renderer);
     cl_mesh_free(&a->character);
+    building_free(a);
     city_free(a);
     cl_assets_free(&a->assets);
     og_free(a);

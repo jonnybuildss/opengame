@@ -27,9 +27,10 @@ typedef struct {
     int direction;  /* 0 +z, 1 +x, 2 -z, 3 -x */
     uint8_t color;
     bool active;
+    float waiting;  /* seconds behind the player at a green light */
 } CityTraffic;
 
-enum { CITY_TARGET_NONE, CITY_TARGET_CAR, CITY_TARGET_PED, CITY_TARGET_SHOP, CITY_TARGET_DELIVERY, CITY_TARGET_HOME };
+enum { CITY_TARGET_NONE, CITY_TARGET_CAR, CITY_TARGET_PED, CITY_TARGET_SHOP, CITY_TARGET_DELIVERY, CITY_TARGET_HOME, CITY_TARGET_SITE, CITY_TARGET_BUILD };
 
 typedef struct {
     bool initialized;

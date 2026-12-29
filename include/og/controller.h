@@ -39,7 +39,7 @@ void og_keep_awake(void);
 
 /* ---------- What the game makes of it ---------- */
 
-typedef enum { CL_PAD_WALK, CL_PAD_DRIVE, CL_PAD_MENU, CL_PAD_MAP, CL_PAD_TYPE } ClPadUse;
+typedef enum { CL_PAD_WALK, CL_PAD_DRIVE, CL_PAD_BUILD, CL_PAD_MENU, CL_PAD_MAP, CL_PAD_TYPE } ClPadUse;
 
 typedef struct {
     bool connected;
@@ -65,6 +65,8 @@ void cl_pad_update(ClPad *p, const OgPad *state, ClPadUse use, const int *keys,
                    float sensitivity, double dt, OgInput *in);
 /* The name that is printed on a button. */
 const char *cl_pad_button(OgPadKind kind, int button);
+/* What to press instead of a key such as "G" or "Esc" with the controller in use. */
+const char *cl_pad_key(const ClPad *p, const char *key);
 /* Translate a hint such as "E  Talk     F  Drive car" for the controller in use. */
 const char *cl_pad_hint(const ClPad *p, const char *text, char *out, size_t cap);
 

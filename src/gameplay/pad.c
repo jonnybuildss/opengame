@@ -4,7 +4,7 @@ static ClPadUse pad_use(const App *a) {
     if (a->ui.typing) return CL_PAD_TYPE;
     if (a->screen == SCR_MAP) return CL_PAD_MAP;
     if (a->screen != SCR_PLAY) return CL_PAD_MENU;
-    return a->city.driving ? CL_PAD_DRIVE : CL_PAD_WALK;
+    return a->city.driving ? CL_PAD_DRIVE : building_active(a) ? CL_PAD_BUILD : CL_PAD_WALK;
 }
 
 /* The keyboard on the screen: a button on a text field opens it, and what is chosen
@@ -89,11 +89,13 @@ void app_pointer(App *a, int x, int y) {
 
 void app_controller_help(App *a) {
     static const struct { int button; const char *use; } uses[] = {
-        {OG_PAD_SOUTH, "Jump, handbrake"}, {OG_PAD_WEST, "Talk / interact"},
-        {OG_PAD_NORTH, "Enter / exit car"}, {OG_PAD_RIGHT_TRIGGER, "Accelerate"},
-        {OG_PAD_LEFT_TRIGGER, "Brake / reverse"}, {OG_PAD_LEFT_STICK, "Sprint"},
+        {OG_PAD_SOUTH, "Jump, handbrake"}, {OG_PAD_WEST, "Talk / interact, horn"},
+        {OG_PAD_NORTH, "Enter / exit car"}, {OG_PAD_RIGHT_TRIGGER, "Accelerate, place block"},
+        {OG_PAD_LEFT_TRIGGER, "Brake / reverse, break block"}, {OG_PAD_LEFT_STICK, "Sprint"},
         {OG_PAD_RIGHT_STICK, "Switch camera"}, {OG_PAD_BACK, "Map"},
-        {OG_PAD_UP, "Phone"}, {OG_PAD_DOWN, "Chat"}, {OG_PAD_START, "Pause"}
+        {OG_PAD_UP, "Phone"}, {OG_PAD_DOWN, "Chat"}, {OG_PAD_START, "Pause"},
+        {OG_PAD_RIGHT_SHOULDER, "Build mode, handbrake"}, {OG_PAD_LEFT_SHOULDER, "Blocks and crafting"},
+        {OG_PAD_LEFT, "Previous radio station or block"}, {OG_PAD_RIGHT, "Next radio station or block"}
     };
     char line[160];
     if (!a->pad.connected) {
@@ -113,11 +115,16 @@ const char *app_controller_hint(const App *a, char *out, size_t cap) {
     const char *camera = cl_pad_button(k, OG_PAD_RIGHT_STICK), *map = cl_pad_button(k, OG_PAD_BACK);
     const char *car = cl_pad_button(k, OG_PAD_NORTH), *phone = cl_pad_button(k, OG_PAD_UP);
     if (a->city.driving)
-        snprintf(out, cap, "%s Accelerate   %s Brake / reverse   Left stick Steer   %s Exit   %s Camera   %s Map   %s Phone",
-                 cl_pad_button(k, OG_PAD_RIGHT_TRIGGER), cl_pad_button(k, OG_PAD_LEFT_TRIGGER), car, camera, map, phone);
+        snprintf(out, cap, "%s Accelerate   %s Brake / reverse   Left stick Steer   %s Horn   D-pad Radio   "
+                 "%s Exit   %s Camera   %s Map   %s Phone", cl_pad_button(k, OG_PAD_RIGHT_TRIGGER),
+                 cl_pad_button(k, OG_PAD_LEFT_TRIGGER), cl_pad_button(k, OG_PAD_WEST), car, camera, map, phone);
+    else if (building_active(a))
+        snprintf(out, cap, "Left stick Move   %s Jump   %s Camera   %s Map   %s Phone",
+                 cl_pad_button(k, OG_PAD_SOUTH), camera, map, phone);
     else
-        snprintf(out, cap, "Left stick Move   %s Jump   %s Talk   %s Drive   %s Camera   %s Map   %s Phone",
-                 cl_pad_button(k, OG_PAD_SOUTH), cl_pad_button(k, OG_PAD_WEST), car, camera, map, phone);
+        snprintf(out, cap, "Left stick Move   %s Jump   %s Talk   %s Drive   %s Build   %s Camera   %s Map   %s Phone",
+                 cl_pad_button(k, OG_PAD_SOUTH), cl_pad_button(k, OG_PAD_WEST), car,
+                 cl_pad_button(k, OG_PAD_RIGHT_SHOULDER), camera, map, phone);
     return out;
 }
 
