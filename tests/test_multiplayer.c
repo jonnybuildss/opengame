@@ -665,6 +665,73 @@ static void test_quorum(void) {
     delete_world(w);
 }
 
+typedef struct { OgSession *s; int player; float yaw; } YawWait;
+static bool looks(void *arg) {
+    const YawWait *y = (const YawWait *)arg;
+    OgPlayerView v[OG_MAX_MEMBERS];
+    size_t n = og_session_players(y->s, v, OG_MAX_MEMBERS);
+    return (size_t)y->player < n && fabsf(v[y->player].yaw) < 6.3f &&
+           fabsf(wrap_angle(v[y->player].yaw - wrap_angle(y->yaw))) < 0.01f;
+}
+
+/* A player who turns to a huge angle must not stop the games of the others. */
+static void test_huge_angles(void) {
+    OgIdentity a = identity(71, "Host"), b = identity(72, "Dizzy"), c = identity(73, "Guest");
+    OgWorld *w = new_world(&a, OG_ACCESS_PUBLIC);
+    OgSessionConfig cfg = config();
+    sessions[0] = og_session_create(w, NULL, &a, &cfg);
+    CHECK(og_session_host(sessions[0], 0));
+    char address[512];
+    CHECK(og_session_address(sessions[0], address, sizeof(address)));
+    sessions[1] = og_session_join(address, &b, NULL, &cfg);
+    sessions[2] = og_session_join(address, &c, NULL, &cfg);
+    CHECK(wait_for(is_ready, sessions[1], 5));
+    CHECK(wait_for(is_ready, sessions[2], 5));
+    pump(0.2);
+    OgSession *host = sessions[0], *guest = sessions[2];
+    int dizzy = member(host, &b);
+    CHECK(dizzy >= 0);
+
+    static const float huge[] = {1e9f, -1e30f, 3e38f, -3e38f};
+    for (size_t i = 0; i < 2 * OG_ARRAY_LEN(huge); i++) {
+        OgMember *m = &host->world->members[dizzy];
+        YawWait far = {guest, dizzy, huge[i / 2]}, near = {guest, dizzy, 1};
+        if (i % 2) m->yaw = far.yaw; /* hosts up to version 0.2.1 passed on every number */
+        else {
+            CHECK(game_move(host, dizzy, (OgVec3){m->x, m->y, m->z}, far.yaw, 0));
+            CHECK(fabsf(m->yaw) < 3.15f);
+        }
+        CHECK(wait_for(looks, &far, 3));
+        CHECK(game_move(host, dizzy, (OgVec3){m->x, m->y, m->z}, near.yaw, 0));
+        CHECK(wait_for(looks, &near, 3));
+    }
+
+    /* The world of the host contains such an angle when a guest joins. */
+    OgMember *m = &host->world->members[dizzy];
+    m->yaw = -1e30f;
+    destroy(2);
+    guest = sessions[2] = og_session_join(address, &c, NULL, &cfg);
+    CHECK(wait_for(is_ready, guest, 5));
+    YawWait near = {guest, dizzy, 1};
+    CHECK(game_move(host, dizzy, (OgVec3){m->x, m->y, m->z}, near.yaw, 0));
+    CHECK(wait_for(looks, &near, 3));
+
+    /* From 3 to -3, the way past pi is shorter than the way past 0. */
+    PlayerRuntime *p = &guest->players[dizzy];
+    p->from_yaw = 3;
+    p->to_yaw = -3;
+    p->start = og_time() - 50;
+    p->duration = 100;
+    OgPlayerView v[OG_MAX_MEMBERS];
+    CHECK(og_session_players(guest, v, OG_MAX_MEMBERS) == 3);
+    CHECK(fabsf(v[dizzy].yaw) > 3);
+
+    destroy(1);
+    destroy(2);
+    destroy(0);
+    delete_world(w);
+}
+
 int main(void) {
     last_pump = og_time();
     test_basic();
@@ -672,6 +739,7 @@ int main(void) {
     test_migration(true);
     test_migration(false);
     test_quorum();
+    test_huge_angles();
     test_transport();
     test_updates_and_relay();
     test_discovery();

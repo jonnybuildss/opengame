@@ -1,11 +1,7 @@
-#include "og/client.h"
+#include "gl_internal.h"
 
-void cl_gl_free(ClRenderer *r);
-bool cl_gl_resize(ClRenderer *r, int width, int height, float scale);
-void cl_gl_begin(ClRenderer *r, const ClCamera *cam, float distance, double time);
-void cl_gl_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw,
-                const ClMaterials *materials, bool water);
-void cl_gl_end(ClRenderer *r);
+/* The renderer that needs no graphics card. While OpenGL draws, everything goes to
+ * gl_render.c, and only pixels is used here, for the interface. */
 
 #define NEAR_PLANE .08f
 #define PI_F 3.14159265358979323846f
@@ -26,7 +22,7 @@ OgVec3 cl_direction(float yaw, float pitch) {
 }
 
 void cl_renderer_free(ClRenderer *r) {
-    if (r->gpu) cl_gl_free(r);
+    cl_renderer_detach_window(r);
     og_free(r->pixels);
     og_free(r->depth);
     og_free(r->scene);
@@ -39,10 +35,11 @@ bool cl_renderer_resize(ClRenderer *r, int width, int height, float scale) {
     height = OG_CLAMP(height, 120, 1600);
     if (!isfinite(scale)) scale = 1;
     scale = OG_CLAMP(scale, .25f, 1.0f);
+    if (r->gpu) scale = 1;
     int sw = OG_MAX(80, (int)((float)width * scale));
     int sh = OG_MAX(60, (int)((float)height * scale));
     if (r->pixels && r->width == width && r->height == height &&
-        r->scene_width == sw && r->scene_height == sh) return true;
+        r->scene_width == sw && r->scene_height == sh && !r->scene == (r->gpu != NULL)) return true;
 
     uint32_t *pixels = r->pixels;
     bool new_pixels = !pixels || r->width != width || r->height != height;
@@ -50,9 +47,9 @@ bool cl_renderer_resize(ClRenderer *r, int width, int height, float scale) {
         pixels = (uint32_t *)og_alloc((size_t)width * (size_t)height * sizeof(uint32_t));
         if (!pixels) return false;
     }
-    uint32_t *scene = (uint32_t *)og_alloc((size_t)sw * (size_t)sh * sizeof(uint32_t));
-    float *depth = (float *)og_alloc((size_t)sw * (size_t)sh * sizeof(float));
-    if (!scene || !depth) {
+    uint32_t *scene = r->gpu ? NULL : og_alloc((size_t)sw * (size_t)sh * sizeof(uint32_t));
+    float *depth = r->gpu ? NULL : og_alloc((size_t)sw * (size_t)sh * sizeof(float));
+    if (!r->gpu && (!scene || !depth)) {
         if (new_pixels) og_free(pixels);
         og_free(scene); og_free(depth);
         return false;
@@ -63,7 +60,6 @@ bool cl_renderer_resize(ClRenderer *r, int width, int height, float scale) {
     r->width = width; r->height = height;
     r->scene_width = sw; r->scene_height = sh;
     if (r->dynamic_scale <= 0) r->dynamic_scale = 1;
-    if (r->gpu) cl_gl_resize(r, width, height, scale);
     return true;
 }
 
@@ -75,7 +71,6 @@ static uint32_t mix_color(uint32_t a, uint32_t b, unsigned t) {
 }
 
 void cl_renderer_begin(ClRenderer *r, const ClCamera *cam, float distance, double time) {
-    (void)time;
     r->origin = cam->position;
     float sy = sinf(cam->yaw), cy = cosf(cam->yaw);
     float sp = sinf(cam->pitch), cp = cosf(cam->pitch);
@@ -90,7 +85,7 @@ void cl_renderer_begin(ClRenderer *r, const ClCamera *cam, float distance, doubl
     memset(&r->stats, 0, sizeof(r->stats));
 
     if (r->gpu) {
-        cl_gl_begin(r, cam, distance, time);
+        cl_gl_begin(r, cam, time);
         return;
     }
 
@@ -414,11 +409,11 @@ static void draw_triangle(ClRenderer *r, const ClipVertex *a, const ClipVertex *
 
 void cl_renderer_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw,
                       const ClMaterials *materials, bool water) {
-    if (!m->tri_count || !r->scene) return;
     if (r->gpu) {
-        cl_gl_mesh(r, m, offset, yaw, materials, water);
+        cl_gl_mesh(r, m, offset, yaw, materials, water, false);
         return;
     }
+    if (!m->tri_count || !r->scene) return;
     bool rotated = yaw != 0;
     if (!rotated && !cl_renderer_visible(r, m, offset)) {
         if (!water) r->stats.chunks_culled++;
@@ -498,6 +493,13 @@ void cl_renderer_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw,
     }
 }
 
+void cl_renderer_chunk(ClRenderer *r, const ClMesh *m, int32_t cx, int32_t cz,
+                       const ClMaterials *materials, bool water) {
+    OgVec3 offset = {(double)cx * OG_CHUNK_SIZE, 0, (double)cz * OG_CHUNK_SIZE};
+    if (r->gpu) cl_gl_mesh(r, m, offset, 0, materials, water, true);
+    else cl_renderer_mesh(r, m, offset, 0, materials, water);
+}
+
 void cl_renderer_end(ClRenderer *r) {
     if (r->gpu) {
         cl_gl_end(r);
@@ -530,12 +532,14 @@ void cl_renderer_end(ClRenderer *r) {
     }
 }
 
-void cl_renderer_dynamic(ClRenderer *r, double frame_ms, int target_fps) {
+bool cl_renderer_dynamic(ClRenderer *r, double frame_ms, int target_fps) {
+    if (r->gpu) return cl_gl_dynamic(r, target_fps);
     if (r->dynamic_scale <= 0) r->dynamic_scale = 1;
     double target = 1000.0 / (double)OG_MAX(target_fps, 15);
     if (frame_ms > target * 1.12) r->dynamic_scale -= .08f;
     else if (frame_ms < target * .72) r->dynamic_scale += .025f;
     r->dynamic_scale = OG_CLAMP(r->dynamic_scale, .4f, 1.0f);
+    return false;
 }
 
 bool cl_renderer_project(const ClRenderer *r, OgVec3 world, float *x, float *y) {

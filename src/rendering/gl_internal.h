@@ -6,277 +6,224 @@
 #include "gl_math.h"
 #include "../platform/gl_context.h"
 
-#define GL_MAX_LIGHTS 24
-#define GL_MAX_LAMP_SHADOWS 4
-#define GL_MAX_CASCADES 3
-#define GL_MAX_BLOOM_MIPS 5
-#define GL_MESH_CACHE_CAP 1024
-#define GL_STATIC_LIGHTS_PER_MESH 8
-#define GL_MAX_STATIC_LIGHTS 1024
-#define GL_MAX_FRAME_LIGHTS 128
+#define GL_LIGHTS 24
+#define GL_MESH_LIGHTS 8
+#define GL_LAMP_SHADOWS 4
+#define GL_CASCADES 3
+#define GL_GLOWS 5
+#define GL_QUERIES 4
+#define GL_LOADED 32           /* chunks along each side of the map of loaded chunks */
+#define GL_UNITS 64.0f         /* positions in meshes, as in ClVertex */
+#define GL_FAR_UNITS 16.0f     /* positions in the distant landscape */
 
 typedef struct {
-    const char *name;
-    float res_scale;
-    int msaa_samples;
-    int shadow_size;
-    int sun_cascades;
-    int shadow_pcf;
-    int lamp_shadows;
-    int lamp_shadow_size;
-    float water_refl_scale;
-    int ssao_mode;      /* 0 off, 1 half-res 8-tap, 2 full-res 12-tap */
-    int bloom_mips;
-    bool god_rays;
-    int max_lights;
-    int weather_particles;
-    int tex_size;
-    float horizon_radius;
-    float detail_fade;
-} GlQualitySpec;
+    float scale;               /* size of the 3D picture relative to the window */
+    float megapixels;          /* and its limit */
+    int samples;               /* per pixel, for smooth edges */
+    int cascades, shadow_size, shadow_taps;
+    int lamp_shadows, lamp_size;
+    float mirror;              /* size of reflections in water relative to the picture; 0: none */
+    int occlusion;             /* samples that darken corners; 0: none */
+    int glows;                 /* steps of the glow around bright places */
+    bool rays;                 /* visible sunbeams */
+    int lights, particles, texture;
+    float landscape;           /* how far it reaches, in meters */
+    float detail;              /* how far small plants are drawn */
+} GlQuality;
 
-/* Vertex format: 32 bytes tightly packed. */
+/* In meshes, sway tells how far wind moves the vertex, or is a random number for each lit
+ * window, and extra holds the corner of that window. In the distant landscape, tint and
+ * extra name the chunk that shows the same thing up close. */
 typedef struct {
-    float px, py, pz;
-    float nx, ny, nz;
-    float u, v;
-    uint8_t mat, tint, flags, extra;
-} GlVert;
+    int16_t x, y, z;
+    int16_t axis;              /* the direction along which the texture is projected */
+    int8_t nx, ny, nz, sway;
+    uint8_t material, tint, flags, extra;
+} GlVertex;
+
+enum { GL_LIGHT_ROOM, GL_LIGHT_LAMP, GL_LIGHT_HEAD, GL_LIGHT_TAIL };
+
+/* What a surface of the distant landscape shows, stored in the flags of its vertices. */
+enum { GL_SHOW_GROUND, GL_SHOW_WINDOWS, GL_SHOW_GLASS, GL_SHOW_WALL, GL_SHOW_BEACON };
+
+/* The layouts of GlLight and GlFrame are repeated in gl_shaders.c. */
+typedef struct {
+    float x, y, z, radius;
+    float r, g, b, kind;
+    float dx, dy, dz, edge;    /* direction and the cosine at the edge of its cone */
+} GlLight;
+
+/* Everything that stays the same for a whole pass. Positions are relative to the camera. */
+typedef struct {
+    OgMat4 view;               /* from positions to the picture */
+    OgMat4 inverse;
+    OgMat4 mirror;             /* the view of the camera below the water */
+    OgMat4 cascade[GL_CASCADES];
+    OgMat4 lamp[GL_LAMP_SHADOWS];
+    OgMat4 above;              /* the view from the sky, to see what has a roof */
+    GlLight light[GL_LIGHTS];  /* those with shadows come first */
+    float counts[4];           /* lights, cascades, lamp shadows, samples along a shadow's edge */
+    float texel[4];            /* size of a texel of each cascade; w: 1 while above can be used */
+    float camera[4];           /* place in the world; x and z repeat every 1024 m; w: far plane */
+    float eye[4];              /* where this pass looks from; w: 1 for the mirrored view */
+    float screen[4];           /* size of a pixel; the landscape on the map of loaded chunks */
+    float sun[4], moon[4];     /* directions and how visible they are */
+    float lit[4];              /* direction of the light that casts shadows */
+    float lit_color[4], sun_color[4], zenith[4], horizon[4], ambient[4];
+    float weather[4];          /* clouds, rain, snow, wetness */
+    float sky[4];              /* night, dusk, lightning, storm */
+    float mood[4];             /* time, wind, heat, 1 under water */
+    float fog[4];              /* range, density, detail distance, exposure */
+    float drift[4];            /* clouds, rain */
+    float city[4];             /* place of the camera, seen from the center of its country */
+} GlFrame;
 
 typedef struct {
-    float x, y, z;
-    float r, g, b;
-    float radius;
-    uint8_t kind; /* 0 street lamp down spot, 1 interior lamp omni, 2 signal glow */
-} GlStaticLight;
-
-typedef struct {
-    const ClMesh *key;
-    uint32_t vcount, tcount;
-    float min_b[3], max_b[3];
-    uint64_t sig;
+    uint32_t id;
     GLuint vao, vbo;
-    uint32_t opaque_start, opaque_count;
-    uint32_t double_start, double_count;
-    uint32_t glass_start, glass_count;
-    uint32_t water_start, water_count;
-    uint32_t emissive_start, emissive_count;
-    bool has_water;
-    bool is_car;
-    bool has_car_lights;
-    float car_head[2][3];
-    float car_tail[2][3];
-    GlStaticLight lights[GL_STATIC_LIGHTS_PER_MESH];
+    uint32_t solid, detail, water; /* vertices, stored in this order */
+    bool car;
+    GlLight lights[GL_MESH_LIGHTS];
     int light_count;
-    uint64_t last_frame;
-} GlMeshEntry;
+    uint64_t used;             /* number of the last frame that showed it */
+} GlMesh;
 
 typedef struct {
-    GlMeshEntry *entry;
-    OgVec3 offset;
-    float rel[3];
-    float yaw;
-    bool water;
-    bool skip_detail;
-} GlDrawCmd;
+    const GlMesh *mesh;
+    float x, y, z, sine, cosine;
+    float lo[3], hi[3];        /* a box around it, relative to the camera */
+    float distance;            /* to the box, squared */
+    float opacity;             /* below 1 for the preview of a building */
+    bool chunk;
+} GlDraw;
 
 typedef struct {
-    float pos[3];
-    float radius;
-    float col[3];
-    float type; /* 0 omni, 1 down spot, 2 headlight spot, 3 taillight */
-    float dir[3];
-    float cos_angle;
-    float dist2;
-    bool casts_shadow;
-} GlFrameLight;
+    GLuint frame, color, depth;
+    int width, height, samples;
+} GlTarget;
+
+/* Pictures from the view of lights, which only store distances. */
+typedef struct {
+    GLuint texture, frames[GL_LAMP_SHADOWS];
+    int size, layers;
+} GlShadows;
 
 typedef struct {
-    GLuint fbo;
-    GLuint color;
-    GLuint depth;
-    int width, height;
-    int samples;
-    bool multisampled;
-} GlFBO;
-
-typedef struct {
-    GLuint prog;
-    /* Common uniform locations looked up cleanly on init (or cached). */
-} GlProg;
-
-typedef struct {
-    float cloud_cover;
-    float rain;
-    float snow;
-    float storm;
-    float wetness;
-    float heat;
-    float wind;
-    float fog_density;
-} GlWeatherState;
+    GLuint id;
+    GLint place, turn;         /* of a mesh */
+    GLint a, b;                /* what they mean depends on the program */
+} GlProgram;
 
 typedef struct {
     GLuint vao, vbo;
     uint32_t count;
-    double anchor_x, anchor_z;
-    uint64_t seed;
-    float radius;
-    bool ready;
-} GlHorizonMesh;
+} GlLandscape;
+
+struct GlTextureWork;
 
 typedef struct ClGL {
-    OgWindow *window;
     OgGL gl;
-    bool active;
+    OgWindow *window;
+    const ClMaterials *materials; /* of everything except previews */
     bool failed;
-    bool in_scene;
-    bool menu_mode;
-
+    int errors;                /* that OpenGL has reported; tests expect none */
     int quality;
-    int tex_size_built;
-    uint32_t mat_gen_hash;
 
-    /* Core FBOs */
-    GlFBO hdr_msaa;
-    GlFBO hdr_resolve;
-    GlFBO refl_fbo;
-    GlFBO ssao_fbo;
-    GlFBO ssao_blur_fbo;
-    GlFBO bloom_fbo[GL_MAX_BLOOM_MIPS];
-    GlFBO bloom_tmp[GL_MAX_BLOOM_MIPS];
-    GlFBO shadow_fbo[GL_MAX_CASCADES];
-    GlFBO lamp_atlas_fbo;
-    int shadow_size_built;
-    int lamp_atlas_built;
-    int fbo_w, fbo_h;
+    struct {
+        GlProgram sky, world, shadow, landscape, water, particles, lightning;
+        GlProgram occlusion, smooth, bright, down, up, tone, finish, menu, picture;
+    } program;
+    GLuint empty, block;       /* a vertex array without data; the buffer for GlFrame */
 
-    /* Textures */
-    GLuint tex_albedo;   /* GL_TEXTURE_2D_ARRAY */
-    GLuint tex_normal;   /* GL_TEXTURE_2D_ARRAY (Nx, Ny, roughness, metal) */
-    GLuint tex_noise;    /* 256x256 RGBA8 seamless noise/voronoi/dither */
-    GLuint tex_ui;       /* RGBA8 UI overlay */
-    int ui_w, ui_h;
+    GlTarget scene, resolved, mirror, occlusion, smooth, glow[GL_GLOWS], tone, copy;
+    GlShadows shadows, lamps, above;
+    uint64_t above_key;
 
-    /* Shaders */
-    GLuint sh_world;
-    GLuint sh_shadow;
-    GLuint sh_water;
-    GLuint sh_sky;
-    GLuint sh_horizon;
-    GLuint sh_weather;
-    GLuint sh_splash;
-    GLuint sh_lightning;
-    GLuint sh_ssao;
-    GLuint sh_ssao_blur;
-    GLuint sh_bright;
-    GLuint sh_blur;
-    GLuint sh_composite;
-    GLuint sh_menu;
-    GLuint sh_ui;
+    GLuint albedo, surface, noise, loaded, interface;
+    int interface_width, interface_height;
+    uint32_t texture_key;
+    struct GlTextureWork *work;
 
-    /* Shared unit geometry */
-    GLuint empty_vao;
-    GLuint weather_vao, weather_vbo;
-    int weather_cap;
+    GlMesh **meshes;           /* hash table */
+    uint32_t mesh_count, mesh_capacity;
+    size_t mesh_bytes;
+    GlVertex *scratch;
+    uint32_t scratch_capacity;
 
-    /* Horizon / distant skyline */
-    GlHorizonMesh horizon_terrain;
-    GlHorizonMesh horizon_city;
-    GlHorizonMesh horizon_water;
-    uint64_t world_seed;
-    bool has_world_info;
-    float loaded_min_x, loaded_max_x, loaded_min_z, loaded_max_z;
-    bool has_loaded_bounds;
+    GlLandscape land, sea;     /* beyond the loaded chunks */
+    bool landscape_ready;
+    uint64_t landscape_seed;
+    double landscape_x, landscape_z;
+    float landscape_radius;
 
-    /* Mesh GPU cache */
-    GlMeshEntry cache[GL_MESH_CACHE_CAP];
-    uint64_t frame_id;
+    /* the current frame */
+    uint64_t number;
+    bool drawing;
+    double last, clock;
+    int width, height;         /* of the window */
+    GLuint out;                /* the framebuffer of the finished picture */
+    int out_width, out_height;
+    ClCamera camera;
+    float right[3], up[3], forward[3];
+    OgMat4 projection;
+    GlFrame frame;
+    GlDraw *draws;
+    uint32_t draw_count, draw_capacity;
+    int32_t loaded_x, loaded_z; /* first chunk of the map */
+    uint8_t loaded_map[GL_LOADED * GL_LOADED];
+    GlLight lights[GL_LIGHTS + 1]; /* the nearest ones, sorted */
+    float light_distance[GL_LIGHTS + 1];
+    int light_count;
 
-    /* Per-frame draw queue */
-    GlDrawCmd *draws;
-    uint32_t draw_count, draw_cap;
-    GlFrameLight *frame_lights;
-    uint32_t frame_light_count;
-    bool scene_has_water;
-    float water_y;
+    /* weather */
+    bool weather_known;
+    float weather[8];
+    double cloud_drift[2], rain_drift[2];
+    float flash, flash_wait, bolt[2]; /* direction and form of the lightning */
 
-    /* Camera & matrices */
-    ClCamera cam;
-    float view_distance;
-    float far_plane;
-    OgMat4 view, proj, view_proj, inv_view_proj;
-    OgMat4 refl_vp;
-    OgMat4 cascade_vp[GL_MAX_CASCADES];
-    float cascade_splits[GL_MAX_CASCADES];
-    int active_cascades;
-    OgMat4 lamp_vp[GL_MAX_LAMP_SHADOWS];
-    float lamp_tile_info[GL_MAX_LAMP_SHADOWS][4]; /* light_slot, u0, v0, active */
-    int active_lamp_shadows;
-
-    /* Atmosphere & time */
-    float hour;
-    bool has_hour;
-    double anim_time;
-    double last_frame_time;
-    float exposure;
-    float sun_dir[3];
-    float moon_dir[3];
-    float light_dir[3];
-    float sun_col[3];
-    float sky_zenith[3];
-    float sky_horizon[3];
-    float ambient_col[3];
-    float fog_col[3];
-    float night_factor;
-    float dusk_factor;
-
-    /* Weather (externally driven via cl_renderer_set_weather) */
-    int weather_kind;
-    float weather_intensity;
-    GlWeatherState weather;
-    bool weather_snapped;
-    float lightning_flash;
-    float lightning_timer;
-    float lightning_seed;
-    float lightning_dir[3];
-
-    /* Active lights uploaded this frame */
-    GlFrameLight active_lights[GL_MAX_LIGHTS];
-    int active_light_count;
-
-    /* Diagnostics */
-    uint32_t gpu_draws;
-    uint32_t gpu_tris;
-    uint32_t cache_used;
-    float last_gpu_ms;
-
-    /* Scratch build buffer reused across mesh uploads */
-    GlVert *upload_scratch;
-    uint32_t upload_cap;
+    /* how long frames take, and whether water can be seen */
+    GLuint timers[GL_QUERIES], sights[GL_QUERIES];
+    bool timing[GL_QUERIES], looking[GL_QUERIES];
+    int water_seen;            /* frames since */
 } ClGL;
 
-const GlQualitySpec *og_gl_quality_spec(int quality);
+/* Set by tests: also use OpenGL that has no graphics card behind it. */
+extern bool og_gl_allow_software;
+
+const GlQuality *og_gl_quality(int quality);
 
 /* gl_shaders.c */
-GLuint og_gl_compile_program(const OgGL *gl, const char *name, const char *vs_src, const char *fs_src);
-bool og_gl_build_shaders(ClGL *g);
-void og_gl_free_shaders(ClGL *g);
+bool og_gl_build_programs(ClGL *g);
+void og_gl_free_programs(ClGL *g);
 
-/* gl_textures.c */
-bool og_gl_build_textures(ClGL *g, const ClMaterials *mats, int size);
+/* Where every texture is bound. */
+enum {
+    GL_UNIT_ALBEDO, GL_UNIT_SURFACE, GL_UNIT_NOISE, GL_UNIT_SHADOWS, GL_UNIT_LAMPS,
+    GL_UNIT_ABOVE, GL_UNIT_LOADED, GL_UNIT_MIRROR, GL_UNIT_SCENE, GL_UNIT_DEPTH,
+    GL_UNIT_PICTURE, GL_UNIT_GLOW, GL_UNIT_OCCLUSION, GL_UNIT_COUNT
+};
+
+/* gl_textures.c: threads draw the materials while the menu is already shown. */
+bool og_gl_noise(ClGL *g);
+void og_gl_textures_start(ClGL *g);
+bool og_gl_textures_ready(ClGL *g, bool wait);
 void og_gl_free_textures(ClGL *g);
 
-/* gl_horizon.c */
-void og_gl_horizon_free(ClGL *g);
-void og_gl_horizon_update(ClGL *g, uint64_t seed, OgVec3 origin, float radius);
+/* gl_mesh.c */
+void og_gl_vertex_array(const OgGL *gl, GLuint *vao, GLuint *vbo, const GlVertex *vertices, uint32_t count);
+const GlMesh *og_gl_mesh(ClGL *g, const ClMesh *m);
+void og_gl_forget_meshes(ClGL *g);
+void og_gl_free_meshes(ClGL *g);
 
-/* gl_render.c internal hooks invoked from render.c */
-void cl_gl_free(ClRenderer *r);
-bool cl_gl_resize(ClRenderer *r, int width, int height, float scale);
-void cl_gl_begin(ClRenderer *r, const ClCamera *cam, float distance, double time);
-void cl_gl_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw,
-                const ClMaterials *materials, bool water);
+/* gl_landscape.c */
+void og_gl_landscape(ClGL *g, uint64_t seed, OgVec3 position, float radius);
+void og_gl_free_landscape(ClGL *g);
+
+/* gl_render.c, called by render.c */
+void cl_gl_begin(ClRenderer *r, const ClCamera *camera, double time);
+void cl_gl_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw, const ClMaterials *materials,
+                bool water, bool chunk);
 void cl_gl_end(ClRenderer *r);
+bool cl_gl_dynamic(ClRenderer *r, int target_fps);
 
 #endif

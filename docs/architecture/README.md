@@ -8,7 +8,8 @@ OpenGame is a modular C17 application. Public interfaces are in `include/og/`; i
 | `platform` | Windows, Linux, and macOS windows, input, audio, files, sockets, threads, timing, randomness, and HTTP |
 | `world`, `procedural` | Seeded terrain, regions, procedural objects, persistent modifications |
 | `physics`, `entities` | Character movement, collision, ray casting, data-oriented entities |
-| `rendering`, `audio`, `input`, `ui` | Software 3D rendering, streaming, audio mixing, settings, native interface |
+| `rendering`, `input`, `ui` | 3D rendering with OpenGL or the processor, streaming, settings, native interface. See [client](client.md) |
+| `audio` | Synthesized music, radio stations, engines and city sounds, mixed on a separate thread. See [sound](sound.md) |
 | `security`, `identity` | Cryptographic identities, signatures, encrypted identity backups |
 | `persistence` | Checkpoints, journals, recovery, import and export |
 | `networking`, `distributed` | Encrypted multiplayer, shared simulation sessions, regional authority, worker tasks |
@@ -69,11 +70,11 @@ The caller generally owns objects returned by creation functions and releases th
 
 ## Technical risks and current limits
 
-- The initial implementation supports up to 32 members and 8,192 world modifications per world. Every connected player receives world modifications, while movement updates are limited by distance.
+- The implementation supports up to 32 members and 24,576 world modifications per world. Every connected player receives world modifications, while movement updates are limited by distance.
 - Networking currently uses IPv4. Direct connections across restrictive NATs may require a community relay.
 - A coordinator is trusted by participants. The system does not provide Byzantine fault tolerance.
 - Signed release manifests identify a claimed release and do not prove the integrity of a remote client.
-- Software rendering uses the CPU and is intended for stylized graphics at moderate resolutions.
+- Without a usable graphics card, the processor draws a simpler picture at moderate resolutions.
 - The project has not undergone an independent security audit.
 - Payments and large-scale optimization are reserved for community milestones 7–8. The city includes basic vehicles, ambient pedestrians and traffic, and everyday social activities.
 
@@ -83,3 +84,4 @@ The caller generally owns objects returned by creation functions and releases th
 - [0002: Software rendering](../decisions/0002-software-rendering.md)
 - [0003: World representation](../decisions/0003-world-representation.md)
 - [0004: Public-domain dedication](../decisions/0004-public-domain.md)
+- [0005: OpenGL next to the software renderer](../decisions/0005-opengl-rendering.md)

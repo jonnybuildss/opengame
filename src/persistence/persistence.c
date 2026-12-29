@@ -66,7 +66,10 @@ static bool hex_chars(const char *s, size_t n) {
     return true;
 }
 
-enum { F_NONE, F_MANIFEST, F_CHECKPOINT, F_JOURNAL, F_DAMAGED };
+enum { F_NONE, F_MANIFEST, F_CHECKPOINT, F_JOURNAL, F_DAMAGED, F_ASIDE };
+
+#define ASIDE_PREFIX "og-conflict-"
+#define ASIDE_SUFFIX ".ogworld"
 
 static int file_kind(const char *n) {
     size_t l = strlen(n);
@@ -76,6 +79,12 @@ static int file_kind(const char *n) {
     if (l == 25 && !strncmp(n, "og-j-", 5) && hex_chars(n + 5, 16) && !strcmp(n + 21, ".log"))
         return F_JOURNAL;
     if (!strcmp(n, "og-damaged.log")) return F_DAMAGED;
+    if (!strcmp(n, "og-conflict.export")) return F_ASIDE; /* written up to version 0.2 */
+    if (l == 30 && !strncmp(n, ASIDE_PREFIX, 12) && !strcmp(n + 22, ASIDE_SUFFIX)) {
+        for (int i = 12; i < 22; i++)
+            if (n[i] < '0' || n[i] > '9') return F_NONE;
+        return F_ASIDE;
+    }
     return F_NONE;
 }
 
@@ -174,12 +183,66 @@ static bool cleanup(OgPersistence *p, bool all) {
     return ok;
 }
 
+/* ---------- Versions that were set aside ---------- */
+
+/* Several conflicts in a row usually have one cause, and the first of them replaced
+ * the version that matters. So copies of the last days stay, and further ones
+ * replace each other. */
+#define ASIDE_COUNT 8
+#define ASIDE_SECONDS (3u * 24u * 60u * 60u)
+
+typedef struct {
+    const OgPersistence *p;
+    uint64_t bytes, oldest, newest;
+    char oldest_name[96], newest_name[96];
+    unsigned count;
+} Aside;
+
+static bool aside_cb(void *user, const char *name, bool is_dir) {
+    Aside *a = user;
+    char path[PATH_CAP];
+    if (is_dir || file_kind(name) != F_ASIDE || !path_of(a->p, path, name)) return true;
+    uint64_t time = 0, size = 0;
+    for (const char *c = name + 12; *c >= '0' && *c <= '9'; c++) time = time * 10 + (uint64_t)(*c - '0');
+    if (og_file_size(path, &size)) a->bytes += size;
+    if (!a->count || time < a->oldest) {
+        a->oldest = time;
+        og_copy(a->oldest_name, sizeof(a->oldest_name), name);
+    }
+    if (!a->count || time > a->newest) {
+        a->newest = time;
+        og_copy(a->newest_name, sizeof(a->newest_name), name);
+    }
+    a->count++;
+    return true;
+}
+
+static bool list_aside(const OgPersistence *p, Aside *a) {
+    memset(a, 0, sizeof(*a));
+    a->p = p;
+    return og_list_dir(p->dir, aside_cb, a);
+}
+
+static bool drop_aside(const OgPersistence *p, const Aside *a) {
+    char path[PATH_CAP];
+    bool old = a->oldest + ASIDE_SECONDS < og_unix_time();
+    return a->count && path_of(p, path, old ? a->oldest_name : a->newest_name) && og_file_remove(path);
+}
+
 static bool fits(OgPersistence *p, uint64_t additional) {
     refresh(p);
     if (p->stats.disk_bytes <= p->stats.disk_limit &&
         additional <= p->stats.disk_limit - p->stats.disk_bytes) return true;
     set_status(p, "World storage limit reached");
     return false;
+}
+
+/* The world itself is more important than the copies. */
+static bool fits_without_copies(OgPersistence *p, uint64_t additional) {
+    Aside a;
+    while (!fits(p, additional))
+        if (!list_aside(p, &a) || !drop_aside(p, &a)) return false;
+    return true;
 }
 
 static void seal(OgWriter *w) {
@@ -221,7 +284,7 @@ static bool pack_format(const OgWorld *world, const char magic[4], OgWriter *out
 }
 
 static bool pack(const OgWorld *world, const char magic[4], OgWriter *out) {
-    return pack_format(world, magic, out, OG_SAVE_VERSION);
+    return pack_format(world, magic, out, og_world_save_format(world));
 }
 
 static uint16_t read_version(const uint8_t *data, size_t len, const char magic[4]) {
@@ -293,8 +356,11 @@ static int read_manifest(OgPersistence *p, int slot, Manifest *m) {
     if (!og_file_read(path, &data, &len, 1024)) return -1;
     uint16_t v = read_version(data, len, "OGMF");
     int result = -1;
-    if (v > 2) result = -2;
-    else if ((v == 1 || v == 2) && unseal(data, len)) {
+    /* Every version ends with a checksum. Without a matching one, a high version
+     * number is damage and not the work of a newer game. */
+    bool sealed = unseal(data, len);
+    if (v > 2 && sealed) result = -2;
+    else if ((v == 1 || v == 2) && sealed) {
         OgReader r = og_reader(data, len - 32);
         r.pos = 6;
         memset(m, 0, sizeof(*m));
@@ -386,7 +452,8 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
         return true;
     }
     uint16_t version = read_version(data, len, "OGJL");
-    if (version > 2) {
+    bool sealed = len >= expected.len && unseal(data, expected.len);
+    if (version > 2 && sealed) {
         js->future = true;
         og_free(data); og_writer_free(&expected);
         return false;
@@ -394,20 +461,25 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
     if (len < expected.len || memcmp(data, expected.data, expected.len)) {
         /* Legacy journal headers differ only by version and checksum. */
         bool legacy_ok = false;
-        if (version == 1 && len >= expected.len && unseal(data, expected.len)) {
+        if (version == 1 && sealed) {
             OgReader h = og_reader(data, expected.len - 32);
             h.pos = 6;
             uint64_t id = og_get_u64(&h);
             uint8_t cp[32]; og_get(&h, cp, 32);
             legacy_ok = id == ref->journal && !memcmp(cp, ref->checkpoint, 32);
         }
-        if (!legacy_ok) {
+        if (legacy_ok) {
+            js->legacy = true;
+            og_hash(js->head, data, expected.len);
+        } else {
+            /* Only the header is damaged if the records still continue the chain
+             * that starts with the expected header. */
             js->damaged = true;
-            og_free(data); og_writer_free(&expected);
-            return true;
+            if (len < expected.len) {
+                og_free(data); og_writer_free(&expected);
+                return true;
+            }
         }
-        js->legacy = true;
-        og_hash(js->head, data, expected.len);
     }
     size_t pos = expected.len;
     og_writer_free(&expected);
@@ -425,7 +497,7 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
         uint8_t h[32];
         record_hash(h, js->head, data + pos, RECORD_HEADER + n);
         if (!og_equal(h, data + pos + RECORD_HEADER + n, 32)) { js->damaged = true; break; }
-        if (n && data[pos + RECORD_HEADER] > 2) {
+        if (n && data[pos + RECORD_HEADER] > 3) {
             js->future = true;
             og_free(data);
             return false;
@@ -481,7 +553,8 @@ static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
     og_writer_init(&journal, 128);
     bool ok = false;
     uint16_t format = p->format;
-    if (mode != CP_CONVERT && world->extension_len) format = OG_SAVE_EXTENDED;
+    if (mode != CP_CONVERT && og_world_save_format(world) == OG_SAVE_EXTENDED)
+        format = OG_SAVE_EXTENDED;
     if (!pack_format(world, "OGCP", &packed, format)) goto done;
 
     uint8_t hash[32];
@@ -530,7 +603,7 @@ static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
 
     if (!fits(p, needed)) {
         cleanup(p, false);
-        if (!fits(p, needed)) {
+        if (!fits_without_copies(p, needed)) {
             /* Under storage pressure, discard only the older backup if the current
              * state is healthy. The new checkpoint still needs to be written before
              * the current state can be replaced. */
@@ -755,7 +828,7 @@ OgPersistence *og_persistence_open(const char *directory, OgWorld *out, uint64_t
         p->m.current = chosen;
     }
 
-    if (chosen_format == OG_SAVE_EXTENDED || loaded->extension_len || loaded->content_version)
+    if (chosen_format == OG_SAVE_EXTENDED || og_world_save_format(loaded) == OG_SAVE_EXTENDED)
         p->format = OG_SAVE_EXTENDED;
     og_world_copy(p->saved, loaded);
     memcpy(p->journal_head, js.head, 32);
@@ -954,6 +1027,28 @@ bool og_world_export(const OgWorld *world, const char *path) {
     return ok;
 }
 
+bool og_persistence_set_aside(OgPersistence *p, const OgWorld *world) {
+    if (!p || !world) return false;
+    uint64_t room = p->stats.disk_limit / 4;
+    OgWriter w;
+    og_writer_init(&w, OBJECT_LIMIT);
+    bool ok = pack(world, "OGEX", &w) && w.len <= room;
+    Aside a;
+    while (ok && (ok = list_aside(p, &a)) && (a.count >= ASIDE_COUNT || a.bytes + w.len > room))
+        ok = drop_aside(p, &a);
+
+    char name[96], path[PATH_CAP];
+    uint64_t time = og_unix_time() % 10000000000u;
+    do {
+        snprintf(name, sizeof(name), ASIDE_PREFIX "%010llu" ASIDE_SUFFIX, (unsigned long long)time++);
+        ok = ok && path_of(p, path, name);
+    } while (ok && og_file_exists(path));
+    ok = ok && og_file_write_atomic(path, w.data, w.len, true);
+    og_writer_free(&w);
+    refresh(p);
+    return ok;
+}
+
 bool og_world_import(OgWorld *out, const char *path) {
     if (!out || !out->edits || !path) return false;
     uint8_t *data = NULL; size_t len = 0;
@@ -1060,7 +1155,8 @@ typedef struct {
 
 static bool backup_cb(void *user, const char *name, bool is_dir) {
     BackupCopy *b = user;
-    if (is_dir || (!file_kind(name) && strcmp(name, "og-network"))) return true;
+    int kind = file_kind(name);
+    if (is_dir || kind == F_ASIDE || (!kind && strcmp(name, "og-network"))) return true;
     char src[PATH_CAP], dst[PATH_CAP];
     uint8_t *data = NULL;
     size_t len = 0;

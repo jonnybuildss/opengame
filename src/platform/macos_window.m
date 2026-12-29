@@ -3,6 +3,9 @@
 #include "internal.h"
 #include "gl_context.h"
 
+/* Apple has called OpenGL outdated since 2018 but still includes it in every Mac. */
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
 /* Support both manual reference counting and ARC. */
 #if __has_feature(objc_arc)
 #define OG_RELEASE(object) ((void)0)
@@ -23,12 +26,7 @@ struct OgWindow {
     bool capture_requested, captured;
     float wheel_remainder;
     int key_map[256];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    NSOpenGLContext *gl_ctx;
-#pragma clang diagnostic pop
-    OgLib *gl_lib;
-    bool gl_active;
+    NSOpenGLContext *gl; /* set while OpenGL draws into this window */
 };
 
 static void apply_capture(OgWindow *w, bool active);
@@ -105,7 +103,7 @@ static int map_keycode(unsigned short code) {
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    if (owner && owner->gl_active) return;
+    if (owner && owner->gl) return;
     NSGraphicsContext *context = [NSGraphicsContext currentContext];
     if (!context) return;
     CGContextRef cg = [context CGContext];
@@ -295,11 +293,11 @@ static int map_keycode(unsigned short code) {
 }
 - (void)windowDidResize:(NSNotification *)n {
     (void)n;
-    if (!owner || !owner->gl_active || !owner->gl_ctx) return;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [owner->gl_ctx update];
-#pragma clang diagnostic pop
+    if (owner) [owner->gl update];
+}
+- (void)windowDidChangeBackingProperties:(NSNotification *)n {
+    (void)n;
+    if (owner) [owner->gl update];
 }
 @end
 
@@ -321,7 +319,7 @@ static void apply_capture(OgWindow *w, bool active) {
     }
 }
 
-OgWindow *og_window_create(const char *title, int width, int height) {
+OgWindow *og_window_create(const char *title, int width, int height, bool shown) {
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return NULL;
     if (!title) title = "opengame";
     OgWindow *w = og_calloc(1, sizeof(*w));
@@ -331,11 +329,11 @@ OgWindow *og_window_create(const char *title, int width, int height) {
         if (!name) { og_free(w); return NULL; }
         static bool initialized = false;
         NSApplication *app = [NSApplication sharedApplication];
-        if (!initialized) {
-            [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-            [app finishLaunching];
-            initialized = true;
-        }
+        /* Without a visible window the program stays out of the Dock. */
+        if (shown) [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        else if (!initialized) [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        if (!initialized) [app finishLaunching];
+        initialized = true;
         NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                            NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
         NSRect rect = NSMakeRect(0, 0, width, height);
@@ -355,9 +353,11 @@ OgWindow *og_window_create(const char *title, int width, int height) {
         w->delegate->owner = w;
         [w->window setDelegate:w->delegate];
         [w->window center];
-        [w->window makeKeyAndOrderFront:nil];
         [w->window makeFirstResponder:w->view];
-        [app activateIgnoringOtherApps:YES];
+        if (shown) {
+            [w->window makeKeyAndOrderFront:nil];
+            [app activateIgnoringOtherApps:YES];
+        }
         w->input.focused = [w->window isKeyWindow] != NO;
     }
     return w;
@@ -473,113 +473,55 @@ bool og_clipboard_set(const char *text) {
     return ok;
 }
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+/* The functions of OpenGL are looked up here, so that the game does not need the
+ * framework to start. */
+static OgLib *gl_library;
 
 bool og_window_gl_create(OgWindow *w) {
-    if (!w || !w->view) return false;
-    if (w->gl_active && w->gl_ctx) return true;
-    bool ok = false;
+    if (!w) return false;
+    if (w->gl) return true;
+    if (!gl_library) gl_library = og_lib_open("/System/Library/Frameworks/OpenGL.framework/OpenGL");
+    if (!gl_library) return false;
     @autoreleasepool {
-        OgLib *lib = og_lib_open("/System/Library/Frameworks/OpenGL.framework/OpenGL");
-        if (!lib) return false;
-        NSOpenGLPixelFormatAttribute attrs[] = {
-            NSOpenGLPFAColorSize, 24,
-            NSOpenGLPFAAlphaSize, 8,
-            NSOpenGLPFADepthSize, 24,
-            NSOpenGLPFADoubleBuffer,
-            NSOpenGLPFAAccelerated,
+        static const NSOpenGLPixelFormatAttribute wanted[] = {
             NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion3_2Core,
-            0
+            NSOpenGLPFAColorSize, 24, NSOpenGLPFADoubleBuffer, 0
         };
-        NSOpenGLPixelFormat *fmt = [[NSOpenGLPixelFormat alloc] initWithAttributes:attrs];
-        if (!fmt) {
-            NSOpenGLPixelFormatAttribute fallback[] = {
-                NSOpenGLPFAColorSize, 24,
-                NSOpenGLPFAAlphaSize, 8,
-                NSOpenGLPFADepthSize, 24,
-                NSOpenGLPFADoubleBuffer,
-                NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion3_2Core,
-                0
-            };
-            fmt = [[NSOpenGLPixelFormat alloc] initWithAttributes:fallback];
-        }
-        if (!fmt) {
-            og_lib_close(lib);
-            return false;
-        }
-        NSOpenGLContext *ctx = [[NSOpenGLContext alloc] initWithFormat:fmt shareContext:nil];
-        OG_RELEASE(fmt);
-        if (!ctx) {
-            og_lib_close(lib);
-            return false;
-        }
+        NSOpenGLPixelFormat *format = [[NSOpenGLPixelFormat alloc] initWithAttributes:wanted];
+        if (!format) return false;
+        w->gl = [[NSOpenGLContext alloc] initWithFormat:format shareContext:nil];
+        OG_RELEASE(format);
+        if (!w->gl) return false;
         [w->view setWantsBestResolutionOpenGLSurface:YES];
-        [ctx setView:w->view];
-        [ctx makeCurrentContext];
-        int swap = 1;
-        [ctx setValues:&swap forParameter:NSOpenGLContextParameterSwapInterval];
-        w->gl_ctx = ctx;
-        w->gl_lib = lib;
-        w->gl_active = true;
-        ok = true;
-    }
-    return ok;
-}
-
-void og_window_gl_destroy(OgWindow *w) {
-    if (!w) return;
-    @autoreleasepool {
-        if (w->gl_ctx) {
-            if ([NSOpenGLContext currentContext] == w->gl_ctx)
-                [NSOpenGLContext clearCurrentContext];
-            [w->gl_ctx clearDrawable];
-            OG_RELEASE(w->gl_ctx);
-            w->gl_ctx = nil;
-        }
-        if (w->gl_lib) {
-            og_lib_close(w->gl_lib);
-            w->gl_lib = NULL;
-        }
-        w->gl_active = false;
-    }
-}
-
-bool og_window_gl_make_current(OgWindow *w) {
-    if (!w || !w->gl_active || !w->gl_ctx) return false;
-    @autoreleasepool {
-        [w->gl_ctx makeCurrentContext];
+        [w->gl setView:w->view];
+        [w->gl makeCurrentContext];
+        GLint interval = 1;
+        [w->gl setValues:&interval forParameter:NSOpenGLContextParameterSwapInterval];
     }
     return true;
 }
 
+void og_window_gl_destroy(OgWindow *w) {
+    if (!w || !w->gl) return;
+    @autoreleasepool {
+        [NSOpenGLContext clearCurrentContext];
+        [w->gl clearDrawable];
+        OG_RELEASE(w->gl);
+        w->gl = nil;
+        [w->view setNeedsDisplay:YES];
+    }
+}
+
+bool og_window_gl_make_current(OgWindow *w) {
+    if (!w || !w->gl) return false;
+    [w->gl makeCurrentContext];
+    return true;
+}
+
 void og_window_gl_swap(OgWindow *w) {
-    if (!w || !w->gl_active || !w->gl_ctx) return;
-    @autoreleasepool {
-        [w->gl_ctx flushBuffer];
-    }
-}
-
-void og_window_gl_size(OgWindow *w, int *width, int *height) {
-    if (w && w->gl_active && w->gl_ctx) {
-        @autoreleasepool {
-            [w->gl_ctx update];
-        }
-    }
-    og_window_size(w, width, height);
-}
-
-void og_window_gl_swap_interval(OgWindow *w, int interval) {
-    if (!w || !w->gl_active || !w->gl_ctx) return;
-    @autoreleasepool {
-        int v = interval ? 1 : 0;
-        [w->gl_ctx setValues:&v forParameter:NSOpenGLContextParameterSwapInterval];
-    }
+    if (w) [w->gl flushBuffer];
 }
 
 void *og_window_gl_proc(OgWindow *w, const char *name) {
-    if (!w || !w->gl_lib || !name) return NULL;
-    return og_lib_sym(w->gl_lib, name);
+    return w && w->gl ? og_lib_sym(gl_library, name) : NULL;
 }
-
-#pragma clang diagnostic pop

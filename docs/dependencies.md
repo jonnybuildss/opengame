@@ -5,6 +5,7 @@
 | Monocypher 4.0.2 | Ed25519 signatures, X25519 key exchange, XChaCha20-Poly1305 authenticated encryption, BLAKE2b hashing, Argon2id password hashing | CC0 1.0 or BSD-2-Clause; used under CC0 1.0 |
 | Operating-system APIs | Windows, input, files, sockets, threads, audio, secure randomness | Provided by the operating system |
 | X11 | Linux window and input, loaded at runtime | MIT-style |
+| OpenGL 3.3 | Drawing with the graphics card, loaded at runtime. Without it, the game draws with the processor | Part of the operating system or of the driver of the graphics card |
 | ALSA | Linux audio, loaded at runtime | LGPL-2.1-or-later; dynamically loaded system library |
 | libcurl | Linux and macOS HTTPS updates, loaded at runtime | curl license; dynamically loaded system library |
 | CMake | Build system, not shipped with the game | BSD-3-Clause |

@@ -78,6 +78,7 @@ typedef ptrdiff_t GLintptr;
 
 #define GL_BYTE 0x1400u
 #define GL_UNSIGNED_BYTE 0x1401u
+#define GL_SHORT 0x1402u
 #define GL_UNSIGNED_SHORT 0x1403u
 #define GL_UNSIGNED_INT 0x1405u
 #define GL_FLOAT 0x1406u
@@ -113,6 +114,13 @@ typedef ptrdiff_t GLintptr;
 #define GL_MAX_ARRAY_TEXTURE_LAYERS 0x88FFu
 
 #define GL_CLIP_DISTANCE0 0x3000u
+#define GL_DEPTH_CLAMP 0x864Fu
+#define GL_UNIFORM_BUFFER 0x8A11u
+#define GL_INVALID_INDEX 0xFFFFFFFFu
+#define GL_TIME_ELAPSED 0x88BFu
+#define GL_ANY_SAMPLES_PASSED 0x8C2Fu
+#define GL_QUERY_RESULT 0x8866u
+#define GL_QUERY_RESULT_AVAILABLE 0x8867u
 
 #define GL_TEXTURE0 0x84C0u
 #define GL_TEXTURE1 0x84C1u
@@ -150,7 +158,8 @@ typedef ptrdiff_t GLintptr;
 
 #define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FEu
 #define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FFu
-#define GL_INVALID_ENUM 0x0500u
+#define GL_OUT_OF_MEMORY 0x0505u
+#define GL_CONTEXT_LOST 0x0507u
 
 #define OG_GL_FUNCS(F) \
     F(GLenum, glGetError, (void)) \
@@ -222,7 +231,8 @@ typedef ptrdiff_t GLintptr;
     F(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
     F(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     F(void, glTexImage3D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
-    F(void, glTexSubImage3D, (GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
+    F(void, glTexSubImage3D, \
+      (GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     F(void, glTexParameteri, (GLenum, GLenum, GLint)) \
     F(void, glTexParameterf, (GLenum, GLenum, GLfloat)) \
     F(void, glTexParameterfv, (GLenum, GLenum, const GLfloat *)) \
@@ -241,7 +251,16 @@ typedef ptrdiff_t GLintptr;
     F(void, glRenderbufferStorageMultisample, (GLenum, GLsizei, GLenum, GLsizei, GLsizei)) \
     F(void, glDrawArrays, (GLenum, GLint, GLsizei)) \
     F(void, glDrawArraysInstanced, (GLenum, GLint, GLsizei, GLsizei)) \
-    F(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *))
+    F(void, glFramebufferTextureLayer, (GLenum, GLenum, GLuint, GLint, GLint)) \
+    F(GLuint, glGetUniformBlockIndex, (GLuint, const GLchar *)) \
+    F(void, glUniformBlockBinding, (GLuint, GLuint, GLuint)) \
+    F(void, glBindBufferBase, (GLenum, GLuint, GLuint)) \
+    F(void, glGenQueries, (GLsizei, GLuint *)) \
+    F(void, glDeleteQueries, (GLsizei, const GLuint *)) \
+    F(void, glBeginQuery, (GLenum, GLuint)) \
+    F(void, glEndQuery, (GLenum)) \
+    F(void, glGetQueryObjectuiv, (GLuint, GLenum, GLuint *)) \
+    F(void, glGetQueryObjectui64v, (GLuint, GLenum, uint64_t *))
 
 typedef struct {
 #define OG_GL_FIELD(ret, name, params) ret (OG_GL_API *name) params;

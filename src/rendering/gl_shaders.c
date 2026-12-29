@@ -1,1363 +1,1269 @@
 #include "gl_internal.h"
+#include "og/city.h"
 
-static bool compile_stage(const OgGL *gl, GLuint sh, const char *const *parts, int count,
-                          const char *name, const char *stage) {
-    gl->glShaderSource(sh, count, (const GLchar *const *)parts, NULL);
-    gl->glCompileShader(sh);
+/* The programs that run on the graphics card. GLSL() turns their code into text. A string
+ * may have at most 4095 characters, so longer programs consist of several. */
+
+#define GLSL(...) #__VA_ARGS__ "\n"
+#define PARTS 8
+
+/* Numbers that the shaders share with the rest of the game. */
+static const struct { const char *name; int value; } numbers[] = {
+    {"LIGHTS", GL_LIGHTS}, {"CASCADES", GL_CASCADES}, {"LAMP_SHADOWS", GL_LAMP_SHADOWS}, {"LOADED", GL_LOADED},
+    {"ROOM", GL_LIGHT_ROOM}, {"LAMP", GL_LIGHT_LAMP}, {"HEAD", GL_LIGHT_HEAD}, {"TAIL", GL_LIGHT_TAIL},
+    {"SHOW_GROUND", GL_SHOW_GROUND}, {"SHOW_WINDOWS", GL_SHOW_WINDOWS}, {"SHOW_GLASS", GL_SHOW_GLASS},
+    {"SHOW_BEACON", GL_SHOW_BEACON},
+    {"DETAIL", CL_TRI_DETAIL}, {"EMISSIVE", CL_TRI_EMISSIVE}, {"NIGHT", CL_TRI_NIGHT}, {"SHOP", CL_TRI_SHOP},
+    {"GRASS", OG_MAT_GRASS}, {"SOIL", OG_MAT_SOIL}, {"STONE", OG_MAT_STONE}, {"SAND", OG_MAT_SAND},
+    {"LEAVES", OG_MAT_LEAVES}, {"SNOW", OG_MAT_SNOW}, {"ROAD", OG_MAT_ROAD}, {"FLOWER", OG_MAT_FLOWER},
+    {"ASPHALT", CL_ASPHALT}, {"SIDEWALK", CL_SIDEWALK}, {"CONCRETE", CL_CONCRETE}, {"DARK", CL_DARK},
+    {"GLASS_FIRST", CL_GLASS_BLUE}, {"GLASS_LAST", CL_GLASS_LIT}, {"SKIN_FIRST", CL_SKIN_LIGHT},
+    {"SKIN_LAST", CL_SKIN_DARK}, {"LAMP_LENS", CL_LAMP}, {"SIGNAL_RED", CL_SIGNAL_RED}, {"SILVER", CL_SILVER},
+    {"FLOOR", CL_FLOOR}, {"POOL", OG_MAT_WATER}, {"COUNTRY", OG_COUNTRY_SIZE}, {"BLOCK", OG_CITY_BLOCK},
+    {"CITY_EDGE", OG_CITY_EDGE}, {"ROAD_WIDTH", (int)OG_ROAD_HALF}
+};
+
+static const char SHARED[] = GLSL(
+    struct Light { vec4 place; vec4 color; vec4 cone; };
+    layout(std140) uniform Frame {
+        mat4 uView;
+        mat4 uInverse;
+        mat4 uMirror;
+        mat4 uCascade[CASCADES];
+        mat4 uLamp[LAMP_SHADOWS];
+        mat4 uAbove;
+        Light uLight[LIGHTS];
+        vec4 uCounts;
+        vec4 uTexel;
+        vec4 uCamera;
+        vec4 uEye;
+        vec4 uScreen;
+        vec4 uSun;
+        vec4 uMoon;
+        vec4 uLit;
+        vec4 uLitColor;
+        vec4 uSunColor;
+        vec4 uZenith;
+        vec4 uHorizon;
+        vec4 uAmbient;
+        vec4 uWeather;
+        vec4 uSky;
+        vec4 uMood;
+        vec4 uFog;
+        vec4 uDrift;
+        vec4 uCity;
+    };
+    uniform sampler2D uNoise;
+    uniform sampler2DArrayShadow uAboveMap;
+
+    float hash(vec2 p) {
+        vec3 q = fract(vec3(p.xyx) * 0.1031);
+        q += dot(q, q.yzx + 33.33);
+        return fract((q.x + q.y) * q.z);
+    }
+    float square(float v) { return v * v; }
+    float brightness(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+);
+
+/* The color of the sky without clouds and stars. Fog has the same color, so distant
+ * things disappear into the sky behind them. */
+static const char SKY_COLOR[] = GLSL(
+    vec3 skyColor(vec3 dir) {
+        float up = max(dir.y, 0.0);
+        vec3 color = mix(uHorizon.rgb, uZenith.rgb, min(pow(up, 0.55) * 1.08, 1.0));
+        float band = exp(-up * 5.0);
+        float toward = dot(dir, uSun.xyz);
+        float clear = uSun.w * (1.0 - 0.8 * uWeather.x);
+        color += uSunColor.rgb * band * pow(max(toward, 0.0), mix(10.0, 4.0, uSky.y)) * (0.06 + 0.4 * uSky.y) * clear;
+        color += uSunColor.rgb * pow(max(toward, 0.0), 60.0) * 0.12 * clear;
+        color = mix(color, vec3(0.42, 0.24, 0.30), 0.15 * uSky.y * band * max(-toward, 0.0) * clear);
+        color += vec3(0.020, 0.013, 0.007) * uSky.x * band * (0.5 + uWeather.x);
+        return color + vec3(0.08, 0.10, 0.17) * uSky.z;
+    }
+
+    vec3 deepWater() { return mix(vec3(0.010, 0.075, 0.105), vec3(0.002, 0.010, 0.018), uSky.x); }
+
+    vec3 fogged(vec3 color, vec3 rel) {
+        vec3 way = rel - uEye.xyz;
+        float far = length(way);
+        if (uMood.w > 0.5) return mix(color, deepWater(), 1.0 - exp(-far * 0.09));
+        float amount = 1.0 - exp(-far * uFog.y);
+        amount = max(amount, square(smoothstep(uFog.x * 0.45, uFog.x, far)));
+        return mix(color, skyColor(normalize(vec3(way.x, max(way.y, 0.0) + far * 0.004, way.z))), amount);
+    }
+);
+
+/* Whether something is above a place: x for this very place, y for everything around it. */
+static const char SHELTER[] = GLSL(
+    const vec2 around[8] = vec2[8](vec2(0.9, 0.2), vec2(-0.3, 1.1), vec2(-1.4, -0.4), vec2(0.5, -1.6),
+                                   vec2(2.1, 1.2), vec2(-1.5, 1.9), vec2(-2.0, -1.8), vec2(1.9, -1.9));
+    float openAbove(vec3 rel) {
+        vec3 at = (uAbove * vec4(rel, 1.0)).xyz * 0.5 + 0.5;
+        return texture(uAboveMap, vec4(at.xy, 0.0, at.z));
+    }
+    vec2 shelter(vec3 rel, vec3 face) {
+        if (uTexel.w < 0.5) return vec2(1.0);
+        vec2 edge = abs((uAbove * vec4(rel, 1.0)).xy);
+        float outside = smoothstep(0.88, 0.98, max(edge.x, edge.y));
+        if (outside >= 1.0) return vec2(1.0);
+        vec3 here = rel + face * 0.3 + vec3(0.0, 0.3, 0.0);
+        vec3 near = rel + vec3(face.x, 0.0, face.z) * 1.4 + vec3(0.0, 0.5, 0.0);
+        float direct = 0.0;
+        float wide = 0.0;
+        for (int i = 0; i < 4; i++) direct += openAbove(here + vec3(around[i].x, 0.0, around[i].y) * 0.14);
+        int count = uCounts.w > 1.5 ? 8 : 4;
+        for (int i = 0; i < count; i++) wide += openAbove(near + vec3(around[i].x, 0.0, around[i].y) * 1.3);
+        /* Below a whole building and not only below an awning, less light comes from the side. */
+        if (direct == 0.0) wide *= 0.4 + 0.6 * openAbove(rel + vec3(0.0, 3.2, 0.0));
+        return mix(vec2(direct * 0.25, wide / float(count)), vec2(1.0), outside);
+    }
+);
+
+/* A triangle that covers the whole picture. It needs no vertices. */
+static const char WHOLE[] = GLSL(
+    out vec2 vAt;
+    void main() {
+        vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+        vAt = p * 0.5 + 0.5;
+        gl_Position = vec4(p, 1.0, 1.0);
+    }
+);
+
+static const char CLOUDS[] = GLSL(
+    vec4 clouds(vec3 dir) {
+        if (dir.y < 0.01) return vec4(0.0);
+        float high = 1.0 / (dir.y + 0.13);
+        vec2 p = dir.xz * high * 0.17 + uDrift.xy;
+        float blur = max(0.0, log2(0.05 * high * high));
+        mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
+        vec2 q = p;
+        float sum = 0.0;
+        float ahead = 0.0;
+        float weight = 0.5;
+        for (int i = 0; i < 5; i++) {
+            sum += weight * textureLod(uNoise, q, blur + float(i)).g;
+            ahead += weight * textureLod(uNoise, q + uLit.xz * 0.03, blur + float(i)).g;
+            q = turn * q * 2.03 + vec2(0.17, 0.31);
+            weight *= 0.5;
+        }
+        float start = mix(0.60, 0.26, uWeather.x);
+        float thick = smoothstep(start, start + 0.24, sum);
+        float heavy = clamp(uSky.w + uWeather.y * 0.6 + uWeather.z * 0.3, 0.0, 1.0);
+        float bright = clamp((sum - ahead) * 5.0 + 0.55, 0.0, 1.0) * (1.0 - 0.45 * thick * heavy);
+        vec3 shade = mix(uHorizon.rgb * 0.55 + uZenith.rgb * 0.25, uHorizon.rgb * 0.42, heavy);
+        vec3 shine = uHorizon.rgb * 0.6 + uLitColor.rgb * 0.30 * (1.0 - 0.75 * heavy);
+        vec3 color = mix(shade, shine, bright);
+        color += uSunColor.rgb * pow(max(dot(dir, uSun.xyz), 0.0), 12.0) * (1.0 - thick * 0.8) * 0.5 * uSun.w;
+        color += vec3(0.20, 0.24, 0.40) * uSky.z * (1.2 - bright);
+        return vec4(color, thick * smoothstep(0.01, 0.17, dir.y) * mix(0.82, 1.0, uWeather.x));
+    }
+);
+
+static const char SKY_FRAGMENT[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    void main() {
+        vec4 away = uInverse * vec4(vAt * 2.0 - 1.0, 1.0, 1.0);
+        vec3 dir = normalize(away.xyz / away.w - uEye.xyz);
+        vec3 color = skyColor(dir);
+        float dark = smoothstep(0.35, 0.95, uSky.x) * smoothstep(0.0, 0.25, dir.y) * (1.0 - 0.9 * uWeather.x);
+        if (dark > 0.0) {
+            vec3 at = dir * 190.0;
+            vec3 cell = floor(at);
+            float id = hash(cell.xy + cell.z * 17.0);
+            vec3 spot = vec3(hash(cell.yz + 3.0), hash(cell.zx + 7.0), hash(cell.xy + 11.0)) * 0.6 + 0.2;
+            float size = length(at - cell - spot);
+            float twinkle = 0.75 + 0.25 * sin(uMood.x * (2.0 + id * 40.0) + id * 900.0);
+            float star = id > 0.93 ? (1.0 - smoothstep(0.0, 0.24, size)) * square((id - 0.93) / 0.07) : 0.0;
+            color += mix(vec3(0.7, 0.8, 1.0), vec3(1.0, 0.85, 0.65), fract(id * 91.0)) * star * twinkle * dark * 1.6;
+            float band = exp(-square(dot(dir, vec3(0.55, 0.58, -0.60)) * 4.0));
+            color += vec3(0.010, 0.012, 0.022) * band * textureLod(uNoise, dir.xz * 0.7, 1.0).g * dark;
+        }
+        float clear = 1.0 - 0.85 * uWeather.x;
+        float toward = dot(dir, uSun.xyz);
+        color += uSunColor.rgb * (smoothstep(0.99955, 0.99975, toward) * 14.0 + pow(max(toward, 0.0), 900.0) * 1.6) *
+                 uSun.w * clear;
+        float moon = dot(dir, uMoon.xyz);
+        if (moon > 0.99 && uMoon.w > 0.0) {
+            vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), uMoon.xyz));
+            vec2 at = vec2(dot(dir, right), dot(dir, cross(uMoon.xyz, right))) / 0.024;
+            float across = dot(at, at);
+            float disc = 1.0 - smoothstep(0.92, 1.0, across);
+            float marks = 0.55 + 0.6 * textureLod(uNoise, at * 0.23 + 0.5, 0.0).g;
+            float edge = sqrt(max(1.0 - across, 0.0));
+            color = mix(color, vec3(0.95, 0.97, 1.0) * marks * (0.6 + 0.4 * edge), disc * uMoon.w * clear);
+            color += vec3(0.05, 0.065, 0.10) * pow(moon, 700.0) * uMoon.w * clear;
+        }
+        vec4 cover = clouds(dir);
+        color = mix(color, cover.rgb, cover.a);
+        if (uMood.w > 0.5) color = deepWater() * (1.0 + 2.5 * max(dir.y, 0.0));
+        oColor = vec4(min(color, vec3(40.0)), 1.0);
+    }
+);
+
+/* Where a vertex of a mesh lies, moved by the wind. Shadows need the same places. */
+static const char PLACE[] = GLSL(
+    layout(location = 0) in vec4 aPlace;
+    layout(location = 1) in vec4 aNormal;
+    layout(location = 2) in uvec4 aKind;
+    uniform vec4 uPlace;
+    uniform vec2 uTurn;
+    vec3 turned(vec3 v) { return vec3(v.x * uTurn.y + v.z * uTurn.x, v.y, v.z * uTurn.y - v.x * uTurn.x); }
+    vec3 placed() {
+        vec3 rel = turned(aPlace.xyz / 64.0) + uPlace.xyz;
+        bool leaf = int(aKind.x) == LEAVES;
+        if ((leaf || (int(aKind.z) & DETAIL) != 0) && (int(aKind.z) & NIGHT) == 0) {
+            vec2 at = rel.xz + uCamera.xz;
+            float phase = at.x * 0.42951 + at.y * 0.36816;
+            float gust = sin(uMood.x * 1.9 + phase) * 0.65 + sin(uMood.x * 4.1 + phase * 2.0) * 0.35;
+            rel.xz += vec2(gust, 0.6 * cos(uMood.x * 1.5 + phase)) * aNormal.w * uMood.y * (leaf ? 0.10 : 0.08);
+        }
+        return rel;
+    }
+);
+
+static const char SHADOW_VERTEX[] = GLSL(
+    uniform mat4 uInto;
+    void main() { gl_Position = uInto * vec4(placed(), 1.0); }
+);
+
+static const char SHADOW_FRAGMENT[] = GLSL(
+    void main() {}
+);
+
+static const char WORLD_VERTEX[] = GLSL(
+    out vec3 vRel;
+    out vec3 vNormal;
+    out vec2 vAt;
+    out vec2 vWindow;
+    flat out ivec4 vKind;
+    flat out float vRandom;
+    void main() {
+        vec3 rel = placed();
+        vec3 local = aPlace.xyz / 64.0;
+        int axis = int(aPlace.w);
+        int material = int(aKind.x);
+        float scale = material == GRASS || material == SOIL || material == SAND || material == SNOW ? 0.1875 :
+                      material == ASPHALT || material == ROAD || material == SIDEWALK || material == CONCRETE ?
+                      0.25 : 0.5;
+        vRel = rel;
+        vNormal = turned(aNormal.xyz);
+        vAt = (axis == 1 ? local.xz : axis == 0 ? local.zy : local.xy) * scale;
+        vWindow = vec2(float(int(aKind.w) & 1), float(int(aKind.w) >> 1 & 1));
+        vKind = ivec4(material, int(aKind.y), int(aKind.z), axis);
+        vRandom = aNormal.w;
+        gl_ClipDistance[0] = uEye.w > 0.5 ? rel.y + uCamera.y + 0.06 : 1.0;
+        gl_Position = uView * vec4(rel, 1.0);
+    }
+);
+
+static const char SURFACE[] = GLSL(
+    in vec3 vRel;
+    in vec3 vNormal;
+    in vec2 vAt;
+    in vec2 vWindow;
+    flat in ivec4 vKind;
+    flat in float vRandom;
+    out vec4 oColor;
+    uniform vec4 uPlace;
+    uniform vec2 uTurn;
+    uniform sampler2DArray uAlbedo;
+    uniform sampler2DArray uSurface;
+    uniform sampler2DArrayShadow uShadows;
+    uniform sampler2DArrayShadow uLamps;
+
+    float shadowIn(int layer, vec3 at) {
+        float size = 1.0 / float(textureSize(uShadows, 0).x);
+        int side = int(uCounts.w);
+        float sum = 0.0;
+        for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) {
+            vec2 move = (vec2(float(x), float(y)) - 0.5 * float(side - 1)) * size;
+            sum += texture(uShadows, vec4(at.xy + move, float(layer), at.z));
+        }
+        return sum / float(side * side);
+    }
+    /* How much light of the sun or the moon arrives. Near places have finer shadows. */
+    float sunlight(vec3 rel, vec3 face) {
+        int count = int(uCounts.y);
+        float slope = 1.0 - max(dot(face, uLit.xyz), 0.0);
+        for (int i = 0; i < count; i++) {
+            vec3 from = rel + face * uTexel[i] * (0.6 + 1.8 * slope);
+            vec3 at = (uCascade[i] * vec4(from, 1.0)).xyz;
+            float edge = max(abs(at.x), abs(at.y));
+            if (edge > 0.97) continue;
+            float light = shadowIn(i, at * 0.5 + 0.5);
+            float leave = smoothstep(0.82, 0.97, edge);
+            if (leave <= 0.0) return light;
+            if (i + 1 == count) return mix(light, 1.0, leave);
+            from = rel + face * uTexel[i + 1] * (0.6 + 1.8 * slope);
+            return mix(light, shadowIn(i + 1, (uCascade[i + 1] * vec4(from, 1.0)).xyz * 0.5 + 0.5), leave);
+        }
+        return 1.0;
+    }
+    float lamplight(int i, vec3 rel) {
+        vec4 at = uLamp[i] * vec4(rel, 1.0);
+        if (at.w < 0.05) return 1.0;
+        vec3 p = at.xyz / at.w * 0.5 + 0.5;
+        if (abs(p.x - 0.5) > 0.49 || abs(p.y - 0.5) > 0.49) return 1.0;
+        float size = 0.75 / float(textureSize(uLamps, 0).x);
+        float sum = 0.0;
+        for (int k = 0; k < 4; k++)
+            sum += texture(uLamps, vec4(p.xy + vec2(k & 1, k >> 1) * 2.0 * size - size, float(i), p.z - 0.0006));
+        return sum * 0.25;
+    }
+    /* Light from one direction that a surface sends to the eye. */
+    vec3 reflected(vec3 n, vec3 v, vec3 l, vec3 albedo, vec3 mirror, float rough) {
+        float nl = dot(n, l);
+        if (nl <= 0.0) return vec3(0.0);
+        vec3 h = normalize(v + l);
+        float nv = max(dot(n, v), 0.03);
+        float nh = max(dot(n, h), 0.0);
+        float a = max(rough * rough, 0.02);
+        float a2 = a * a;
+        float d = nh * nh * (a2 - 1.0) + 1.0;
+        float k = square(rough + 1.0) * 0.125;
+        float g = 0.25 / ((nv * (1.0 - k) + k) * (nl * (1.0 - k) + k));
+        vec3 f = mirror + (1.0 - mirror) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
+        return (albedo * (1.0 - f) + min(f * (a2 / (d * d) * g), vec3(24.0))) * nl;
+    }
+);
+
+static const char WORLD_ROOM[] = GLSL(
+    /* Rings that raindrops leave on water. */
+    vec2 rings(vec2 at, float amount) {
+        vec2 cell = floor(at);
+        vec2 from = fract(at) - 0.5;
+        float age = fract(uMood.x * 1.3 + hash(cell + 40.0));
+        float far = length(from) - age * 0.46;
+        return from * sin(far * 60.0) * exp(-abs(far) * 26.0) * (1.0 - age) * amount;
+    }
+
+    /* What can be seen through a window: a box with a lamp, furniture and curtains. */
+    vec3 room(vec2 at, vec3 ray, float random, bool shop) {
+        float depth = shop ? 1.8 : 1.2 + 0.8 * fract(random * 7.7);
+        ray.xy += vec2(lessThan(abs(ray.xy), vec2(1e-3))) * 1e-3;
+        vec3 side = vec3(ray.x > 0.0 ? 1.0 : 0.0, ray.y > 0.0 ? 1.0 : 0.0, depth);
+        vec3 way = (side - vec3(at, 0.0)) / ray;
+        float near = min(way.x, min(way.y, way.z));
+        vec3 p = vec3(at, 0.0) + ray * near;
+        vec3 wall = mix(vec3(0.62, 0.45, 0.30), vec3(0.55, 0.57, 0.52), fract(random * 3.3));
+        if (near == way.y) wall = ray.y > 0.0 ? vec3(0.75) : vec3(0.20, 0.12, 0.07);
+        vec3 lamp = p - vec3(0.5, 0.96, depth * 0.5);
+        float light = 0.25 + 0.95 / (1.0 + 4.0 * dot(lamp, lamp));
+        if (near != way.y && shop) {
+            /* Shelves full of goods, which become one color far away. */
+            vec2 place = vec2((near == way.z ? p.x : p.z + 3.0) * 12.0, p.y * 7.0);
+            vec2 item = fract(place);
+            float kind = hash(floor(place * vec2(0.34, 1.0)) + floor(random * 50.0));
+            vec3 goods = vec3(0.25, 0.20, 0.15) + vec3(0.12, 0.08, 0.06) * cos(6.283 * (kind + vec3(0.0, 0.25, 0.55)));
+            float tall = 0.60 + 0.35 * hash(floor(place) + 7.0);
+            if (item.x < 0.12 || item.y < 0.14 || item.y > tall) goods = vec3(0.10, 0.075, 0.055);
+            float blur = smoothstep(0.1, 0.7, max(fwidth(at.x) * 12.0, fwidth(at.y) * 7.0));
+            wall = p.y > 0.80 ? vec3(0.42, 0.39, 0.34) : mix(goods, vec3(0.19, 0.15, 0.11), blur);
+        } else if (near == way.z) {
+            float column = floor(p.x * 5.0);
+            float top = 0.18 + 0.32 * hash(vec2(column, random * 91.0));
+            if (p.y < top) wall *= 0.25 + 0.25 * hash(vec2(column + 9.0, random * 57.0));
+        }
+        float cloth = 0.10 + 0.22 * fract(random * 5.1);
+        float fold = min(at.x, 1.0 - at.x);
+        vec3 color = wall * light;
+        if (!shop && fract(random * 13.1) > 0.35 && fold < cloth)
+            color = mix(vec3(0.42, 0.30, 0.22), vec3(0.45, 0.42, 0.36), fract(random * 17.0)) *
+                    (0.32 + 0.12 * sin(at.x * 90.0));
+        vec3 warm = mix(vec3(1.0, 0.68, 0.36), vec3(1.0, 0.86, 0.66), fract(random * 11.0));
+        if (shop) warm = vec3(1.0, 0.90, 0.76);
+        else if (fract(random * 23.0) > 0.92)
+            warm = vec3(0.45, 0.65, 1.0) * (0.8 + 0.2 * sin(uMood.x * 6.0 + random * 40.0));
+        return color * warm;
+    }
+
+    /* The surroundings as they appear in shiny things. */
+    vec3 surroundings(vec3 dir, float rough, float open) {
+        vec3 color = skyColor(normalize(vec3(dir.x, max(dir.y, 0.02), dir.z)));
+        vec3 dull = uAmbient.rgb;
+        color = mix(color, dull, rough * 0.8);
+        vec3 ground = dull * 0.32;
+        color = mix(color, ground, (1.0 - smoothstep(-0.10 - 0.3 * rough, 0.06, dir.y)));
+        return mix(vec3(0.16, 0.13, 0.10), color, open);
+    }
+);
+
+static const char WORLD_MATERIAL[] = GLSL(
+    struct Look { vec3 albedo; vec3 mirror; vec3 n; float rough; float puddle; float coat; };
+
+    Look look(vec3 world, vec3 face, float far, float outside, bool glass) {
+        Look s;
+        int material = vKind.x;
+        vec4 skin = texture(uAlbedo, vec3(vAt, float(material)));
+        vec4 form = texture(uSurface, vec3(vAt, float(material)));
+        s.albedo = pow(skin.rgb, vec3(2.2));
+        float large = texture(uNoise, world.xz / 64.0).g;
+        if (material == FLOWER) {
+            int kind = clamp((vKind.y - 32) / 56, 0, 3);
+            vec3 petals = kind == 0 ? vec3(0.89, 0.63, 0.12) : kind == 1 ? vec3(0.81, 0.27, 0.19) :
+                          kind == 2 ? vec3(0.87, 0.79, 0.64) : vec3(0.49, 0.32, 0.68);
+            s.albedo = petals * (0.8 + 0.4 * skin.a);
+        } else s.albedo *= clamp(float(vKind.y) / 128.0, 0.45, 1.5);
+        if (material == LEAVES) s.albedo = mix(vec3(brightness(s.albedo)), s.albedo, 0.86);
+        /* Close to the eye, one more and much finer pattern. */
+        if (far < 40.0 && !glass) {
+            float fine = texture(uNoise, vAt * 3.0).a;
+            float strength = material <= SIDEWALK || material == CONCRETE ? 0.45 : 0.2;
+            if (material == GRASS) {
+                fine = 0.5 * texture(uNoise, vAt * vec2(2.2, 0.7)).a + 0.5 * texture(uNoise, vAt.yx * vec2(2.3, 0.6)).a;
+                strength = 1.7;
+            }
+            s.albedo *= 1.0 + (fine - 0.5) * strength * (1.0 - far / 40.0);
+        }
+        bool nature = material == GRASS || material == SOIL || material == SAND || material == SNOW ||
+                      material == LEAVES || material == STONE;
+        s.albedo *= 1.0 + (large - 0.5) * (nature ? 0.34 : 0.24);
+        s.rough = form.b;
+        float metal = form.a;
+        bool car = uPlace.w > 0.5;
+        s.coat = 0.0;
+        if (car && !glass && material != DARK && (vKind.z & EMISSIVE) == 0) {
+            s.coat = 1.0;
+            s.rough = 0.34;
+            metal = material == SILVER ? 0.85 : 0.35;
+        }
+        /* The slope of the pattern, along the directions of the texture. */
+        vec3 across = vKind.w == 0 ? vec3(uTurn.x, 0.0, uTurn.y) : vec3(uTurn.y, 0.0, -uTurn.x);
+        vec3 along = vKind.w == 1 ? vec3(uTurn.x, 0.0, uTurn.y) : vec3(0.0, 1.0, 0.0);
+        bool road = material == ASPHALT || material == ROAD;
+        float relief = car ? 0.06 : glass ? 0.05 : material == FLOOR ? 0.08 :
+                       road || material >= SKIN_FIRST && material <= SKIN_LAST ? 0.12 : 0.30;
+        vec2 bump = (form.rg * 2.0 - 1.0) * relief;
+        s.n = normalize(face + across * bump.x + along * bump.y);
+        if (material == POOL) {
+            /* The basin of a fountain. Lakes and the sea have their own program. */
+            vec4 a = texture(uNoise, world.xz * 0.21875 + uMood.x * vec2(0.05, 0.02));
+            vec4 b = texture(uNoise, world.zx * 0.28125 - uMood.x * vec2(0.03, 0.04));
+            s.n = normalize(face + vec3(a.g + b.b - 1.0, 0.0, a.b + b.g - 1.0) * 0.18);
+            s.albedo *= 0.5;
+            s.rough = 0.05;
+        }
+        s.puddle = 0.0;
+        bool shines = (vKind.z & EMISSIVE) != 0;
+        if (!glass && !shines && !car) {
+            float wet = uWeather.w * outside * smoothstep(-0.2, 0.5, face.y);
+            bool paved = road || material == SIDEWALK || material == CONCRETE || material == STONE;
+            if (wet > 0.0) {
+                if (paved && face.y > 0.8) {
+                    float low = texture(uNoise, world.xz * 0.0546875).b * 0.6 +
+                                texture(uNoise, world.xz * 0.171875).g * 0.4;
+                    float limit = mix(0.12, 0.44, uWeather.w);
+                    s.puddle = (1.0 - smoothstep(limit - 0.03, limit + 0.06, low)) * wet;
+                }
+                s.albedo *= mix(1.0, paved ? 0.52 : 0.72, wet);
+                s.rough = mix(s.rough, paved ? 0.30 : 0.55, wet * 0.8);
+            }
+            float white = uWeather.z * outside * smoothstep(0.35, 0.80, s.n.y);
+            white *= smoothstep(0.0, 0.35, uWeather.z * 1.25 - (1.0 - large) * 0.5);
+            if (road) white *= 0.35 + 0.5 * smoothstep(0.42, 0.62, large);
+            if (white > 0.0) {
+                s.albedo = mix(s.albedo, vec3(0.74, 0.79, 0.87), white);
+                s.rough = mix(s.rough, 0.6, white);
+                s.n = normalize(mix(s.n, face, 0.6 * white));
+                metal *= 1.0 - white;
+            }
+            if (s.puddle > 0.0) {
+                s.rough = mix(s.rough, 0.04, s.puddle);
+                s.n = normalize(mix(s.n, vec3(0.0, 1.0, 0.0), s.puddle * 0.95));
+                if (uWeather.y > 0.05 && far < 50.0) {
+                    vec2 ring = rings(world.xz * 2.0, uWeather.y * s.puddle * (1.0 - smoothstep(25.0, 50.0, far)));
+                    s.n = normalize(s.n + vec3(ring.x, 0.0, ring.y) * 0.5);
+                }
+            }
+        }
+        if (glass) {
+            s.rough = 0.05;
+            metal = 0.0;
+            if ((vKind.z & NIGHT) != 0) s.albedo *= 0.12; /* what is behind it counts */
+        }
+        s.mirror = mix(vec3(glass ? 0.10 : 0.04), s.albedo, metal);
+        s.albedo *= 1.0 - metal;
+        return s;
+    }
+);
+
+/* The main program of a surface consists of the next two strings. */
+static const char WORLD_LIGHT[] = GLSL(
+    uniform sampler2D uSceneMap;
+    void main() {
+        int material = vKind.x;
+        int flags = vKind.z;
+        vec3 way = vRel - uEye.xyz;
+        float far = length(way);
+        bool preview = uPlace.w < -0.01;
+        if ((flags & DETAIL) != 0 && !preview &&
+            far > uFog.z * (0.7 + 0.3 * hash(gl_FragCoord.xy))) discard;
+        vec3 v = -way / max(far, 1e-3);
+        vec3 face = normalize(vNormal);
+        vec3 world = vRel + uCamera.xyz;
+        bool glass = material >= GLASS_FIRST && material <= GLASS_LAST;
+        bool car = uPlace.w > 0.5;
+        float night = uSky.x;
+        vec2 open = shelter(vRel, face);
+        if (car) open = max(open, vec2(0.8));
+        Look s = look(world, face, far, open.x, glass);
+        vec3 n = s.n;
+
+        float shade = uLit.w > 0.0 ? sunlight(vRel, face) : 0.0;
+        if (uWeather.x > 0.1 && shade > 0.0) {
+            float over = texture(uNoise, world.xz / 256.0 + uDrift.xy * 0.5).g;
+            shade *= 1.0 - 0.45 * uWeather.x * smoothstep(0.40, 0.66, over);
+        }
+        vec3 sun = uLitColor.rgb * shade;
+        vec3 color = reflected(n, v, uLit.xyz, s.albedo, s.mirror, s.rough) * sun;
+        if (s.coat > 0.0) color += reflected(face, v, uLit.xyz, vec3(0.0), vec3(0.05), 0.12) * sun;
+        if (s.puddle > 0.0) color += reflected(n, v, uLit.xyz, vec3(0.0), vec3(0.03), 0.06) * sun * s.puddle;
+        if (material == LEAVES || material == GRASS || material == FLOWER)
+            color += s.albedo * sun * (0.10 + 0.55 * pow(max(-dot(v, uLit.xyz), 0.0), 3.0)) *
+                     max(0.35 - 0.65 * dot(n, uLit.xyz), 0.0);
+
+        int count = int(uCounts.x);
+        int shaded = int(uCounts.z);
+        for (int i = 0; i < count; i++) {
+            vec3 to = uLight[i].place.xyz - vRel;
+            float reach = uLight[i].place.w;
+            float d2 = dot(to, to);
+            if (d2 >= reach * reach) continue;
+            float d = sqrt(d2);
+            vec3 l = to / max(d, 1e-3);
+            int kind = int(uLight[i].color.w);
+            float fall = square(1.0 - square(d2 / (reach * reach))) / (1.0 + d2 * (kind == HEAD ? 0.02 : 0.09));
+            if (kind == ROOM) fall *= 1.0 - open.y * (1.0 - night);
+            else {
+                float edge = uLight[i].cone.w;
+                if (kind != TAIL)
+                    fall *= smoothstep(edge, edge + (kind == HEAD ? 0.14 : 0.35), -dot(l, uLight[i].cone.xyz));
+                else fall *= 0.35 + 0.65 * max(-dot(l, uLight[i].cone.xyz), 0.0);
+            }
+            if (fall <= 0.002) continue;
+            if (i < shaded) fall *= lamplight(i, vRel + face * 0.05);
+            color += reflected(n, v, l, s.albedo, s.mirror, max(s.rough, 0.08)) * uLight[i].color.rgb * fall;
+            if (s.coat + s.puddle > 0.0)
+                color += reflected(s.coat > 0.0 ? face : n, v, l, vec3(0.0), vec3(0.04), 0.1) *
+                         uLight[i].color.rgb * fall;
+        }
+
+);
+
+static const char WORLD_FINISH[] = GLSL(
+        /* Light from everywhere: from the sky, or from the walls of a room. */
+        vec3 below = uAmbient.rgb * 0.45;
+        vec3 sky = mix(below, uAmbient.rgb, n.y * 0.5 + 0.5);
+        vec3 inside = vec3(0.080, 0.070, 0.056) + vec3(0.10, 0.10, 0.105) * brightness(uAmbient.rgb);
+        vec3 ambient = mix(inside, sky, open.y);
+        color += s.albedo * ambient;
+
+        float facing = max(dot(n, v), 0.0);
+        vec3 seen = surroundings(reflect(-v, n), s.rough, max(open.y, glass ? 0.85 : 0.0));
+        vec3 gloss = s.mirror + (max(vec3(1.0 - s.rough), s.mirror) - s.mirror) * pow(1.0 - facing, 5.0);
+        if (glass) {
+            vec3 inner = s.albedo * ambient * 0.35;
+            if ((flags & NIGHT) != 0) {
+                vec3 up = vec3(0.0, 1.0, 0.0);
+                vec3 right = normalize(cross(face, up));
+                /* The corners count along the axes of the mesh, whichever side is seen. */
+                vec3 axis = vKind.w == 0 ? vec3(uTurn.x, 0.0, uTurn.y) : vec3(uTurn.y, 0.0, -uTurn.x);
+                float side = dot(right, axis) > 0.0 ? 1.0 : -1.0;
+                vec3 ray = vec3(-dot(v, right) * side, -v.y, max(dot(v, face), 0.12));
+                bool shop = (flags & SHOP) != 0;
+                float on = smoothstep(0.10 + 0.35 * fract(vRandom * 31.0), 0.30 + 0.45 * fract(vRandom * 31.0), night);
+                if (shop) on = max(on, 0.45);
+                vec3 lamps = vec3(0.10) * uAmbient.rgb + vec3(1.9) * on;
+                vec2 frame = min(vWindow, 1.0 - vWindow);
+                inner = room(vWindow, ray, vRandom, shop) * lamps * smoothstep(0.0, 0.025, min(frame.x, frame.y));
+            }
+            color = color * 0.6 + mix(inner, seen, gloss);
+        } else {
+            color += seen * gloss * mix(0.35, 1.0, open.y);
+            if (s.coat > 0.0)
+                color += surroundings(reflect(-v, face), 0.05, open.y) *
+                         (0.04 + 0.6 * pow(1.0 - max(dot(face, v), 0.0), 5.0));
+            if (s.puddle > 0.0)
+                color = mix(color, surroundings(reflect(-v, n), 0.03, open.y),
+                            s.puddle * (0.03 + 0.97 * pow(1.0 - facing, 5.0)));
+        }
+
+        if ((flags & EMISSIVE) != 0) {
+            vec3 lens = pow(texture(uAlbedo, vec3(vAt, float(material))).rgb, vec3(2.2));
+            float power = 3.2;
+            if (material == LAMP_LENS)
+                power = mix(car ? 1.6 : 0.8, 6.0, max(smoothstep(0.08, 0.4, night), 1.0 - open.y));
+            else if (car) power = mix(0.9, 3.0, night);
+            color = lens * power;
+        }
+        float depth = -(vRel.y + uCamera.y);
+        if (depth > 0.0) {
+            vec2 at = world.xz * 0.15625;
+            float a = texture(uNoise, at + vec2(uMood.x * 0.03, 0.0)).b;
+            float b = texture(uNoise, at * 1.4 - vec2(0.0, uMood.x * 0.026)).b;
+            color += s.albedo * sun * pow(clamp(1.0 - abs(a - b) * 2.6, 0.0, 1.0), 4.0) * 1.2 * exp(-depth * 0.35);
+        }
+        if (preview) color += s.albedo * 0.22 * night;
+        color = min(fogged(color, vRel), vec3(40.0));
+        if (preview) color = mix(texture(uSceneMap, gl_FragCoord.xy * uScreen.xy).rgb, color, -uPlace.w);
+        oColor = vec4(color, 1.0);
+    }
+);
+
+static const char LANDSCAPE_VERTEX[] = GLSL(
+    layout(location = 0) in vec4 aPlace;
+    layout(location = 1) in vec4 aNormal;
+    layout(location = 2) in uvec4 aKind;
+    uniform vec4 uPlace;
+    uniform sampler2D uLoadedMap;
+    /* Everything that a loaded chunk shows in more detail is moved out of the picture. */
+    bool replaced() {
+        if (aKind.w == 0u) return false;
+        ivec2 at = ivec2(uScreen.zw) + ivec2(int(aKind.y), int(aKind.w)) - 128;
+        if (at.x < 0 || at.y < 0 || at.x >= LOADED || at.y >= LOADED) return false;
+        return texelFetch(uLoadedMap, at, 0).r > 0.5;
+    }
+);
+
+static const char LANDSCAPE_MAIN[] = GLSL(
+    out vec3 vRel;
+    out vec3 vNormal;
+    out float vAcross;
+    flat out ivec2 vKind;
+    flat out float vRandom;
+    void main() {
+        vRel = aPlace.xyz / 16.0 + uPlace.xyz;
+        vNormal = aNormal.xyz;
+        vAcross = aPlace.w / 64.0;
+        vKind = ivec2(int(aKind.x), int(aKind.z));
+        vRandom = aNormal.w;
+        gl_ClipDistance[0] = uEye.w > 0.5 ? vRel.y + uCamera.y + 0.06 : 1.0;
+        gl_Position = replaced() ? vec4(0.0, 0.0, 2.0, 1.0) : uView * vec4(vRel, 1.0);
+    }
+);
+
+static const char LANDSCAPE_FRAGMENT[] = GLSL(
+    in vec3 vRel;
+    in vec3 vNormal;
+    in float vAcross;
+    flat in ivec2 vKind;
+    flat in float vRandom;
+    out vec4 oColor;
+    uniform sampler2DArray uAlbedo;
+    /* The smallest version of a texture is the average color of its material. */
+    vec3 average(int material) {
+        return pow(textureLod(uAlbedo, vec3(0.5, 0.5, float(material)), 9.0).rgb, vec3(2.2));
+    }
+    void main() {
+        vec3 n = normalize(vNormal);
+        vec3 world = vRel + uCamera.xyz;
+        vec3 way = vRel - uEye.xyz;
+        vec3 v = -normalize(way);
+        vec3 albedo = average(vKind.x);
+        float large = texture(uNoise, world.xz / 64.0).g;
+        float wide = texture(uNoise, world.xz / 512.0).g;
+        float open = 1.0;
+        float shine = 0.0;
+        vec3 glow = vec3(0.0);
+        float height = world.y - 8.0;
+        if (vKind.y == SHOW_GROUND) {
+            /* Streets, which are the same in every country. */
+            vec2 place = mod(vRel.xz + uCity.xy + 0.5 * COUNTRY, vec2(COUNTRY)) - 0.5 * COUNTRY;
+            vec2 street = abs(mod(place + 0.5 * BLOCK, vec2(BLOCK)) - 0.5 * BLOCK);
+            float soft = max(fwidth(vRel.x), fwidth(vRel.z)) + 0.01;
+            bool city = max(abs(place.x), abs(place.y)) < CITY_EDGE;
+            float paved = city ? min(street.x, street.y) - ROAD_WIDTH : min(abs(place.x), abs(place.y)) - 4.0;
+            paved = 1.0 - smoothstep(-soft, soft, paved);
+            if (!city && vKind.x == SIDEWALK) albedo = average(GRASS);
+            /* The flatter one looks over the land, the more of it is hidden behind trees. */
+            float trees = vKind.x == GRASS ? 0.21 : vKind.x == SNOW ? 0.05 : 0.0;
+            /* Turned by angles at which the pattern still repeats after 1024 m. */
+            trees *= texture(uNoise, vec2(world.x + 2.0 * world.z, 2.0 * world.x - world.z) / 64.0).r +
+                     texture(uNoise, vec2(3.0 * world.x + world.z, 3.0 * world.z - world.x) / 256.0).g;
+            trees = (1.0 - exp(-trees * (0.6 + 1.0 / max(v.y, 0.01)))) * (city ? 0.2 : 1.0);
+            albedo *= (0.83 + 0.34 * large) * (0.85 + 0.3 * wide);
+            albedo = mix(albedo, average(LEAVES) * 0.8, trees);
+            albedo = mix(albedo, average(ASPHALT), paved);
+            n = normalize(n + vec3(large - 0.5, 0.0, wide - 0.5) * 0.5);
+            if (vKind.x == SNOW || uWeather.z > 0.0)
+                albedo = mix(albedo, vec3(0.74, 0.79, 0.87), uWeather.z * smoothstep(0.5, 0.85, n.y));
+            albedo *= 1.0 - 0.35 * uWeather.w;
+        } else if (vKind.y == SHOW_WINDOWS || vKind.y == SHOW_GLASS) {
+            vec2 at = vec2(vAcross / 3.1, (height - 4.2) / 3.2);
+            vec2 cell = floor(at);
+            vec2 in01 = fract(at);
+            vec2 soft = fwidth(at) + 0.02;
+            vec2 side = smoothstep(vec2(0.17, 0.22) - soft, vec2(0.17, 0.22) + soft, in01) *
+                        (1.0 - smoothstep(vec2(0.83, 0.80) - soft, vec2(0.83, 0.80) + soft, in01));
+            float window = side.x * side.y;
+            float pane = window;
+            if (vKind.y == SHOW_GLASS) window = max(window, 0.75);
+            if (height < 4.2) window = vKind.y == SHOW_GLASS ? 0.0 : 0.5;
+            window *= (1.0 - smoothstep(0.5, 1.4, max(soft.x, soft.y))) * 0.6 + 0.4;
+            float id = hash(cell + vRandom * 97.0 + floor(vNormal.xz * 2.0) * 31.0);
+            albedo = mix(albedo, albedo * 0.18, window * (vKind.y == SHOW_GLASS ? 0.5 : 1.0));
+            shine = window;
+            /* Windows smaller than a pixel show the average of all, or they would flicker. */
+            float tiny = smoothstep(0.35, 1.0, max(soft.x, soft.y));
+            float on = mix(step(0.62, hash(cell + id * 50.0)), 0.38, tiny);
+            on *= smoothstep(0.10 + 0.35 * id, 0.30 + 0.45 * id, uSky.x);
+            glow = mix(vec3(1.0, 0.55, 0.22), vec3(1.0, 0.74, 0.46), fract(id * 13.0)) * 0.42;
+            glow *= on * min(window, pane + 0.1);
+        } else if (vKind.y == SHOW_BEACON) {
+            float blink = 0.25 + 0.75 * step(0.5, fract(uMood.x * 0.5));
+            glow = vec3(4.0, 0.15, 0.10) * smoothstep(0.1, 0.4, uSky.x) * blink;
+        }
+        float light = max(dot(n, uLit.xyz), 0.0);
+        vec3 color = albedo * (uLitColor.rgb * light * (1.0 - 0.35 * uWeather.x) +
+                               uAmbient.rgb * mix(0.45, 1.0, n.y * 0.5 + 0.5));
+        if (shine > 0.0) {
+            vec3 back = reflect(-v, n);
+            vec3 seen = mix(skyColor(normalize(vec3(back.x, max(back.y, 0.02), back.z))), uAmbient.rgb * 0.32,
+                            (1.0 - smoothstep(-0.1, 0.06, back.y)));
+            color = mix(color, seen, shine * (0.10 + 0.9 * pow(1.0 - max(dot(n, v), 0.0), 5.0)));
+        }
+        oColor = vec4(fogged(color + glow, vRel), 1.0);
+    }
+);
+
+static const char WATER_MAIN[] = GLSL(
+    uniform vec2 uTurn; /* 1 for the distant sea, whose units are uPlace.w */
+    out vec3 vRel;
+    void main() {
+        vRel = aPlace.xyz / uPlace.w + uPlace.xyz;
+        gl_Position = uTurn.x > 0.5 && replaced() ? vec4(0.0, 0.0, 2.0, 1.0) : uView * vec4(vRel, 1.0);
+    }
+);
+
+static const char WATER_FRAGMENT[] = GLSL(
+    in vec3 vRel;
+    out vec4 oColor;
+    uniform sampler2D uMirrorMap;
+    uniform sampler2D uSceneMap;
+    uniform sampler2D uDepthMap;
+    uniform float uA; /* 1 if there is a mirrored picture */
+    uniform float uB; /* 1 if the picture without water is known */
+    vec2 rings(vec2 at) {
+        vec2 cell = floor(at);
+        vec2 from = fract(at) - 0.5;
+        float age = fract(uMood.x * 1.3 + hash(cell + 40.0));
+        float far = length(from) - age * 0.46;
+        return from * sin(far * 60.0) * exp(-abs(far) * 26.0) * (1.0 - age);
+    }
+    float waves(vec2 at) {
+        float t = uMood.x;
+        return texture(uNoise, at * 0.0546875 + vec2(t * 0.012, t * 0.007)).g * 0.55 +
+               texture(uNoise, at * 0.140625 - vec2(t * 0.015, t * 0.023)).g * 0.30 +
+               texture(uNoise, at * 0.390625 + vec2(t * 0.030, -t * 0.020)).r * 0.15;
+    }
+    void main() {
+        float far = length(vRel);
+        vec3 v = -vRel / far;
+        vec2 at = vRel.xz + uCamera.xz;
+        float rise = 1.6 + 1.4 * uMood.y;
+        float h = waves(at);
+        vec3 n = normalize(vec3((h - waves(at + vec2(0.22, 0.0))) * rise, 1.0,
+                                (h - waves(at + vec2(0.0, 0.22))) * rise));
+        n = normalize(mix(n, vec3(0.0, 1.0, 0.0), smoothstep(60.0, 500.0, far) * 0.85));
+        if (uWeather.y > 0.05 && far < 60.0) {
+            vec2 ring = rings(at * 1.5) * uWeather.y * (1.0 - smoothstep(30.0, 60.0, far));
+            n = normalize(n + vec3(ring.x, 0.0, ring.y) * 0.6);
+        }
+        vec2 screen = gl_FragCoord.xy * uScreen.xy;
+        if (v.y < 0.0) {
+            /* From below, the surface shows the sky above only where it is steep enough. */
+            float through = smoothstep(0.55, 0.80, -v.y + (h - 0.5) * 0.4);
+            vec3 color = mix(deepWater() * 1.8, skyColor(vec3(0.0, 1.0, 0.0)) * 0.6, through);
+            oColor = vec4(fogged(color, vRel), 0.92);
+            return;
+        }
+        float depth = 6.0;
+        vec3 under = deepWater();
+        if (uB > 0.5) {
+            vec4 back = uInverse * vec4(screen * 2.0 - 1.0, texture(uDepthMap, screen).r * 2.0 - 1.0, 1.0);
+            depth = max(length(back.xyz / back.w) - far, 0.0);
+            vec2 bent = clamp(screen + n.xz * min(depth * 0.02, 0.03), vec2(0.002), vec2(0.998));
+            vec4 other = uInverse * vec4(bent * 2.0 - 1.0, texture(uDepthMap, bent).r * 2.0 - 1.0, 1.0);
+            float bentDepth = length(other.xyz / other.w) - far;
+            if (bentDepth > 0.0) depth = bentDepth;
+            else bent = screen;
+            vec3 pass = exp(-vec3(0.42, 0.13, 0.10) * depth);
+            under = texture(uSceneMap, bent).rgb * pass + deepWater() * (1.0 - pass);
+        }
+        vec3 r = reflect(-v, n);
+        r.y = abs(r.y);
+        vec3 seen = skyColor(r);
+        if (uA > 0.5) {
+            vec4 clip = uMirror * vec4(vRel, 1.0);
+            vec2 place = clip.xy / clip.w * 0.5 + 0.5 + n.xz * vec2(0.05, 0.09);
+            seen = texture(uMirrorMap, clamp(place, vec2(0.002), vec2(0.998))).rgb;
+        }
+        float gloss = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+        vec3 color = mix(under, seen, gloss);
+        float facing = max(dot(n, normalize(v + uLit.xyz)), 0.0);
+        float glint = pow(facing, 420.0) * 9.0 + pow(facing, 40.0) * 0.12;
+        color += uLitColor.rgb * glint * (1.0 - 0.85 * uWeather.x);
+        float foam = texture(uNoise, at * 0.28125 + uMood.x * 0.02).g - 0.5;
+        foam = 1.0 - smoothstep(0.05, 0.55, depth + foam * 0.7);
+        color = mix(color, uAmbient.rgb * 0.8 + uLitColor.rgb * 0.15, foam * 0.55);
+        oColor = vec4(fogged(color, vRel), clamp(smoothstep(0.0, 0.10, depth) + 0.15, 0.0, 1.0));
+    }
+);
+
+/* Rain and snow: a box of drops that repeats around the camera. */
+static const char PARTICLES_VERTEX[] = GLSL(
+    uniform vec4 uPlace; /* right side of the camera; 1 for snow */
+    out vec2 vAt;
+    out float vStrength;
+    float random(float v) { v = fract(v * 0.1031); v *= v + 33.33; return fract(v * (v + v)); }
+    void main() {
+        float id = float(gl_InstanceID);
+        bool snow = uPlace.w > 0.5;
+        vec3 a = vec3(random(id * 1.13 + 0.7), random(id * 2.71 + 3.1), random(id * 4.37 + 7.9));
+        const vec3 box = vec3(32.0, 24.0, 32.0);
+        float speed = snow ? 1.3 + a.z : 17.0 + a.z * 6.0;
+        vec3 p = a * box;
+        p.y -= uMood.x * speed;
+        p.xz += uDrift.zw * (snow ? 0.5 : 1.0);
+        if (snow) p.xz += vec2(sin(uMood.x * 1.1 + a.x * 25.0), cos(uMood.x * 0.9 + a.y * 22.0)) * 0.55;
+        vec3 rel = mod(p - uCamera.xyz, box) - box * 0.5;
+        float far = length(rel);
+        vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;
+        vec3 fall = normalize(vec3(uMood.y * 2.2, -speed, uMood.y * 1.4));
+        vec3 up = snow ? cross(uPlace.xyz, normalize(rel)) : fall;
+        vec3 side = snow ? uPlace.xyz : normalize(cross(fall, rel));
+        float width = max(snow ? 0.016 + 0.016 * a.x : 0.0035, far * uScreen.y * 0.7);
+        float size = snow ? width : 0.16 + 0.16 * a.y;
+        vAt = corner;
+        vStrength = smoothstep(0.4, 1.6, far) * (1.0 - smoothstep(9.0, 15.5, far)) *
+                    (snow ? 0.9 * uWeather.z : 0.42 * uWeather.y * min(1.0, 0.0035 / width + 0.25));
+        vec3 sky = (uAbove * vec4(rel, 1.0)).xyz * 0.5 + 0.5;
+        bool roof = uTexel.w > 0.5 && texture(uAboveMap, vec4(sky.xy, 0.0, sky.z)) < 0.5;
+        if (roof || rel.y + uCamera.y < 0.0) vStrength = 0.0;
+        gl_Position = vStrength > 0.0 ? uView * vec4(rel + side * corner.x * width + up * corner.y * size, 1.0)
+                                      : vec4(0.0, 0.0, 2.0, 1.0);
+    }
+);
+
+static const char PARTICLES_FRAGMENT[] = GLSL(
+    uniform vec4 uPlace;
+    in vec2 vAt;
+    in float vStrength;
+    out vec4 oColor;
+    void main() {
+        float shape = uPlace.w > 0.5 ? (1.0 - smoothstep(0.3, 1.0, length(vAt)))
+                                     : (1.0 - abs(vAt.x)) * (1.0 - smoothstep(0.3, 1.0, abs(vAt.y)));
+        vec3 color = uAmbient.rgb * (uPlace.w > 0.5 ? 1.5 : 1.25) + uLitColor.rgb * 0.12 +
+                     vec3(0.2, 0.24, 0.36) * uSky.z +
+                     vec3(0.010, 0.012, 0.018);
+        oColor = vec4(color, shape * vStrength);
+    }
+);
+
+static const char LIGHTNING_VERTEX[] = GLSL(
+    uniform vec4 uPlace; /* direction, form */
+    out float vSide;
+    float random(float v) { return fract(sin(v * 127.1 + uPlace.w * 311.7) * 43758.5453); }
+    void main() {
+        float down = float(gl_VertexID >> 1) / 24.0;
+        vec3 right = vec3(-uPlace.z, 0.0, uPlace.x);
+        float wide = uCamera.w * 0.72;
+        float bend = (random(floor(down * 24.0 + 0.5)) - 0.5) * 0.045 + (random(floor(down * 6.0)) - 0.5) * 0.05;
+        vSide = float(gl_VertexID & 1) * 2.0 - 1.0;
+        vec3 p = vec3(uPlace.x, mix(0.52, -0.02, down), uPlace.z) +
+                 right * (bend * down + vSide * 0.0022 * (1.3 - down));
+        gl_Position = uView * vec4(p * wide, 1.0);
+    }
+);
+
+static const char LIGHTNING_FRAGMENT[] = GLSL(
+    in float vSide;
+    out vec4 oColor;
+    void main() { oColor = vec4(vec3(9.0, 11.0, 20.0) * uSky.z * (1.0 - abs(vSide)), 1.0); }
+);
+
+/* Corners and creases get less light from around them. */
+static const char OCCLUSION[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    uniform sampler2D uDepthMap;
+    uniform float uA; /* number of samples */
+    uniform float uB; /* pixels that one meter covers at a distance of one meter */
+    vec3 place(vec2 at) {
+        /* The place must belong to the very pixel whose depth is read. */
+        vec2 size = vec2(textureSize(uDepthMap, 0));
+        at = (clamp(floor(at * size), vec2(0.0), size - 1.0) + 0.5) / size;
+        vec4 p = uInverse * vec4(at * 2.0 - 1.0, textureLod(uDepthMap, at, 0.0).r * 2.0 - 1.0, 1.0);
+        return p.xyz / p.w;
+    }
+    vec3 slope(vec3 here, vec3 before, vec3 after) {
+        return abs(dot(after - here, here)) < abs(dot(here - before, here)) ? after - here : here - before;
+    }
+    void main() {
+        vec2 size = 1.0 / vec2(textureSize(uDepthMap, 0));
+        vec2 at = vAt + 0.25 * size;
+        vec3 here = place(at);
+        float far = length(here);
+        oColor = vec4(1.0, far / 256.0, 0.0, 1.0);
+        if (far > 90.0) return;
+        vec3 dx = slope(here, place(at - vec2(size.x, 0.0)), place(at + vec2(size.x, 0.0)));
+        vec3 dy = slope(here, place(at - vec2(0.0, size.y)), place(at + vec2(0.0, size.y)));
+        vec3 n = normalize(cross(dx, dy));
+        float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+        float reach = min(0.9 * uB / far, 90.0);
+        float sum = 0.0;
+        int count = int(uA);
+        for (int i = 0; i < count; i++) {
+            float t = (float(i) + 0.5) / float(count);
+            float angle = t * 6.2831853 * 2.4 + turn;
+            vec3 to = place(at + vec2(cos(angle), sin(angle)) * t * reach * size) - here;
+            float d2 = dot(to, to);
+            sum += max(dot(to, n) - 0.012 - 0.0015 * far, 0.0) / (d2 + 0.02) * (1.0 - smoothstep(0.3, 0.81, d2)) * 0.45;
+        }
+        float dark = min(1.8 * sum / float(count), 0.85) * (1.0 - smoothstep(50.0, 90.0, far));
+        oColor.r = 1.0 - dark;
+    }
+);
+
+static const char SMOOTH[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    uniform sampler2D uPicture;
+    void main() {
+        vec2 size = 1.0 / vec2(textureSize(uPicture, 0));
+        vec2 here = texture(uPicture, vAt).rg;
+        float sum = 0.0;
+        float weights = 0.0;
+        for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {
+            vec2 other = texture(uPicture, vAt + (vec2(float(x), float(y)) + 0.5) * size).rg;
+            float weight = max(1.0 - abs(other.g - here.g) / (0.004 + here.g * 0.05), 0.001);
+            sum += other.r * weight;
+            weights += weight;
+        }
+        oColor = vec4(sum / weights, here.g, 0.0, 1.0);
+    }
+);
+
+/* The glow around bright places: smaller and smaller pictures, added up again. */
+static const char BRIGHT[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    uniform sampler2D uSceneMap;
+    void main() {
+        vec2 size = 1.0 / vec2(textureSize(uSceneMap, 0));
+        vec3 sum = vec3(0.0);
+        float weights = 0.0;
+        for (int i = 0; i < 4; i++) {
+            vec2 corner = vec2(float(i & 1), float(i >> 1)) * 2.0 - 1.0;
+            vec3 c = min(texture(uSceneMap, vAt + corner * size).rgb, vec3(30.0));
+            float weight = 1.0 / (1.0 + brightness(c));
+            sum += c * weight;
+            weights += weight;
+        }
+        vec3 color = sum / weights;
+        float most = max(color.r, max(color.g, color.b));
+        oColor = vec4(color * smoothstep(1.6, 4.0, most), 1.0);
+    }
+);
+
+static const char DOWN[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    uniform sampler2D uPicture;
+    void main() {
+        vec2 size = 1.0 / vec2(textureSize(uPicture, 0));
+        vec3 sum = texture(uPicture, vAt).rgb * 4.0;
+        for (int i = 0; i < 4; i++)
+            sum += texture(uPicture, vAt + (vec2(float(i & 1), float(i >> 1)) * 2.0 - 1.0) * size).rgb;
+        oColor = vec4(sum / 8.0, 1.0);
+    }
+);
+
+static const char UP[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    uniform sampler2D uPicture;
+    void main() {
+        vec2 size = 1.0 / vec2(textureSize(uPicture, 0));
+        vec3 sum = vec3(0.0);
+        for (int i = 0; i < 4; i++) {
+            vec2 corner = vec2(float(i & 1), float(i >> 1)) * 2.0 - 1.0;
+            sum += texture(uPicture, vAt + corner * size * 0.5).rgb * 2.0;
+            sum += texture(uPicture, vAt + vec2(corner.x + corner.y, corner.x - corner.y) * size * 0.5).rgb;
+        }
+        oColor = vec4(sum / 12.0, 1.0);
+    }
+);
+
+/* From the brightness of the world to the colors of a screen. */
+static const char TONE[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    uniform sampler2D uSceneMap;
+    uniform sampler2D uDepthMap;
+    uniform sampler2D uGlow;
+    uniform sampler2D uOcclusion;
+    uniform vec4 uPlace; /* the sun in the picture, strength of its beams, 1 with occlusion */
+    void main() {
+        vec2 at = vAt;
+        if (uMood.z > 0.05) {
+            float where = smoothstep(0.30, 0.52, at.y) * (1.0 - smoothstep(0.56, 0.80, at.y));
+            at.x += sin(at.y * 85.0 + uMood.x * 5.2) * 0.0012 * uMood.z * where;
+        }
+        if (uMood.w > 0.5) at += vec2(sin(at.y * 24.0 + uMood.x * 2.1), cos(at.x * 20.0 + uMood.x * 1.7)) * 0.0025;
+        at = clamp(at, vec2(0.001), vec2(0.999));
+        vec3 color = texture(uSceneMap, at).rgb;
+        if (uPlace.w > 0.5) color *= texture(uOcclusion, at).r;
+        color += texture(uGlow, at).rgb * (0.10 + 0.10 * uSky.x);
+        if (uPlace.z > 0.01) {
+            vec2 on = (uPlace.xy - at) / 24.0;
+            vec2 p = at + on * hash(gl_FragCoord.xy);
+            float beams = 0.0;
+            float weight = 1.0;
+            for (int i = 0; i < 24; i++) {
+                if (textureLod(uDepthMap, clamp(p, vec2(0.0), vec2(1.0)), 0.0).r >= 1.0) beams += weight;
+                p += on;
+                weight *= 0.93;
+            }
+            color += uSunColor.rgb * beams * 0.011 * uPlace.z * (1.0 - smoothstep(0.1, 1.1, length(at - uPlace.xy)));
+        }
+        color *= uFog.w;
+        /* Eyes see hardly any color in the dark. */
+        float seen = brightness(color);
+        color = mix(color, seen * vec3(0.82, 0.96, 1.25), 0.55 * uSky.x * (1.0 - smoothstep(0.0, 0.12, seen)));
+        color = clamp(color * (2.51 * color + 0.03) / (color * (2.43 * color + 0.59) + 0.14), 0.0, 1.0);
+        color = mix(vec3(brightness(color)), color, 1.10);
+        color = mix(color, color * vec3(1.05, 0.99, 0.93), uSky.y * 0.35);
+        vec2 middle = vAt * 2.0 - 1.0;
+        color *= 1.0 - dot(middle, middle) * 0.07;
+        color = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
+        oColor = vec4(color, brightness(color));
+    }
+);
+
+/* Smooth the last jagged edges, scale to the window, and hide steps in slow gradients. */
+static const char FINISH[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    uniform sampler2D uPicture;
+    void main() {
+        vec2 size = 1.0 / vec2(textureSize(uPicture, 0));
+        vec4 here = texture(uPicture, vAt);
+        float nw = texture(uPicture, vAt + vec2(-0.5, 0.5) * size).a;
+        float ne = texture(uPicture, vAt + vec2(0.5, 0.5) * size).a;
+        float sw = texture(uPicture, vAt + vec2(-0.5, -0.5) * size).a;
+        float se = texture(uPicture, vAt + vec2(0.5, -0.5) * size).a;
+        float low = min(here.a, min(min(nw, ne), min(sw, se)));
+        float high = max(here.a, max(max(nw, ne), max(sw, se)));
+        vec3 color = here.rgb;
+        if (high - low > max(0.03, high * 0.10)) {
+            vec2 dir = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+            float least = min(abs(dir.x), abs(dir.y)) + max((nw + ne + sw + se) * 0.03125, 0.0078125);
+            dir = clamp(dir / least, vec2(-6.0), vec2(6.0)) * size;
+            vec4 a = 0.5 * (texture(uPicture, vAt - dir * 0.16667) + texture(uPicture, vAt + dir * 0.16667));
+            vec4 b = a * 0.5 + 0.25 * (texture(uPicture, vAt - dir * 0.5) + texture(uPicture, vAt + dir * 0.5));
+            color = b.a < low || b.a > high ? a.rgb : b.rgb;
+        }
+        color += (texelFetch(uNoise, ivec2(gl_FragCoord.xy) & 255, 0).a - 0.5) / 255.0;
+        oColor = vec4(color, 1.0);
+    }
+);
+
+static const char PICTURE_VERTEX[] = GLSL(
+    out vec2 vAt;
+    void main() {
+        vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+        vAt = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+        gl_Position = vec4(p, 0.0, 1.0);
+    }
+);
+
+static const char PICTURE_FRAGMENT[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    uniform sampler2D uPicture;
+    void main() { oColor = texture(uPicture, vAt); }
+);
+
+/* Behind the menu: a city at dusk, reflected in the water in front of it. */
+static const char MENU[] = GLSL(
+    in vec2 vAt;
+    out vec4 oColor;
+    uniform float uA; /* time */
+    uniform float uB; /* width of the picture relative to its height */
+    float random(float v) { return fract(sin(v * 127.1) * 43758.5453); }
+    float random(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    const float shore = 0.22;
+    vec3 city(vec2 at) {
+        float up = clamp((at.y - shore) / (1.0 - shore), 0.0, 1.0);
+        vec3 color = mix(vec3(0.95, 0.54, 0.28), vec3(0.24, 0.24, 0.44), smoothstep(0.0, 0.42, up));
+        color = mix(color, vec3(0.05, 0.09, 0.22), smoothstep(0.32, 0.96, up));
+        float sun = length((at - vec2(0.72, shore + 0.07)) * vec2(uB, 1.0));
+        color += vec3(1.0, 0.68, 0.34) * exp(-sun * 4.5) * 0.65;
+        color += vec3(1.4, 0.95, 0.58) * (1.0 - smoothstep(0.036, 0.040, sun));
+        vec2 grid = at * vec2(62.0 * uB, 62.0);
+        float star = random(floor(grid));
+        if (star > 0.975) {
+            float twinkle = 0.6 + 0.4 * sin(uA * (2.0 + star * 5.0) + star * 50.0);
+            color += vec3(0.85, 0.92, 1.0) * (1.0 - smoothstep(0.02, 0.10, length(fract(grid) - 0.5))) * twinkle *
+                     smoothstep(0.38, 0.78, up);
+        }
+        for (int i = 0; i < 4; i++) {
+            float k = float(i);
+            float line = (at.y - shore - 0.20 - k * 0.13) * 14.0;
+            float shift = (at.x * (0.4 + k * 0.08) + uA * (0.006 + k * 0.002)) * 18.8 + k * 2.7;
+            float band = exp(-line * line) * (0.5 + 0.5 * sin(shift));
+            color = mix(color, mix(vec3(0.95, 0.64, 0.42), vec3(0.45, 0.38, 0.58), k * 0.25), band * 0.22);
+        }
+        for (int i = 0; i < 2; i++) {
+            float k = float(i);
+            float across = at.x * (i == 0 ? 14.6 : 10.1) * uB + k * 0.4;
+            float house = floor(across);
+            float from = fract(across);
+            float top = shore + (i == 0 ? 0.14 : 0.05) + random(house + k * 97.0) * (i == 0 ? 0.28 : 0.22);
+            if (at.y < top && from > 0.05 && from < 0.95) {
+                color = mix(i == 0 ? vec3(0.11, 0.15, 0.25) : vec3(0.055, 0.075, 0.13), vec3(0.28, 0.22, 0.32),
+                            smoothstep(shore, top, at.y) * 0.22);
+                vec2 windows = vec2((from - 0.05) / 0.9 * 7.0, (at.y - shore) * (i == 0 ? 60.0 : 44.0));
+                vec2 w = abs(fract(windows) - 0.5);
+                float lit = random(floor(windows) + vec2(house * 13.0, k * 71.0));
+                if (lit > (i == 0 ? 0.66 : 0.56) && w.x < 0.28 && w.y < 0.24)
+                    color = mix(color, mix(vec3(1.0, 0.78, 0.42), vec3(0.68, 0.85, 1.0), fract(lit * 9.3)),
+                                i == 0 ? 0.65 : 0.92);
+            }
+            if (i == 0 && random(house + 13.0) > 0.68) {
+                float beacon = length(vec2((from - 0.5) / 14.6, at.y - top - 0.008));
+                color += vec3(1.2, 0.15, 0.12) * exp(-beacon * 190.0) * (0.55 + 0.45 * sin(uA * 2.5 + house));
+            }
+        }
+        float road = (at.y - shore) * 95.0;
+        float right = fract(at.x * 1.6 - uA * 0.12) - 0.5;
+        float left = fract(at.x * 1.3 + uA * 0.09 + 0.3) - 0.5;
+        return color + exp(-road * road) * (vec3(1.2, 0.95, 0.65) * exp(-right * right * 900.0) +
+                                            vec3(1.1, 0.2, 0.15) * exp(-left * left * 700.0));
+    }
+    void main() {
+        vec3 color;
+        if (vAt.y >= shore) color = city(vAt);
+        else {
+            float under = shore - vAt.y;
+            float wave = sin(vAt.y * 220.0 + uA * 2.8) * 0.004 + sin(vAt.x * 45.0 - uA * 1.7) * 0.002;
+            color = city(vec2(vAt.x + wave * (0.3 + under * 6.0), shore + under * 1.15)) * vec3(0.55, 0.58, 0.68);
+            color += vec3(0.06, 0.05, 0.07) * under / shore;
+        }
+        color += (random(gl_FragCoord.xy) - 0.5) / 255.0;
+        oColor = vec4(pow(clamp(color, 0.0, 1.0), vec3(1.0 / 1.5)), 1.0);
+    }
+);
+
+#define PROGRAM(field) #field, offsetof(ClGL, program.field)
+static const struct {
+    const char *name;
+    size_t place;              /* in ClGL */
+    const char *vertex[PARTS], *fragment[PARTS];
+    const char *into;          /* a third number or matrix that only this program has */
+} sources[] = {
+    {PROGRAM(sky), {WHOLE}, {SKY_COLOR, CLOUDS, SKY_FRAGMENT}, NULL},
+    {PROGRAM(world), {PLACE, WORLD_VERTEX},
+     {SKY_COLOR, SHELTER, SURFACE, WORLD_ROOM, WORLD_MATERIAL, WORLD_LIGHT, WORLD_FINISH}, NULL},
+    {PROGRAM(shadow), {PLACE, SHADOW_VERTEX}, {SHADOW_FRAGMENT}, "uInto"},
+    {PROGRAM(landscape), {LANDSCAPE_VERTEX, LANDSCAPE_MAIN}, {SKY_COLOR, LANDSCAPE_FRAGMENT}, NULL},
+    {PROGRAM(water), {LANDSCAPE_VERTEX, WATER_MAIN}, {SKY_COLOR, WATER_FRAGMENT}, NULL},
+    {PROGRAM(particles), {PARTICLES_VERTEX}, {PARTICLES_FRAGMENT}, NULL},
+    {PROGRAM(lightning), {LIGHTNING_VERTEX}, {LIGHTNING_FRAGMENT}, NULL},
+    {PROGRAM(occlusion), {WHOLE}, {OCCLUSION}, NULL},
+    {PROGRAM(smooth), {WHOLE}, {SMOOTH}, NULL},
+    {PROGRAM(bright), {WHOLE}, {BRIGHT}, NULL},
+    {PROGRAM(down), {WHOLE}, {DOWN}, NULL},
+    {PROGRAM(up), {WHOLE}, {UP}, NULL},
+    {PROGRAM(tone), {WHOLE}, {TONE}, NULL},
+    {PROGRAM(finish), {WHOLE}, {FINISH}, NULL},
+    {PROGRAM(menu), {WHOLE}, {MENU}, NULL},
+    {PROGRAM(picture), {PICTURE_VERTEX}, {PICTURE_FRAGMENT}, NULL}
+};
+
+static const struct { const char *name; int unit; } units[] = {
+    {"uAlbedo", GL_UNIT_ALBEDO}, {"uSurface", GL_UNIT_SURFACE}, {"uNoise", GL_UNIT_NOISE},
+    {"uShadows", GL_UNIT_SHADOWS}, {"uLamps", GL_UNIT_LAMPS}, {"uAboveMap", GL_UNIT_ABOVE},
+    {"uLoadedMap", GL_UNIT_LOADED}, {"uMirrorMap", GL_UNIT_MIRROR}, {"uSceneMap", GL_UNIT_SCENE},
+    {"uDepthMap", GL_UNIT_DEPTH}, {"uPicture", GL_UNIT_PICTURE}, {"uGlow", GL_UNIT_GLOW},
+    {"uOcclusion", GL_UNIT_OCCLUSION}
+};
+
+static GLuint compile(const OgGL *gl, GLenum stage, const char *name, const char *head, const char *const *parts) {
+    const char *text[PARTS + 2] = {head, SHARED};
+    int count = 2;
+    for (int i = 0; i < PARTS && parts[i]; i++) text[count++] = parts[i];
+    GLuint shader = gl->glCreateShader(stage);
+    if (!shader) return 0;
+    gl->glShaderSource(shader, count, text, NULL);
+    gl->glCompileShader(shader);
     GLint ok = 0;
-    gl->glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    gl->glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (ok) return shader;
+    char log[1024] = "";
+    gl->glGetShaderInfoLog(shader, sizeof(log), NULL, log);
+    fprintf(stderr, "The %s program for %s could not be compiled:\n%s\n",
+            stage == GL_VERTEX_SHADER ? "vertex" : "fragment", name, log);
+    gl->glDeleteShader(shader);
+    return 0;
+}
+
+static bool link(const OgGL *gl, GlProgram *p, const char *name, const char *into, GLuint vertex, GLuint fragment) {
+    p->id = gl->glCreateProgram();
+    if (!p->id) return false;
+    gl->glAttachShader(p->id, vertex);
+    gl->glAttachShader(p->id, fragment);
+    gl->glLinkProgram(p->id);
+    GLint ok = 0;
+    gl->glGetProgramiv(p->id, GL_LINK_STATUS, &ok);
     if (!ok) {
-        char log[1024];
-        GLsizei len = 0;
-        memset(log, 0, sizeof(log));
-        gl->glGetShaderInfoLog(sh, (GLsizei)sizeof(log) - 1, &len, log);
-        fprintf(stderr, "OpenGL %s shader '%s' failed:\n%s\n", stage, name, log);
+        char log[1024] = "";
+        gl->glGetProgramInfoLog(p->id, sizeof(log), NULL, log);
+        fprintf(stderr, "The program for %s could not be linked:\n%s\n", name, log);
         return false;
     }
+    GLuint block = gl->glGetUniformBlockIndex(p->id, "Frame");
+    if (block != GL_INVALID_INDEX) gl->glUniformBlockBinding(p->id, block, 0);
+    gl->glUseProgram(p->id);
+    for (size_t i = 0; i < OG_ARRAY_LEN(units); i++) {
+        GLint at = gl->glGetUniformLocation(p->id, units[i].name);
+        if (at >= 0) gl->glUniform1i(at, units[i].unit);
+    }
+    p->place = gl->glGetUniformLocation(p->id, "uPlace");
+    p->turn = gl->glGetUniformLocation(p->id, "uTurn");
+    p->a = gl->glGetUniformLocation(p->id, into ? into : "uA");
+    p->b = gl->glGetUniformLocation(p->id, "uB");
     return true;
 }
 
-static GLuint compile_parts(const OgGL *gl, const char *name,
-                            const char *const *vs_parts, int vs_n,
-                            const char *const *fs_parts, int fs_n) {
-    GLuint vs = gl->glCreateShader(GL_VERTEX_SHADER);
-    GLuint fs = gl->glCreateShader(GL_FRAGMENT_SHADER);
-    if (!vs || !fs) {
-        if (vs) gl->glDeleteShader(vs);
-        if (fs) gl->glDeleteShader(fs);
-        return 0;
-    }
-    bool ok = compile_stage(gl, vs, vs_parts, vs_n, name, "vertex") &&
-              compile_stage(gl, fs, fs_parts, fs_n, name, "fragment");
-    if (!ok) {
-        gl->glDeleteShader(vs);
-        gl->glDeleteShader(fs);
-        return 0;
-    }
-    GLuint prog = gl->glCreateProgram();
-    if (!prog) {
-        gl->glDeleteShader(vs);
-        gl->glDeleteShader(fs);
-        return 0;
-    }
-    gl->glAttachShader(prog, vs);
-    gl->glAttachShader(prog, fs);
-    gl->glLinkProgram(prog);
-    GLint linked = 0;
-    gl->glGetProgramiv(prog, GL_LINK_STATUS, &linked);
-    gl->glDeleteShader(vs);
-    gl->glDeleteShader(fs);
-    if (!linked) {
-        char log[1024];
-        GLsizei len = 0;
-        memset(log, 0, sizeof(log));
-        gl->glGetProgramInfoLog(prog, (GLsizei)sizeof(log) - 1, &len, log);
-        fprintf(stderr, "OpenGL program '%s' link failed:\n%s\n", name, log);
-        gl->glDeleteProgram(prog);
-        return 0;
-    }
-    return prog;
-}
-
-GLuint og_gl_compile_program(const OgGL *gl, const char *name, const char *vs_src, const char *fs_src) {
-    const char *vp[1] = {vs_src};
-    const char *fp[1] = {fs_src};
-    return compile_parts(gl, name, vp, 1, fp, 1);
-}
-
-/* Shared fullscreen triangle vertex shader (uses gl_VertexID, zero VBO needed). */
-static const char *const VS_FULLSCREEN[] = {
-    "#version 330 core\n"
-    "out vec2 vUV;\n"
-    "void main() {\n"
-    "    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);\n"
-    "    vUV = p * 0.5 + 0.5;\n"
-    "    gl_Position = vec4(p, 1.0, 1.0);\n"
-    "}\n"
-};
-
-/* ---------- Sky, Sun, Moon, Stars, Milky Way, Clouds, Lightning ---------- */
-static const char *const FS_SKY[] = {
-    "#version 330 core\n"
-    "in vec2 vUV;\n"
-    "out vec4 FragColor;\n"
-    "uniform mat4 uInvViewProj;\n"
-    "uniform vec3 uCamPos;\n"
-    "uniform vec3 uSunDir;\n"
-    "uniform vec3 uMoonDir;\n"
-    "uniform vec3 uZenith;\n"
-    "uniform vec3 uHorizon;\n"
-    "uniform vec3 uSunCol;\n"
-    "uniform vec4 uWeather;\n"   /* x=cloud_cover, y=rain, z=snow, w=wind */
-    "uniform vec4 uAtmosphere;\n"/* x=time, y=night, z=dusk, w=lightning */
-    "uniform vec4 uExtra;\n"     /* x=storm, y=heat, z=underwater, w=refl_pass */
-    "uniform sampler2D uNoiseTex;\n"
-    "float hash21(vec2 p) {\n"
-    "    p = fract(p * vec2(123.34, 456.21));\n"
-    "    p += dot(p, p + 45.32);\n"
-    "    return fract(p.x * p.y);\n"
-    "}\n"
-    "float cloudFbm(vec2 p) {\n"
-    "    float v = 0.0;\n"
-    "    float a = 0.52;\n"
-    "    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);\n"
-    "    for (int i = 0; i < 5; i++) {\n"
-    "        v += a * texture(uNoiseTex, p).g;\n"
-    "        p = rot * p * 2.03 + vec2(0.17, 0.31);\n"
-    "        a *= 0.48;\n"
-    "    }\n"
-    "    return v;\n"
-    "}\n",
-    "vec3 renderSky(vec3 dir) {\n"
-    "    float elev = clamp(dir.y, -0.25, 1.0);\n"
-    "    float t = pow(clamp(elev, 0.0, 1.0), 0.52);\n"
-    "    float night = uAtmosphere.y;\n"
-    "    float dusk = uAtmosphere.z;\n"
-    "    float lightning = uAtmosphere.w;\n"
-    "    float cloudCov = uWeather.x;\n"
-    "    float storm = uExtra.x;\n"
-    "    float heat = uExtra.y;\n"
-    "    vec3 col = mix(uHorizon, uZenith, t);\n"
-    "    /* Warm Mie scattering near sun & Belt of Venus on opposite horizon. */\n"
-    "    float sunDot = dot(dir, uSunDir);\n"
-    "    float sunVis = smoothstep(-0.18, 0.08, uSunDir.y);\n"
-    "    float horizonBand = exp(-abs(elev) * 4.5);\n"
-    "    float mie = pow(max(sunDot, 0.0), mix(8.0, 5.0, dusk));\n"
-    "    col += uSunCol * mie * (0.28 + 0.65 * dusk) * horizonBand * sunVis * (1.0 - cloudCov * 0.65);\n"
-    "    col += uSunCol * pow(max(sunDot, 0.0), 28.0) * 0.32 * sunVis * (1.0 - cloudCov * 0.8);\n"
-    "    vec3 oppCol = mix(vec3(0.45, 0.35, 0.58), vec3(0.75, 0.38, 0.42), dusk);\n"
-    "    col = mix(col, oppCol, dusk * 0.25 * horizonBand * clamp(-sunDot, 0.0, 1.0));\n"
-    "    /* Heatwave golden horizon shimmer. */\n"
-    "    col += vec3(0.32, 0.18, 0.05) * heat * horizonBand * (1.0 - night * 0.8);\n"
-    "    /* Subtle warm city light-pollution glow near horizon at night. */\n"
-    "    col += vec3(0.085, 0.055, 0.032) * night * horizonBand * (0.4 + 0.6 * cloudCov);\n",
-    "    /* Stars & Milky Way at twilight and night. */\n"
-    "    float starVis = clamp((night - 0.18) * 1.3, 0.0, 1.0) * smoothstep(0.02, 0.24, dir.y) * (1.0 - cloudCov * 0.88);\n"
-    "    if (starVis > 0.005) {\n"
-    "        vec2 sph = vec2(atan(dir.z, dir.x) * 0.1591549 + 0.5, asin(clamp(dir.y, -1.0, 1.0)) * 0.3183099 + 0.5);\n"
-    "        vec2 cell = floor(sph * vec2(520.0, 260.0));\n"
-    "        vec2 local = fract(sph * vec2(520.0, 260.0)) - 0.5;\n"
-    "        float h = hash21(cell);\n"
-    "        if (h > 0.968) {\n"
-    "            float d = length(local);\n"
-    "            float tw = 0.68 + 0.32 * sin(uAtmosphere.x * (2.0 + h * 7.0) + h * 90.0);\n"
-    "            float bright = smoothstep(0.24, 0.0, d) * pow((h - 0.968) / 0.032, 1.5) * tw * 2.2;\n"
-    "            vec3 starCol = mix(vec3(0.76, 0.85, 1.0), vec3(1.0, 0.88, 0.72), fract(h * 19.7));\n"
-    "            col += starCol * bright * starVis;\n"
-    "        }\n"
-    "        /* Subtle diagonal Milky Way band. */\n"
-    "        float mwAxis = dir.x * 0.55 + dir.y * 0.58 - dir.z * 0.60;\n"
-    "        float mwBand = exp(-mwAxis * mwAxis * 16.0);\n"
-    "        float mwDust = texture(uNoiseTex, sph * 6.0).g;\n"
-    "        col += vec3(0.055, 0.068, 0.115) * mwBand * (0.4 + 0.6 * mwDust) * starVis;\n"
-    "    }\n"
-    "    /* Sun disc & soft corona. */\n"
-    "    if (sunVis > 0.01 && cloudCov < 0.96) {\n"
-    "        float sunDisc = smoothstep(0.99905, 0.99955, sunDot);\n"
-    "        float sunGlow = pow(max(sunDot, 0.0), 180.0) * 1.4;\n"
-    "        float vis = (1.0 - cloudCov * 0.78) * sunVis;\n"
-    "        col += uSunCol * (sunDisc * 9.5 + sunGlow) * vis;\n"
-    "    }\n"
-    "    /* Moon disc with procedural maria craters & cool glow. */\n"
-    "    float moonDot = dot(dir, uMoonDir);\n"
-    "    float moonVis = smoothstep(-0.08, 0.12, uMoonDir.y) * clamp(night * 1.3 + 0.15, 0.0, 1.0);\n"
-    "    if (moonVis > 0.01 && moonDot > 0.985) {\n"
-    "        vec3 mRight = normalize(cross(vec3(0.0, 1.0, 0.0), uMoonDir + vec3(0.0001, 0.0, 0.0)));\n"
-    "        vec3 mUp = cross(uMoonDir, mRight);\n"
-    "        vec2 mp = vec2(dot(dir, mRight), dot(dir, mUp)) / 0.026;\n"
-    "        float r2 = dot(mp, mp);\n"
-    "        if (r2 < 1.0) {\n"
-    "            float crater = texture(uNoiseTex, mp * 0.6 + 0.5).g;\n"
-    "            float shade = smoothstep(-0.35, 0.35, mp.x * 0.55 + sqrt(1.0 - r2) * 0.45);\n"
-    "            vec3 moonCol = vec3(0.82, 0.88, 1.0) * (0.65 + 0.45 * crater) * shade * 1.65;\n"
-    "            col = mix(col, moonCol, smoothstep(1.0, 0.90, r2) * moonVis * (1.0 - cloudCov * 0.7));\n"
-    "        }\n"
-    "        col += vec3(0.28, 0.36, 0.56) * pow(max(moonDot, 0.0), 90.0) * 0.38 * moonVis * (1.0 - cloudCov * 0.6);\n"
-    "    }\n",
-    "    /* Procedural multi-layer volumetric-style drifting clouds. */\n"
-    "    if (dir.y > 0.012 && cloudCov > 0.03) {\n"
-    "        float tCloud = 1.0 / (dir.y + 0.11);\n"
-    "        vec2 windDir = vec2(0.82, 0.57);\n"
-    "        float spd = (0.0045 + uWeather.w * 0.016) * uAtmosphere.x;\n"
-    "        vec2 p = dir.xz * tCloud * 0.16 + windDir * spd;\n"
-    "        float n = cloudFbm(p);\n"
-    "        float n2 = cloudFbm(p + uSunDir.xz * 0.055);\n"
-    "        float thresh = mix(0.68, 0.24, clamp(cloudCov, 0.0, 1.0));\n"
-    "        float density = smoothstep(thresh, thresh + 0.30, n);\n"
-    "        float horizonFade = smoothstep(0.012, 0.16, dir.y);\n"
-    "        density *= horizonFade * mix(0.68, 0.97, clamp(storm + uWeather.y * 0.5 + uWeather.z * 0.4, 0.0, 1.0));\n"
-    "        float lit = clamp((n - n2) * 3.8 + 0.52, 0.0, 1.0);\n"
-    "        float silver = pow(max(sunDot, 0.0), 10.0) * (1.0 - density * 0.6) * sunVis;\n"
-    "        vec3 cloudBaseDay = mix(vec3(0.72, 0.78, 0.86), vec3(0.24, 0.27, 0.33), storm * 0.8 + uWeather.y * 0.35);\n"
-    "        vec3 cloudLitDay = mix(uSunCol * 1.15 + vec3(0.25), vec3(0.45, 0.48, 0.54), storm * 0.6);\n"
-    "        vec3 cloudBase = mix(cloudBaseDay, vec3(0.05, 0.065, 0.11), night * 0.85);\n"
-    "        vec3 cloudLit = mix(cloudLitDay, vec3(0.18, 0.22, 0.32), night * 0.85);\n"
-    "        vec3 cCol = mix(cloudBase, cloudLit, lit * mix(0.85, 0.35, storm));\n"
-    "        cCol += uSunCol * silver * 0.55;\n"
-    "        /* Snow weather brightens overcast deck softly. */\n"
-    "        cCol = mix(cCol, mix(vec3(0.68, 0.73, 0.80), vec3(0.16, 0.19, 0.27), night), uWeather.z * 0.55);\n"
-    "        /* Lightning illuminates cloud bellies dramatically. */\n"
-    "        cCol += vec3(0.78, 0.86, 1.25) * lightning * (0.4 + 0.9 * (1.0 - lit));\n"
-    "        col = mix(col, cCol, density);\n"
-    "    }\n"
-    "    col += vec3(0.32, 0.38, 0.58) * lightning * 0.45;\n"
-    "    /* Below horizon reflection tint. */\n"
-    "    if (dir.y < 0.0) {\n"
-    "        vec3 groundRefl = mix(uHorizon * 0.58, vec3(0.04, 0.05, 0.07), night * 0.7);\n"
-    "        col = mix(col, groundRefl, smoothstep(0.0, -0.14, dir.y));\n"
-    "    }\n"
-    "    if (uExtra.z > 0.5 && uExtra.w < 0.5) {\n"
-    "        col = mix(col, vec3(0.05, 0.22, 0.28), 0.75);\n"
-    "    }\n"
-    "    return col;\n"
-    "}\n"
-    "void main() {\n"
-    "    vec4 ndc = vec4(vUV * 2.0 - 1.0, 1.0, 1.0);\n"
-    "    vec4 w = uInvViewProj * ndc;\n"
-    "    vec3 dir = normalize(w.xyz / max(w.w, 1e-6));\n"
-    "    FragColor = vec4(renderSky(dir), 1.0);\n"
-    "}\n"
-};
-
-/* ---------- Shadow Depth Pass (with wind sway) ---------- */
-static const char *const VS_SHADOW[] = {
-    "#version 330 core\n"
-    "layout(location=0) in vec3 aPos;\n"
-    "layout(location=1) in vec3 aNormal;\n"
-    "layout(location=2) in vec2 aUV;\n"
-    "layout(location=3) in uvec4 aAttr;\n"
-    "uniform mat4 uLightVP;\n"
-    "uniform mat4 uModel;\n"
-    "uniform vec3 uCamPos;\n"
-    "uniform vec2 uWind;\n" /* x=time, y=strength */
-    "void main() {\n"
-    "    vec3 pos = aPos;\n"
-    "    uint mat = aAttr.x;\n"
-    "    if ((mat == 6u || mat == 1u || mat == 12u) && uWind.y > 0.01) {\n"
-    "        float h = clamp(pos.y * 0.14, 0.0, 1.0);\n"
-    "        if (mat == 6u) {\n"
-    "            float w = sin(uWind.x * 1.9 + (pos.x + uCamPos.x) * 0.45 + (pos.z + uCamPos.z) * 0.35);\n"
-    "            pos.x += w * 0.11 * uWind.y * h;\n"
-    "            pos.z += cos(uWind.x * 1.5 + pos.x * 0.5) * 0.07 * uWind.y * h;\n"
-    "        } else if ((aAttr.z & 4u) != 0u) {\n"
-    "            float w = sin(uWind.x * 2.8 + pos.x * 1.3 + pos.z * 1.1);\n"
-    "            pos.x += w * 0.06 * uWind.y;\n"
-    "        }\n"
-    "    }\n"
-    "    gl_Position = uLightVP * uModel * vec4(pos, 1.0);\n"
-    "}\n"
-};
-
-static const char *const FS_SHADOW[] = {
-    "#version 330 core\n"
-    "void main() {}\n"
-};
-
-/* ---------- Main World PBR-Lite + Shadows + Wet Roads + Interior Parallax + Lights ---------- */
-static const char *const VS_WORLD[] = {
-    "#version 330 core\n"
-    "layout(location=0) in vec3 aPos;\n"
-    "layout(location=1) in vec3 aNormal;\n"
-    "layout(location=2) in vec2 aUV;\n"
-    "layout(location=3) in uvec4 aAttr;\n"
-    "uniform mat4 uViewProj;\n"
-    "uniform mat4 uModel;\n"
-    "uniform vec3 uCamOrigin;\n"
-    "uniform vec4 uClipPlane;\n"
-    "uniform vec2 uWind;\n"
-    "out vec3 vRelPos;\n"
-    "out vec3 vWorldPos;\n"
-    "out vec3 vNormal;\n"
-    "out vec2 vUV;\n"
-    "flat out uvec4 vAttr;\n"
-    "void main() {\n"
-    "    vec3 pos = aPos;\n"
-    "    uint mat = aAttr.x;\n"
-    "    vec4 wp0 = uModel * vec4(pos, 1.0);\n"
-    "    if (uWind.y > 0.01) {\n"
-    "        if (mat == 6u) {\n"
-    "            float ph = (wp0.x + uCamOrigin.x) * 0.42 + (wp0.z + uCamOrigin.z) * 0.37;\n"
-    "            float sway = sin(uWind.x * 1.85 + ph) * 0.65 + sin(uWind.x * 4.1 + ph * 2.1) * 0.35;\n"
-    "            pos.x += sway * 0.12 * uWind.y;\n"
-    "            pos.z += cos(uWind.x * 1.42 + ph * 0.8) * 0.08 * uWind.y;\n"
-    "            pos.y += sin(uWind.x * 3.1 + ph * 1.7) * 0.025 * uWind.y;\n"
-    "        } else if ((mat == 1u || mat == 12u) && (aAttr.z & 4u) != 0u) {\n"
-    "            float ph = (wp0.x + uCamOrigin.x) * 1.4 + (wp0.z + uCamOrigin.z) * 1.1;\n"
-    "            pos.x += sin(uWind.x * 2.7 + ph) * 0.075 * uWind.y;\n"
-    "            pos.z += cos(uWind.x * 2.2 + ph) * 0.045 * uWind.y;\n"
-    "        }\n"
-    "    }\n"
-    "    vec4 rel = uModel * vec4(pos, 1.0);\n"
-    "    vec3 worldN = mat3(uModel) * aNormal;\n"
-    "    vRelPos = rel.xyz;\n"
-    "    vWorldPos = rel.xyz + mod(uCamOrigin, 1024.0);\n"
-    "    vNormal = normalize(worldN);\n"
-    "    vUV = aUV;\n"
-    "    vAttr = aAttr;\n"
-    "    gl_ClipDistance[0] = dot(vec4(rel.xyz + uCamOrigin.y * vec3(0.0, 1.0, 0.0), 1.0), uClipPlane);\n"
-    "    /* Keep horizontal clip plane exact relative to y=0. */\n"
-    "    if (abs(uClipPlane.y) > 0.5) {\n"
-    "        gl_ClipDistance[0] = (rel.y + uCamOrigin.y) * uClipPlane.y + uClipPlane.w;\n"
-    "    } else {\n"
-    "        gl_ClipDistance[0] = 1.0;\n"
-    "    }\n"
-    "    gl_Position = uViewProj * rel;\n"
-    "}\n"
-};
-
-static const char *const FS_WORLD[] = {
-    "#version 330 core\n"
-    "in vec3 vRelPos;\n"
-    "in vec3 vWorldPos;\n"
-    "in vec3 vNormal;\n"
-    "in vec2 vUV;\n"
-    "flat in uvec4 vAttr;\n"
-    "out vec4 FragColor;\n"
-    "uniform sampler2DArray uAlbedoArr;\n"
-    "uniform sampler2DArray uNormalArr;\n"
-    "uniform sampler2D uNoiseTex;\n"
-    "uniform sampler2D uShadow0;\n"
-    "uniform sampler2D uShadow1;\n"
-    "uniform sampler2D uShadow2;\n"
-    "uniform sampler2D uLampAtlas;\n"
-    "uniform mat4 uCascadeVP[3];\n"
-    "uniform vec3 uCascadeSplits;\n"
-    "uniform int uCascadeCount;\n"
-    "uniform int uShadowPCF;\n"
-    "uniform float uShadowTexel;\n"
-    "uniform float uLampTexel;\n"
-    "uniform mat4 uLampVP[4];\n"
-    "uniform vec4 uLampInfo[4];\n" /* x=light_idx, y=u0, z=v0, w=active */
-    "uniform int uLampShadowCount;\n"
-    "uniform vec3 uLightDir;\n"
-    "uniform vec3 uSunCol;\n"
-    "uniform vec3 uSkyZenith;\n"
-    "uniform vec3 uSkyHorizon;\n"
-    "uniform vec3 uAmbientCol;\n"
-    "uniform vec3 uFogCol;\n"
-    "uniform vec4 uFogParams;\n"    /* x=dist, y=density, z=cam_y, w=underwater */
-    "uniform vec4 uAtmosphere;\n"   /* x=time, y=night, z=dusk, w=lightning */
-    "uniform vec4 uWeather;\n"      /* x=cloud_cover, y=rain, z=snow, w=wetness */
-    "uniform int uIsCar;\n"
-    "uniform int uLightCount;\n"
-    "uniform vec4 uLightPosRad[24];\n"
-    "uniform vec4 uLightColType[24];\n"
-    "uniform vec4 uLightDirCos[24];\n"
-    "uniform vec3 uSunDir;\n"
-    "uniform float uDetailFade;\n"
-    "const float PI = 3.14159265;\n"
-    "vec3 toLin(vec3 s) { return pow(max(s, vec3(0.0)), vec3(2.2)); }\n"
-    "float hash12(vec2 p) {\n"
-    "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
-    "    p3 += dot(p3, p3.yzx + 33.33);\n"
-    "    return fract((p3.x + p3.y) * p3.z);\n"
-    "}\n",
-    "const vec2 POISSON[12] = vec2[12](\n"
-    "    vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),\n"
-    "    vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),\n"
-    "    vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2( 0.507,  0.064),\n"
-    "    vec2( 0.896,  0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));\n"
-    "float sampleCascade(sampler2D smap, vec3 proj, float bias, float texel, float rot) {\n"
-    "    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0 || proj.z < 0.0)\n"
-    "        return 1.0;\n"
-    "    float s = sin(rot), c = cos(rot);\n"
-    "    mat2 R = mat2(c, -s, s, c);\n"
-    "    float lit = 0.0;\n"
-    "    int taps = (uShadowPCF >= 2) ? 12 : ((uShadowPCF == 1) ? 8 : 4);\n"
-    "    float spread = (uShadowPCF >= 2) ? 1.85 : 1.35;\n"
-    "    for (int i = 0; i < 12; i++) {\n"
-    "        if (i >= taps) break;\n"
-    "        float d = texture(smap, proj.xy + (R * POISSON[i]) * texel * spread).r;\n"
-    "        lit += (proj.z - bias <= d) ? 1.0 : 0.0;\n"
-    "    }\n"
-    "    return lit / float(taps);\n"
-    "}\n"
-    "float computeSunShadow(vec3 relPos, vec3 N) {\n"
-    "    float dist = length(relPos);\n"
-    "    float ndl = max(dot(N, uLightDir), 0.0);\n"
-    "    float slopeBias = mix(0.0028, 0.0007, ndl);\n"
-    "    float rot = hash12(gl_FragCoord.xy) * 6.28318;\n"
-    "    vec3 offP = relPos + N * mix(0.075, 0.015, ndl) * clamp(1.0 + dist * 0.015, 1.0, 4.0);\n"
-    "    if (uCascadeCount >= 1 && dist < uCascadeSplits.x) {\n"
-    "        vec4 lp = uCascadeVP[0] * vec4(offP, 1.0);\n"
-    "        float s0 = sampleCascade(uShadow0, lp.xyz / lp.w * 0.5 + 0.5, slopeBias, uShadowTexel, rot);\n"
-    "        if (uCascadeCount >= 2 && dist > uCascadeSplits.x * 0.85) {\n"
-    "            vec4 lp1 = uCascadeVP[1] * vec4(offP, 1.0);\n"
-    "            float s1 = sampleCascade(uShadow1, lp1.xyz / lp1.w * 0.5 + 0.5, slopeBias * 1.6, uShadowTexel, rot);\n"
-    "            return mix(s0, s1, smoothstep(uCascadeSplits.x * 0.85, uCascadeSplits.x, dist));\n"
-    "        }\n"
-    "        return s0;\n"
-    "    }\n"
-    "    if (uCascadeCount >= 2 && dist < uCascadeSplits.y) {\n"
-    "        vec4 lp1 = uCascadeVP[1] * vec4(offP, 1.0);\n"
-    "        float s1 = sampleCascade(uShadow1, lp1.xyz / lp1.w * 0.5 + 0.5, slopeBias * 1.6, uShadowTexel, rot);\n"
-    "        if (uCascadeCount >= 3 && dist > uCascadeSplits.y * 0.85) {\n"
-    "            vec4 lp2 = uCascadeVP[2] * vec4(offP, 1.0);\n"
-    "            float s2 = sampleCascade(uShadow2, lp2.xyz / lp2.w * 0.5 + 0.5, slopeBias * 2.5, uShadowTexel, rot);\n"
-    "            return mix(s1, s2, smoothstep(uCascadeSplits.y * 0.85, uCascadeSplits.y, dist));\n"
-    "        }\n"
-    "        return s1;\n"
-    "    }\n"
-    "    if (uCascadeCount >= 3 && dist < uCascadeSplits.z) {\n"
-    "        vec4 lp2 = uCascadeVP[2] * vec4(offP, 1.0);\n"
-    "        float s2 = sampleCascade(uShadow2, lp2.xyz / lp2.w * 0.5 + 0.5, slopeBias * 2.5, uShadowTexel, rot);\n"
-    "        return mix(s2, 1.0, smoothstep(uCascadeSplits.z * 0.82, uCascadeSplits.z, dist));\n"
-    "    }\n"
-    "    float maxS = (uCascadeCount == 1) ? uCascadeSplits.x : uCascadeSplits.y;\n"
-    "    return mix(1.0, 1.0, clamp(dist / maxS, 0.0, 1.0));\n"
-    "}\n",
-    "float sampleLampShadow(int lightIdx, vec3 relPos) {\n"
-    "    for (int s = 0; s < 4; s++) {\n"
-    "        if (s >= uLampShadowCount) break;\n"
-    "        if (uLampInfo[s].w < 0.5 || abs(uLampInfo[s].x - float(lightIdx)) > 0.25) continue;\n"
-    "        vec4 lp = uLampVP[s] * vec4(relPos, 1.0);\n"
-    "        if (lp.w <= 0.01) return 1.0;\n"
-    "        vec3 p = lp.xyz / lp.w * 0.5 + 0.5;\n"
-    "        if (p.x < 0.02 || p.x > 0.98 || p.y < 0.02 || p.y > 0.98 || p.z > 1.0) return 1.0;\n"
-    "        vec2 uv = uLampInfo[s].yz + p.xy * 0.5;\n"
-    "        float bias = 0.004;\n"
-    "        float texel = uLampTexel;\n"
-    "        float vis = 0.0;\n"
-    "        vis += (p.z - bias <= texture(uLampAtlas, uv + vec2(-texel, -texel)).r) ? 1.0 : 0.0;\n"
-    "        vis += (p.z - bias <= texture(uLampAtlas, uv + vec2( texel, -texel)).r) ? 1.0 : 0.0;\n"
-    "        vis += (p.z - bias <= texture(uLampAtlas, uv + vec2(-texel,  texel)).r) ? 1.0 : 0.0;\n"
-    "        vis += (p.z - bias <= texture(uLampAtlas, uv + vec2( texel,  texel)).r) ? 1.0 : 0.0;\n"
-    "        return vis * 0.25;\n"
-    "    }\n"
-    "    return 1.0;\n"
-    "}\n"
-    "vec3 envSky(vec3 R, float rough) {\n"
-    "    float t = pow(clamp(R.y, 0.0, 1.0), 0.55);\n"
-    "    vec3 sky = mix(toLin(uSkyHorizon), toLin(uSkyZenith), t);\n"
-    "    float sunSpec = pow(max(dot(R, uSunDir), 0.0), mix(140.0, 6.0, rough));\n"
-    "    sky += toLin(uSunCol) * sunSpec * (1.0 - rough * 0.85) * smoothstep(-0.1, 0.1, uSunDir.y) * (1.0 - uWeather.x * 0.7);\n"
-    "    if (R.y < 0.0) sky = mix(sky, toLin(uSkyHorizon) * 0.35 + vec3(0.015, 0.012, 0.018), smoothstep(0.0, -0.35, R.y));\n"
-    "    /* Subtle warm city reflection sheen on grazing night surfaces. */\n"
-    "    float band = exp(-abs(R.y) * 9.0) * uAtmosphere.y;\n"
-    "    sky += vec3(0.10, 0.068, 0.036) * band;\n"
-    "    return sky;\n"
-    "}\n"
-    "vec3 brdfGGX(vec3 N, vec3 V, vec3 L, vec3 F0, float rough, vec3 albedo, float metal) {\n"
-    "    vec3 H = normalize(V + L);\n"
-    "    float ndl = max(dot(N, L), 0.0);\n"
-    "    float ndv = max(dot(N, V), 0.001);\n"
-    "    float ndh = max(dot(N, H), 0.0);\n"
-    "    float vdh = max(dot(V, H), 0.0);\n"
-    "    float a = max(rough * rough, 0.002);\n"
-    "    float a2 = a * a;\n"
-    "    float denom = ndh * ndh * (a2 - 1.0) + 1.0;\n"
-    "    float D = a2 / max(PI * denom * denom, 1e-5);\n"
-    "    float k = (rough + 1.0) * (rough + 1.0) * 0.125;\n"
-    "    float G = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));\n"
-    "    vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);\n"
-    "    vec3 spec = (D * G * F) / max(4.0 * ndv * ndl, 0.001);\n"
-    "    vec3 kd = (1.0 - F) * (1.0 - metal);\n"
-    "    return (kd * albedo / PI + spec) * ndl;\n"
-    "}\n",
-    "vec3 interiorWindow(vec2 uv, vec3 V, vec3 N, float litAmt, float seed) {\n"
-    "    vec3 T = abs(N.y) < 0.9 ? normalize(cross(vec3(0.0, 1.0, 0.0), N)) : vec3(1.0, 0.0, 0.0);\n"
-    "    vec3 B = cross(N, T);\n"
-    "    vec2 cellUV = fract(uv * vec2(0.55, 0.36));\n"
-    "    vec2 cellId = floor(uv * vec2(0.55, 0.36));\n"
-    "    float h = hash12(cellId + seed);\n"
-    "    vec3 vTan = vec3(dot(-V, T), dot(-V, B), max(dot(-V, N), 0.15));\n"
-    "    vec2 back = cellUV + (vTan.xy / vTan.z) * 0.45;\n"
-    "    float roomEdge = smoothstep(0.0, 0.10, back.x) * smoothstep(1.0, 0.90, back.x) *\n"
-    "                     smoothstep(0.0, 0.12, back.y) * smoothstep(1.0, 0.88, back.y);\n"
-    "    float blinds = (h > 0.62 && cellUV.y > 0.55) ? (0.45 + 0.35 * sin(cellUV.y * 55.0)) : 1.0;\n"
-    "    vec3 warm = mix(vec3(1.0, 0.72, 0.38), vec3(0.95, 0.89, 0.78), fract(h * 7.3));\n"
-    "    if (h > 0.86) warm = vec3(0.45, 0.68, 1.05) * (0.85 + 0.15 * sin(uAtmosphere.x * 5.0 + h * 40.0));\n"
-    "    float ceilingGlow = smoothstep(0.25, 0.95, back.y) * 0.7 + 0.35;\n"
-    "    vec3 room = warm * ceilingGlow * (0.35 + 0.65 * roomEdge) * blinds;\n"
-    "    float sillFrame = smoothstep(0.03, 0.06, cellUV.x) * smoothstep(0.97, 0.94, cellUV.x) *\n"
-    "                      smoothstep(0.04, 0.08, cellUV.y) * smoothstep(0.96, 0.92, cellUV.y);\n"
-    "    return room * litAmt * sillFrame * (0.65 + 0.55 * step(0.15, h));\n"
-    "}\n"
-    "void main() {\n"
-    "    uint mat = min(vAttr.x, 45u);\n"
-    "    uint tintB = vAttr.y;\n"
-    "    uint flags = vAttr.z;\n"
-    "    float dist = length(vRelPos);\n"
-    "    if ((flags & 4u) != 0u && dist > uDetailFade) discard;\n"
-    "    vec3 N = normalize(vNormal);\n"
-    "    if ((flags & 1u) != 0u && !gl_FrontFacing) N = -N;\n"
-    "    vec3 V = normalize(-vRelPos);\n"
-    "    /* Procedural triplanar-scaled PBR maps. */\n"
-    "    float uvScale = 0.5;\n"
-    "    if (mat == 15u || mat == 16u || mat == 25u) uvScale = 0.25;\n"
-    "    else if (mat == 9u || mat == 10u || mat == 3u) uvScale = 0.45;\n"
-    "    else if (mat == 1u || mat == 2u || mat == 4u || mat == 7u) uvScale = 0.22;\n"
-    "    vec2 uv = vUV * uvScale;\n"
-    "    vec4 texA = texture(uAlbedoArr, vec3(uv, float(mat)));\n"
-    "    vec4 texN = texture(uNormalArr, vec3(uv, float(mat)));\n"
-    "    vec3 albedo = toLin(texA.rgb);\n"
-    "    float rough = texN.b;\n"
-    "    float metal = texN.a;\n"
-    "    /* Macro world noise breaks up repetition on large terrain/roads/facades. */\n"
-    "    float macro = texture(uNoiseTex, vWorldPos.xz * 0.018).g;\n"
-    "    albedo *= mix(0.86, 1.14, macro);\n"
-    "    /* Flower palette matching render.c. */\n"
-    "    if (mat == 12u) {\n"
-    "        int fi = clamp((int(tintB) - 32) / 56, 0, 3);\n"
-    "        vec3 fc = (fi == 0) ? vec3(0.95, 0.81, 0.38) : (fi == 1) ? vec3(0.91, 0.55, 0.47) :\n"
-    "                  (fi == 2) ? vec3(0.94, 0.90, 0.82) : vec3(0.73, 0.60, 0.84);\n"
-    "        albedo = toLin(fc) * (0.85 + 0.3 * texA.a);\n"
-    "    } else {\n"
-    "        float tFactor = float(tintB) / 128.0;\n"
-    "        albedo *= clamp(tFactor, 0.45, 1.45);\n"
-    "    }\n"
-    "    /* Tangent-space normal perturbation. */\n"
-    "    vec3 tN = vec3(texN.rg * 2.0 - 1.0, 0.0);\n"
-    "    tN.z = sqrt(max(1.0 - dot(tN.xy, tN.xy), 0.0));\n"
-    "    vec3 ref = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n"
-    "    vec3 T = normalize(cross(ref, N));\n"
-    "    vec3 B = cross(N, T);\n"
-    "    float nStr = (uIsCar > 0) ? 0.16 : 0.72;\n"
-    "    N = normalize(N + (T * tN.x + B * tN.y) * nStr);\n",
-    "    float night = uAtmosphere.y;\n"
-    "    float wetness = uWeather.w;\n"
-    "    float rain = uWeather.y;\n"
-    "    float snow = uWeather.z;\n"
-    "    float isGlass = (mat >= 21u && mat <= 24u) ? 1.0 : 0.0;\n"
-    "    float isRoad = (mat == 15u || mat == 11u) ? 1.0 : 0.0;\n"
-    "    float isSidewalk = (mat == 16u || mat == 25u) ? 1.0 : 0.0;\n"
-    "    float isEmissive = ((flags & 8u) != 0u) ? 1.0 : 0.0;\n"
-    "    float isNightWin = ((flags & 16u) != 0u) ? 1.0 : 0.0;\n"
-    "    /* Snow accumulation on upward outdoor surfaces. */\n"
-    "    if (snow > 0.02 && isEmissive < 0.5 && isGlass < 0.5 && uIsCar == 0) {\n"
-    "        float snMask = smoothstep(0.45, 0.88, N.y) * clamp(snow * 1.25 - (1.0 - macro) * 0.35, 0.0, 1.0);\n"
-    "        if (mat == 15u) snMask *= 0.48;\n" /* tires keep dark tracks on roads */
-    "        albedo = mix(albedo, vec3(0.84, 0.89, 0.96), snMask * 0.88);\n"
-    "        rough = mix(rough, 0.45, snMask * 0.65);\n"
-    "        /* Sparkling snow glints. */\n"
-    "        float gl = hash12(floor(vWorldPos.xz * 22.0));\n"
-    "        if (snMask > 0.3 && gl > 0.975) rough = 0.08;\n"
-    "    }\n"
-    "    /* Wet roads & mirror rain puddles with animated ripple rings! */\n"
-    "    float puddle = 0.0;\n"
-    "    if (wetness > 0.02 && (isRoad > 0.5 || isSidewalk > 0.5) && N.y > 0.72 && snow < 0.25) {\n"
-    "        float pn = texture(uNoiseTex, vWorldPos.xz * 0.055).b;\n"
-    "        float pn2 = texture(uNoiseTex, vWorldPos.xz * 0.17).g;\n"
-    "        float pField = pn * 0.65 + pn2 * 0.35;\n"
-    "        float thresh = mix(0.85, 0.40, wetness);\n"
-    "        puddle = smoothstep(thresh + 0.10, thresh - 0.08, pField) * clamp(wetness * 1.3, 0.0, 1.0);\n"
-    "        /* Darken porous damp tarmac/concrete physically. */\n"
-    "        albedo *= mix(1.0, isRoad > 0.5 ? 0.50 : 0.68, wetness * 0.75 + puddle * 0.25);\n"
-    "        rough = mix(rough, isRoad > 0.5 ? 0.24 : 0.32, wetness * 0.8);\n"
-    "        rough = mix(rough, 0.035, puddle);\n"
-    "        if (puddle > 0.15) {\n"
-    "            N = normalize(mix(N, vec3(0.0, 1.0, 0.0), puddle * 0.92));\n"
-    "            if (rain > 0.08 && dist < 55.0) {\n"
-    "                vec2 rc = floor(vWorldPos.xz * 1.8);\n"
-    "                vec2 rf = fract(vWorldPos.xz * 1.8) - 0.5;\n"
-    "                float rt = fract(uAtmosphere.x * 1.4 + hash12(rc));\n"
-    "                float rr = length(rf);\n"
-    "                float ring = sin((rr - rt * 0.48) * 65.0) * exp(-abs(rr - rt * 0.48) * 28.0) * (1.0 - rt);\n"
-    "                N = normalize(N + vec3(rf.x, 0.0, rf.y) * ring * 0.35 * puddle * rain);\n"
-    "            }\n"
-    "        }\n"
-    "    }\n"
-    "    /* Clearcoat automotive finish on painted car bodies. */\n"
-    "    float clearcoat = 0.0;\n"
-    "    if (uIsCar > 0 && mat != 19u && mat != 41u && mat != 42u && isGlass < 0.5 && isEmissive < 0.5) {\n"
-    "        rough = (mat == 44u) ? 0.16 : 0.14;\n"
-    "        metal = (mat == 44u) ? 0.92 : 0.58;\n"
-    "        clearcoat = 1.0;\n"
-    "        /* Subtle metallic paint flake shimmer. */\n"
-    "        float flake = hash12(floor(vWorldPos.xz * 95.0 + vWorldPos.y * 95.0));\n"
-    "        albedo *= 0.94 + flake * 0.10;\n"
-    "    }\n",
-    "    vec3 F0 = mix(vec3(0.04), albedo, metal);\n"
-    "    if (isGlass > 0.5) { rough = 0.05; F0 = vec3(0.06); }\n"
-    "    vec3 color = vec3(0.0);\n"
-    "    /* Direct sun / moon lighting with cascaded shadow map + drifting cloud shadow. */\n"
-    "    float shadow = computeSunShadow(vRelPos, N);\n"
-    "    float cloudShadow = 1.0;\n"
-    "    if (uWeather.x > 0.12) {\n"
-    "        vec2 cUV = vWorldPos.xz * 0.0045 + vec2(uAtmosphere.x * 0.006, uAtmosphere.x * 0.004);\n"
-    "        float cn = texture(uNoiseTex, cUV).g;\n"
-    "        cloudShadow = mix(1.0, 0.52, smoothstep(0.38, 0.72, cn) * uWeather.x * 0.78);\n"
-    "    }\n"
-    "    vec3 sunLin = toLin(uSunCol) * mix(2.75, 0.55, night) * cloudShadow;\n"
-    "    color += brdfGGX(N, V, uLightDir, F0, rough, albedo, metal) * sunLin * shadow;\n"
-    "    /* Clearcoat crisp specular lobe on cars. */\n"
-    "    if (clearcoat > 0.5) {\n"
-    "        color += brdfGGX(N, V, uLightDir, vec3(0.04), 0.04, vec3(0.0), 0.0) * sunLin * shadow * 1.4;\n"
-    "    }\n"
-    "    /* Foliage subsurface backlit glow. */\n"
-    "    if (mat == 6u || mat == 1u || mat == 12u) {\n"
-    "        float back = pow(clamp(dot(V, -uLightDir), 0.0, 1.0), 3.0) * 0.35;\n"
-    "        color += albedo * sunLin * back * shadow;\n"
-    "    }\n"
-    "    /* Dynamic street lights, car headlights, taillights & traffic signal glow. */\n"
-    "    for (int i = 0; i < 24; i++) {\n"
-    "        if (i >= uLightCount) break;\n"
-    "        vec3 toL = uLightPosRad[i].xyz - vRelPos;\n"
-    "        float r = max(uLightPosRad[i].w, 0.5);\n"
-    "        float d2 = dot(toL, toL);\n"
-    "        if (d2 > r * r) continue;\n"
-    "        float d = sqrt(max(d2, 1e-4));\n"
-    "        vec3 L = toL / d;\n"
-    "        float att = clamp(1.0 - d / r, 0.0, 1.0);\n"
-    "        att = att * att / (1.0 + d2 * 0.055);\n"
-    "        float ltype = uLightColType[i].w;\n"
-    "        if (ltype > 0.5 && ltype < 2.5) {\n"
-    "            float cd = dot(-L, normalize(uLightDirCos[i].xyz));\n"
-    "            float outer = uLightDirCos[i].w;\n"
-    "            att *= smoothstep(outer, outer + 0.22, cd);\n"
-    "        }\n"
-    "        if (att <= 0.002) continue;\n"
-    "        float lsh = (ltype > 0.5 && ltype < 1.5) ? sampleLampShadow(i, vRelPos) : 1.0;\n"
-    "        vec3 lcol = uLightColType[i].rgb;\n"
-    "        color += brdfGGX(N, V, L, F0, rough, albedo, metal) * lcol * att * lsh;\n"
-    "        /* Elongated glowing wet-road specular streaks under street lamps & headlights! */\n"
-    "        if (puddle > 0.1 || wetness > 0.25) {\n"
-    "            color += brdfGGX(N, V, L, vec3(0.05), max(rough, 0.03), vec3(0.0), 0.0) * lcol * att * lsh * (wetness * 0.9 + puddle * 1.4);\n"
-    "        }\n"
-    "    }\n"
-    "    /* Hemisphere ambient & sky/city environment reflection. */\n"
-    "    float hemi = N.y * 0.5 + 0.5;\n"
-    "    vec3 skyAmb = mix(toLin(uSkyHorizon) * 0.65, toLin(uSkyZenith) * 1.1, hemi);\n"
-    "    vec3 groundAmb = toLin(uAmbientCol) * 0.32;\n"
-    "    vec3 amb = mix(groundAmb, skyAmb, hemi) * mix(0.88, 0.48, night) + vec3(0.09, 0.11, 0.16) * uAtmosphere.w;\n"
-    "    float ao = clamp(float(vAttr.w) > 0.0 ? float(vAttr.w) / 255.0 : 1.0, 0.45, 1.0);\n"
-    "    color += albedo * (1.0 - metal * 0.7) * amb * ao;\n"
-    "    vec3 R = reflect(-V, N);\n"
-    "    float ndv = max(dot(N, V), 0.0);\n"
-    "    vec3 fresnel = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);\n"
-    "    float reflWeight = clamp(mix(1.0 - rough, 1.0, max(max(isGlass, clearcoat), puddle)) * 0.85, 0.0, 1.0);\n"
-    "    color += envSky(R, rough) * fresnel * reflWeight * mix(0.55, 1.0, hemi) * mix(1.0, 0.55, night * 0.4);\n",
-    "    /* Glass architectural reflection + furnished interior parallax glow at night. */\n"
-    "    if (isGlass > 0.5) {\n"
-    "        float fresG = 0.08 + 0.88 * pow(1.0 - ndv, 4.0);\n"
-    "        float winLit = (isNightWin > 0.5) ? smoothstep(0.18, 0.62, night) : (mat == 24u ? smoothstep(0.25, 0.7, night) : 0.0);\n"
-    "        vec3 interior = interiorWindow(vUV, V, N, winLit, fract(vWorldPos.x * 0.07 + vWorldPos.z * 0.11));\n"
-    "        vec3 reflCol = envSky(R, 0.04);\n"
-    "        color = mix(albedo * amb * 0.5 + interior * 2.15, reflCol, fresG * (1.0 - winLit * 0.45));\n"
-    "        if (isNightWin > 0.5 && night > 0.2) color += interior * 0.95;\n"
-    "    } else if (isNightWin > 0.5 && night > 0.22) {\n"
-    "        color += albedo * vec3(1.15, 0.82, 0.45) * smoothstep(0.22, 0.65, night) * 2.1;\n"
-    "    }\n"
-    "    /* Emissive HDR fixtures (street lamps, car headlights, taillights, traffic signals). */\n"
-    "    if (isEmissive > 0.5) {\n"
-    "        vec3 em = texA.rgb;\n"
-    "        float boost = (mat == 41u) ? 4.8 : (mat == 40u ? 3.8 : 4.2);\n"
-    "        if (mat == 40u && uIsCar > 0) boost = mix(2.2, 6.2, night);\n"
-    "        if (mat == 40u && uIsCar == 0) boost = mix(1.4, 5.8, smoothstep(0.12, 0.45, night));\n"
-    "        color = toLin(em) * boost;\n"
-    "    }\n"
-    "    /* Underwater caustics below sea level. */\n"
-    "    if (vRelPos.y + uFogParams.z < 0.0) {\n"
-    "        float c1 = texture(uNoiseTex, vWorldPos.xz * 0.16 + vec2(uAtmosphere.x * 0.05, 0.0)).b;\n"
-    "        float c2 = texture(uNoiseTex, vWorldPos.xz * 0.22 - vec2(0.0, uAtmosphere.x * 0.04)).b;\n"
-    "        float caustic = pow(clamp(1.0 - abs(c1 - c2) * 2.4, 0.0, 1.0), 3.0);\n"
-    "        color += vec3(0.16, 0.42, 0.48) * caustic * smoothstep(-10.0, -0.2, vRelPos.y + uFogParams.z);\n"
-    "        color = mix(color, vec3(0.03, 0.18, 0.24), clamp(-(vRelPos.y + uFogParams.z) * 0.12, 0.0, 0.85));\n"
-    "    }\n"
-    "    /* Exponential height + distance aerial perspective fog. */\n"
-    "    float fogBase = clamp((dist - uFogParams.x * 0.18) / max(uFogParams.x * 1.15, 20.0), 0.0, 1.0);\n"
-    "    float hFactor = exp(-max(vRelPos.y + uFogParams.z - 8.0, 0.0) * 0.018);\n"
-    "    float fogAmt = clamp(1.0 - exp(-dist * uFogParams.y * mix(0.65, 1.35, hFactor)), 0.0, 1.0);\n"
-    "    fogAmt = max(fogAmt, fogBase * fogBase * 0.72);\n"
-    "    vec3 fCol = toLin(uFogCol);\n"
-    "    float sGlow = pow(max(dot(-V, uSunDir), 0.0), 6.0) * smoothstep(-0.12, 0.2, uSunDir.y) * (1.0 - uWeather.x * 0.65);\n"
-    "    fCol += toLin(uSunCol) * sGlow * 0.35;\n"
-    "    if (uFogParams.w > 0.5) {\n"
-    "        fCol = vec3(0.03, 0.19, 0.26);\n"
-    "        fogAmt = clamp(1.0 - exp(-dist * 0.12), 0.0, 0.96);\n"
-    "    }\n"
-    "    color = mix(color, fCol, fogAmt);\n"
-    "    FragColor = vec4(color, 1.0);\n"
-    "}\n"
-};
-
-/* ---------- Distant Horizon Terrain & City Skyline ---------- */
-static const char *const VS_HORIZON[] = {
-    "#version 330 core\n"
-    "layout(location=0) in vec3 aPos;\n"
-    "layout(location=1) in vec3 aNormal;\n"
-    "layout(location=2) in vec2 aUV;\n"
-    "layout(location=3) in uvec4 aAttr;\n"
-    "uniform mat4 uViewProj;\n"
-    "uniform vec3 uOffset;\n"
-    "out vec3 vRelPos;\n"
-    "out vec3 vNormal;\n"
-    "out vec2 vUV;\n"
-    "flat out uvec4 vAttr;\n"
-    "void main() {\n"
-    "    vec3 rel = aPos + uOffset;\n"
-    "    vRelPos = rel;\n"
-    "    vNormal = aNormal;\n"
-    "    vUV = aUV;\n"
-    "    vAttr = aAttr;\n"
-    "    gl_Position = uViewProj * vec4(rel, 1.0);\n"
-    "}\n"
-};
-
-static const char *const FS_HORIZON[] = {
-    "#version 330 core\n"
-    "in vec3 vRelPos;\n"
-    "in vec3 vNormal;\n"
-    "in vec2 vUV;\n"
-    "flat in uvec4 vAttr;\n"
-    "out vec4 FragColor;\n"
-    "uniform sampler2DArray uAlbedoArr;\n"
-    "uniform sampler2D uNoiseTex;\n"
-    "uniform vec3 uCamOrigin;\n"
-    "uniform vec4 uSkipBox;\n" /* minX, maxX, minZ, maxZ in world coords */
-    "uniform vec3 uLightDir;\n"
-    "uniform vec3 uSunDir;\n"
-    "uniform vec3 uSunCol;\n"
-    "uniform vec3 uSkyZenith;\n"
-    "uniform vec3 uSkyHorizon;\n"
-    "uniform vec3 uAmbientCol;\n"
-    "uniform vec3 uFogCol;\n"
-    "uniform vec4 uFogParams;\n"
-    "uniform vec4 uAtmosphere;\n"
-    "uniform vec4 uWeather;\n"
-    "uniform int uIsCity;\n"
-    "vec3 toLin(vec3 s) { return pow(max(s, vec3(0.0)), vec3(2.2)); }\n"
-    "float hash12(vec2 p) {\n"
-    "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
-    "    p3 += dot(p3, p3.yzx + 33.33);\n"
-    "    return fract((p3.x + p3.y) * p3.z);\n"
-    "}\n"
-    "void main() {\n"
-    "    vec3 wxz = vRelPos + uCamOrigin;\n"
-    "    if (wxz.x > uSkipBox.x && wxz.x < uSkipBox.y && wxz.z > uSkipBox.z && wxz.z < uSkipBox.w) discard;\n"
-    "    uint mat = min(vAttr.x, 45u);\n"
-    "    uint flags = vAttr.z;\n"
-    "    vec3 N = normalize(vNormal);\n"
-    "    vec3 V = normalize(-vRelPos);\n"
-    "    float dist = length(vRelPos);\n"
-    "    vec3 albedo = toLin(texture(uAlbedoArr, vec3(vUV, float(mat))).rgb);\n"
-    "    float tint = float(vAttr.y) / 128.0;\n"
-    "    albedo *= tint * mix(0.86, 1.14, texture(uNoiseTex, wxz.xz * 0.008).g);\n"
-    "    float night = uAtmosphere.y;\n"
-    "    if (uWeather.z > 0.05 && N.y > 0.55) {\n"
-    "        albedo = mix(albedo, vec3(0.84, 0.89, 0.96), uWeather.z * 0.8);\n"
-    "    }\n"
-    "    float ndl = max(dot(N, uLightDir), 0.0);\n"
-    "    vec3 sunLin = toLin(uSunCol) * mix(2.3, 0.45, night);\n"
-    "    float hemi = N.y * 0.5 + 0.5;\n"
-    "    vec3 amb = mix(toLin(uAmbientCol) * 0.35, mix(toLin(uSkyHorizon) * 0.6, toLin(uSkyZenith), hemi), hemi);\n"
-    "    vec3 color = albedo * (ndl * sunLin * 0.65 + amb * mix(0.95, 0.5, night));\n"
-    "    /* Procedural lit window grids on distant skyscrapers at night! */\n"
-    "    if (uIsCity > 0 && abs(N.y) < 0.3 && night > 0.15) {\n"
-    "        vec2 wu = (abs(N.x) > 0.5) ? vec2(wxz.z, wxz.y) : vec2(wxz.x, wxz.y);\n"
-    "        vec2 cell = floor(wu * vec2(0.32, 0.28));\n"
-    "        vec2 f = fract(wu * vec2(0.32, 0.28));\n"
-    "        float mask = step(0.18, f.x) * step(f.x, 0.82) * step(0.24, f.y) * step(f.y, 0.78);\n"
-    "        float h = hash12(cell);\n"
-    "        if (h > 0.72) {\n"
-    "            vec3 wc = mix(vec3(1.0, 0.76, 0.40), vec3(0.75, 0.86, 1.0), fract(h * 13.7));\n"
-    "            color += wc * mask * smoothstep(0.15, 0.55, night) * 1.45;\n"
-    "        }\n"
-    "    }\n"
-    "    if ((flags & 8u) != 0u) {\n"
-    "        float blink = 0.5 + 0.5 * sin(uAtmosphere.x * 2.6);\n"
-    "        color = vec3(2.8, 0.22, 0.18) * (0.4 + 0.8 * blink);\n"
-    "    }\n"
-    "    float fogAmt = clamp(1.0 - exp(-dist * uFogParams.y * 0.65), 0.0, 1.0);\n"
-    "    float farFade = smoothstep(uFogParams.x * 0.42, uFogParams.x * 1.02, dist);\n"
-    "    fogAmt = max(fogAmt, farFade * farFade);\n"
-    "    vec3 fCol = toLin(uFogCol);\n"
-    "    float sGlow = pow(max(dot(-V, uSunDir), 0.0), 6.0) * smoothstep(-0.12, 0.2, uSunDir.y) * (1.0 - uWeather.x * 0.65);\n"
-    "    fCol += toLin(uSunCol) * sGlow * 0.35;\n"
-    "    color = mix(color, fCol, fogAmt);\n"
-    "    FragColor = vec4(color, 1.0);\n"
-    "}\n"
-};
-
-/* ---------- Planar Water with Real Reflections, Depth Absorption, Ripples & Foam ---------- */
-static const char *const VS_WATER[] = {
-    "#version 330 core\n"
-    "layout(location=0) in vec3 aPos;\n"
-    "layout(location=1) in vec3 aNormal;\n"
-    "layout(location=2) in vec2 aUV;\n"
-    "layout(location=3) in uvec4 aAttr;\n"
-    "uniform mat4 uViewProj;\n"
-    "uniform mat4 uReflVP;\n"
-    "uniform mat4 uModel;\n"
-    "uniform vec3 uCamOrigin;\n"
-    "uniform float uTime;\n"
-    "uniform float uWaveScale;\n"
-    "out vec3 vRelPos;\n"
-    "out vec3 vWorldPos;\n"
-    "out vec4 vClipPos;\n"
-    "out vec4 vReflClip;\n"
-    "void main() {\n"
-    "    vec4 rel = uModel * vec4(aPos, 1.0);\n"
-    "    vec3 w = rel.xyz + uCamOrigin;\n"
-    "    float wave = (sin(w.x * 0.45 + uTime * 1.7) * 0.035 + cos(w.z * 0.38 - uTime * 1.35) * 0.03) * uWaveScale;\n"
-    "    rel.y += wave;\n"
-    "    vRelPos = rel.xyz;\n"
-    "    vWorldPos = rel.xyz + mod(uCamOrigin, 1024.0);\n"
-    "    vClipPos = uViewProj * rel;\n"
-    "    vReflClip = uReflVP * rel;\n"
-    "    gl_Position = vClipPos;\n"
-    "}\n"
-};
-
-static const char *const FS_WATER[] = {
-    "#version 330 core\n"
-    "in vec3 vRelPos;\n"
-    "in vec3 vWorldPos;\n"
-    "in vec4 vClipPos;\n"
-    "in vec4 vReflClip;\n"
-    "out vec4 FragColor;\n"
-    "uniform sampler2D uReflTex;\n"
-    "uniform sampler2D uSceneColor;\n"
-    "uniform sampler2D uSceneDepth;\n"
-    "uniform sampler2D uNoiseTex;\n"
-    "uniform vec4 uSkipBox;\n"
-    "uniform vec3 uCamOrigin;\n"
-    "uniform vec3 uSunDir;\n"
-    "uniform vec3 uSunCol;\n"
-    "uniform vec3 uSkyZenith;\n"
-    "uniform vec3 uSkyHorizon;\n"
-    "uniform vec3 uFogCol;\n"
-    "uniform vec4 uFogParams;\n"
-    "uniform vec4 uAtmosphere;\n"
-    "uniform vec4 uWeather;\n"
-    "uniform vec2 uDepthRange;\n" /* near, far */
-    "uniform int uHasRefl;\n"
-    "uniform int uSkipInside;\n"
-    "vec3 toLin(vec3 s) { return pow(max(s, vec3(0.0)), vec3(2.2)); }\n"
-    "float linDepth(float z) {\n"
-    "    float n = uDepthRange.x, f = uDepthRange.y;\n"
-    "    return (2.0 * n * f) / (f + n - (z * 2.0 - 1.0) * (f - n));\n"
-    "}\n"
-    "float hash12(vec2 p) {\n"
-    "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
-    "    p3 += dot(p3, p3.yzx + 33.33);\n"
-    "    return fract((p3.x + p3.y) * p3.z);\n"
-    "}\n"
-    "void main() {\n"
-    "    if (uSkipInside > 0) {\n"
-    "        vec3 wxz = vRelPos + uCamOrigin;\n"
-    "        if (wxz.x > uSkipBox.x && wxz.x < uSkipBox.y && wxz.z > uSkipBox.z && wxz.z < uSkipBox.w) discard;\n"
-    "    }\n"
-    "    float time = uAtmosphere.x;\n"
-    "    float night = uAtmosphere.y;\n"
-    "    float rain = uWeather.y;\n"
-    "    float dist = length(vRelPos);\n"
-    "    vec2 screenUV = (vClipPos.xy / max(vClipPos.w, 1e-4)) * 0.5 + 0.5;\n"
-    "    vec3 V = normalize(-vRelPos);\n"
-    "    /* Multi-octave animated wave normal + raindrop concentric rings. */\n"
-    "    vec2 p1 = vWorldPos.xz * 0.055 + vec2(time * 0.032, time * 0.018);\n"
-    "    vec2 p2 = vWorldPos.xz * 0.115 - vec2(time * 0.024, time * 0.041);\n"
-    "    float h0 = texture(uNoiseTex, p1).g * 0.55 + texture(uNoiseTex, p2).r * 0.45;\n"
-    "    float hx = texture(uNoiseTex, p1 + vec2(0.012, 0.0)).g * 0.55 + texture(uNoiseTex, p2 + vec2(0.02, 0.0)).r * 0.45;\n"
-    "    float hz = texture(uNoiseTex, p1 + vec2(0.0, 0.012)).g * 0.55 + texture(uNoiseTex, p2 + vec2(0.0, 0.02)).r * 0.45;\n"
-    "    float wAmp = mix(2.2, 4.4, uWeather.x * 0.5 + rain * 0.6);\n"
-    "    vec3 N = normalize(vec3((h0 - hx) * wAmp, 1.0, (h0 - hz) * wAmp));\n"
-    "    if (rain > 0.08 && dist < 75.0) {\n"
-    "        vec2 rc = floor(vWorldPos.xz * 1.4);\n"
-    "        vec2 rf = fract(vWorldPos.xz * 1.4) - 0.5;\n"
-    "        float rt = fract(time * 1.5 + hash12(rc));\n"
-    "        float rr = length(rf);\n"
-    "        float ring = sin((rr - rt * 0.46) * 60.0) * exp(-abs(rr - rt * 0.46) * 26.0) * (1.0 - rt);\n"
-    "        N = normalize(N + vec3(rf.x, 0.0, rf.y) * ring * 0.48 * rain);\n"
-    "    }\n"
-    "    /* True optical water depth from resolved scene depth buffer. */\n",
-    "    float bgZ = linDepth(texture(uSceneDepth, screenUV).r);\n"
-    "    float surfZ = linDepth(gl_FragCoord.z);\n"
-    "    float depth = max(bgZ - surfZ, 0.0);\n"
-    "    /* Planar reflection (flipped screen UV) with fallback analytic sky reflection. */\n"
-    "    vec3 R = reflect(-V, N);\n"
-    "    vec3 skyR = mix(toLin(uSkyHorizon), toLin(uSkyZenith), pow(clamp(R.y, 0.0, 1.0), 0.55));\n"
-    "    vec3 refl = skyR;\n"
-    "    if (uHasRefl > 0) {\n"
-    "        vec2 rUV = (vReflClip.xy / max(vReflClip.w, 1e-4)) * 0.5 + 0.5;\n"
-    "        rUV = clamp(rUV + N.xz * 0.045, vec2(0.002), vec2(0.998));\n"
-    "        refl = texture(uReflTex, rUV).rgb;\n"
-    "    }\n"
-    "    /* Distorted refraction with Beer-Lambert depth absorption. */\n"
-    "    vec2 refUV = clamp(screenUV + N.xz * clamp(depth * 0.015, 0.0, 0.025), vec2(0.002), vec2(0.998));\n"
-    "    vec3 under = texture(uSceneColor, refUV).rgb;\n"
-    "    vec3 absorb = exp(-vec3(0.45, 0.16, 0.11) * depth);\n"
-    "    vec3 deepCol = mix(vec3(0.02, 0.11, 0.17), vec3(0.006, 0.022, 0.045), night);\n"
-    "    vec3 refr = mix(deepCol, under * mix(vec3(0.65, 0.88, 0.90), vec3(1.0), absorb), clamp(absorb.g * 1.15, 0.0, 1.0));\n"
-    "    float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);\n"
-    "    fres = clamp(fres * 1.15, 0.04, 0.96);\n"
-    "    vec3 col = mix(refr, refl, fres);\n"
-    "    /* Crisp sun / moon sparkling specular path. */\n"
-    "    vec3 L = (night > 0.5) ? normalize(-uSunDir) : uSunDir;\n"
-    "    vec3 H = normalize(V + L);\n"
-    "    float spec = pow(max(dot(N, H), 0.0), 260.0) * 6.5;\n"
-    "    float broad = pow(max(dot(N, H), 0.0), 24.0) * 0.25;\n"
-    "    col += toLin(uSunCol) * (spec + broad) * mix(1.0, 0.28, night) * (1.0 - uWeather.x * 0.72);\n"
-    "    /* Shoreline soft animated foam. */\n"
-    "    float foamNoise = texture(uNoiseTex, vWorldPos.xz * 0.28 + vec2(time * 0.04, 0.0)).g;\n"
-    "    float foam = smoothstep(0.65, 0.04, depth + (foamNoise - 0.5) * 0.28);\n"
-    "    col = mix(col, mix(vec3(0.82, 0.88, 0.92), vec3(0.18, 0.22, 0.30), night), foam * 0.55);\n"
-    "    float fogAmt = clamp(1.0 - exp(-dist * uFogParams.y * 0.85), 0.0, 1.0);\n"
-    "    float farFade = smoothstep(uFogParams.x * 0.45, uFogParams.x * 1.0, dist);\n"
-    "    fogAmt = max(fogAmt, farFade * farFade);\n"
-    "    col = mix(col, toLin(uFogCol), fogAmt);\n"
-    "    FragColor = vec4(col, clamp(smoothstep(0.0, 0.14, depth) * 0.95 + 0.35, 0.0, 1.0));\n"
-    "}\n"
-};
-
-/* ---------- 3D Instanced Rain / Snow / Weather Particles ---------- */
-static const char *const VS_WEATHER[] = {
-    "#version 330 core\n"
-    "layout(location=0) in vec2 aCorner;\n" /* quad -0.5..0.5 */
-    "uniform mat4 uViewProj;\n"
-    "uniform vec3 uCamRight;\n"
-    "uniform vec3 uCamUp;\n"
-    "uniform vec3 uCamOrigin;\n"
-    "uniform vec4 uWeather;\n" /* x=rain_amt, y=snow_amt, z=wind, w=time */
-    "uniform vec3 uSunCol;\n"
-    "uniform float uNight;\n"
-    "uniform float uLightning;\n"
-    "out vec2 vUV;\n"
-    "out float vAlpha;\n"
-    "out float vIsSnow;\n"
-    "float h11(float p) {\n"
-    "    p = fract(p * 0.1031);\n"
-    "    p *= p + 33.33;\n"
-    "    return fract(p * (p + p));\n"
-    "}\n"
-    "void main() {\n"
-    "    float id = float(gl_InstanceID);\n"
-    "    float r0 = h11(id * 1.13 + 0.7);\n"
-    "    float r1 = h11(id * 2.71 + 3.1);\n"
-    "    float r2 = h11(id * 4.37 + 7.9);\n"
-    "    float snow = (uWeather.y > uWeather.x) ? 1.0 : 0.0;\n"
-    "    vIsSnow = snow;\n"
-    "    float time = uWeather.w;\n"
-    "    float wind = uWeather.z;\n"
-    "    vec3 box = snow > 0.5 ? vec3(44.0, 26.0, 44.0) : vec3(38.0, 28.0, 38.0);\n"
-    "    float fallSpd = snow > 0.5 ? (1.4 + r2 * 1.2) : (16.0 + r2 * 10.0);\n"
-    "    vec3 p = vec3(r0, r1, r2) * box;\n"
-    "    p.y -= time * fallSpd;\n"
-    "    p.x += time * (snow > 0.5 ? (0.8 * wind + sin(time * 1.1 + r0 * 25.0) * 0.9) : (2.6 * wind));\n"
-    "    p.z += time * (snow > 0.5 ? (0.5 * wind + cos(time * 0.9 + r1 * 22.0) * 0.7) : (1.5 * wind));\n"
-    "    /* Wrap smoothly around camera world origin so density follows the player seamlessly. */\n"
-    "    vec3 rel = mod(p - uCamOrigin, box) - box * 0.5;\n"
-    "    float dist = length(rel);\n"
-    "    float fade = smoothstep(0.8, 3.2, dist) * smoothstep(box.x * 0.55, box.x * 0.25, dist);\n"
-    "    vec3 upAxis = snow > 0.5 ? uCamUp : normalize(vec3(-2.6 * wind, fallSpd, -1.5 * wind));\n"
-    "    vec3 sideAxis = normalize(cross(upAxis, normalize(rel + vec3(0.001, 0.0, 0.001))));\n"
-    "    float w = snow > 0.5 ? (0.045 + r0 * 0.045) : (0.012 + r0 * 0.008);\n"
-    "    float h = snow > 0.5 ? w : (0.55 + r2 * 0.70);\n"
-    "    vec3 wp = rel + sideAxis * (aCorner.x * w) + upAxis * (aCorner.y * h);\n"
-    "    vUV = aCorner * 2.0;\n"
-    "    vAlpha = fade * (snow > 0.5 ? uWeather.y * 0.85 : uWeather.x * 0.52);\n"
-    "    gl_Position = uViewProj * vec4(wp, 1.0);\n"
-    "}\n"
-};
-
-static const char *const FS_WEATHER[] = {
-    "#version 330 core\n"
-    "in vec2 vUV;\n"
-    "in float vAlpha;\n"
-    "in float vIsSnow;\n"
-    "out vec4 FragColor;\n"
-    "uniform vec3 uSunCol;\n"
-    "uniform float uNight;\n"
-    "uniform float uLightning;\n"
-    "void main() {\n"
-    "    float a;\n"
-    "    vec3 col;\n"
-    "    if (vIsSnow > 0.5) {\n"
-    "        float d = length(vUV);\n"
-    "        a = smoothstep(1.0, 0.2, d) * vAlpha;\n"
-    "        col = mix(vec3(0.92, 0.95, 1.0), vec3(0.32, 0.38, 0.52), uNight * 0.7);\n"
-    "    } else {\n"
-    "        float streak = smoothstep(1.0, 0.0, abs(vUV.x)) * smoothstep(1.0, 0.15, abs(vUV.y));\n"
-    "        a = streak * vAlpha;\n"
-    "        col = mix(vec3(0.76, 0.84, 0.95), vec3(0.30, 0.36, 0.50), uNight * 0.72) + vec3(0.6, 0.7, 1.0) * uLightning;\n"
-    "    }\n"
-    "    if (a < 0.01) discard;\n"
-    "    FragColor = vec4(col, a);\n"
-    "}\n"
-};
-
-/* ---------- Lightning Sky Bolt ---------- */
-static const char *const VS_LIGHTNING[] = {
-    "#version 330 core\n"
-    "uniform mat4 uViewProj;\n"
-    "uniform vec3 uBoltDir;\n"
-    "uniform float uSeed;\n"
-    "uniform float uFlash;\n"
-    "out float vAlpha;\n"
-    "float h11(float p) { return fract(sin(p * 127.1 + uSeed * 311.7) * 43758.5453); }\n"
-    "void main() {\n"
-    "    int i = gl_VertexID;\n"
-    "    float t = float(i) / 16.0;\n"
-    "    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), uBoltDir));\n"
-    "    vec3 base = uBoltDir * 420.0;\n"
-    "    float jag = (h11(float(i)) - 0.5) * 48.0 * sin(t * 3.14159);\n"
-    "    vec3 p = base + vec3(0.0, (1.0 - t) * 260.0 - 20.0, 0.0) + right * jag;\n"
-    "    vAlpha = uFlash;\n"
-    "    gl_Position = uViewProj * vec4(p, 1.0);\n"
-    "}\n"
-};
-
-static const char *const FS_LIGHTNING[] = {
-    "#version 330 core\n"
-    "in float vAlpha;\n"
-    "out vec4 FragColor;\n"
-    "void main() {\n"
-    "    FragColor = vec4(vec3(2.8, 3.2, 5.5) * vAlpha, vAlpha);\n"
-    "}\n"
-};
-
-/* ---------- SSAO + Bilateral Blur ---------- */
-static const char *const FS_SSAO[] = {
-    "#version 330 core\n"
-    "in vec2 vUV;\n"
-    "out vec4 FragColor;\n"
-    "uniform sampler2D uDepthTex;\n"
-    "uniform sampler2D uNoiseTex;\n"
-    "uniform mat4 uProj;\n"
-    "uniform mat4 uInvProj;\n"
-    "uniform vec2 uNoiseScale;\n"
-    "uniform int uTaps;\n"
-    "vec3 viewPos(vec2 uv) {\n"
-    "    float z = texture(uDepthTex, uv).r;\n"
-    "    vec4 c = uInvProj * vec4(uv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);\n"
-    "    return c.xyz / max(c.w, 1e-6);\n"
-    "}\n"
-    "const vec3 KERNEL[12] = vec3[12](\n"
-    "    vec3( 0.05,  0.04, 0.14), vec3(-0.18,  0.09, 0.22), vec3( 0.24, -0.15, 0.19),\n"
-    "    vec3(-0.12, -0.28, 0.25), vec3( 0.35,  0.22, 0.32), vec3(-0.42,  0.14, 0.28),\n"
-    "    vec3( 0.16,  0.48, 0.35), vec3(-0.26, -0.45, 0.38), vec3( 0.56, -0.28, 0.42),\n"
-    "    vec3(-0.54,  0.42, 0.45), vec3( 0.08, -0.68, 0.48), vec3(-0.08,  0.65, 0.58));\n"
-    "void main() {\n"
-    "    float d = texture(uDepthTex, vUV).r;\n"
-    "    if (d >= 0.9999) { FragColor = vec4(1.0); return; }\n"
-    "    vec3 P = viewPos(vUV);\n"
-    "    float dist = -P.z;\n"
-    "    if (dist > 95.0) { FragColor = vec4(1.0); return; }\n"
-    "    vec3 N = normalize(cross(dFdx(P), dFdy(P)));\n"
-    "    float ang = texture(uNoiseTex, vUV * uNoiseScale).a * 6.28318;\n"
-    "    vec3 rvec = vec3(cos(ang), sin(ang), 0.0);\n"
-    "    vec3 T = normalize(rvec - N * dot(rvec, N));\n"
-    "    vec3 B = cross(N, T);\n"
-    "    mat3 TBN = mat3(T, B, N);\n"
-    "    float radius = 0.65;\n"
-    "    float occ = 0.0;\n"
-    "    int n = clamp(uTaps, 4, 12);\n"
-    "    for (int i = 0; i < 12; i++) {\n"
-    "        if (i >= n) break;\n"
-    "        vec3 s = P + TBN * KERNEL[i] * radius;\n"
-    "        vec4 clip = uProj * vec4(s, 1.0);\n"
-    "        vec2 suv = (clip.xy / max(clip.w, 1e-5)) * 0.5 + 0.5;\n"
-    "        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;\n"
-    "        float sz = viewPos(suv).z;\n"
-    "        float check = smoothstep(0.0, 1.0, radius / max(abs(P.z - sz), 0.01));\n"
-    "        occ += ((sz >= s.z + 0.04) ? 1.0 : 0.0) * check;\n"
-    "    }\n"
-    "    float ao = 1.0 - (occ / float(n)) * 0.72 * smoothstep(95.0, 40.0, dist);\n"
-    "    FragColor = vec4(vec3(clamp(ao, 0.25, 1.0)), 1.0);\n"
-    "}\n"
-};
-
-static const char *const FS_SSAO_BLUR[] = {
-    "#version 330 core\n"
-    "in vec2 vUV;\n"
-    "out vec4 FragColor;\n"
-    "uniform sampler2D uTex;\n"
-    "uniform vec2 uTexel;\n"
-    "void main() {\n"
-    "    float sum = 0.0;\n"
-    "    for (int y = -1; y <= 1; y++)\n"
-    "        for (int x = -1; x <= 1; x++)\n"
-    "            sum += texture(uTex, vUV + vec2(float(x), float(y)) * uTexel).r;\n"
-    "    FragColor = vec4(vec3(sum / 9.0), 1.0);\n"
-    "}\n"
-};
-
-/* ---------- Bloom Bright-Pass + Separable Gaussian Blur ---------- */
-static const char *const FS_BRIGHT[] = {
-    "#version 330 core\n"
-    "in vec2 vUV;\n"
-    "out vec4 FragColor;\n"
-    "uniform sampler2D uTex;\n"
-    "uniform float uThreshold;\n"
-    "void main() {\n"
-    "    vec3 c = texture(uTex, vUV).rgb;\n"
-    "    c = min(c, vec3(12.0));\n"
-    "    float br = max(c.r, max(c.g, c.b));\n"
-    "    float knee = 0.45;\n"
-    "    float soft = clamp(br - uThreshold + knee, 0.0, 2.0 * knee);\n"
-    "    soft = soft * soft / max(4.0 * knee, 1e-4);\n"
-    "    float contrib = max(soft, br - uThreshold) / max(br, 1e-4);\n"
-    "    FragColor = vec4(c * max(contrib, 0.0), 1.0);\n"
-    "}\n"
-};
-
-static const char *const FS_BLUR[] = {
-    "#version 330 core\n"
-    "in vec2 vUV;\n"
-    "out vec4 FragColor;\n"
-    "uniform sampler2D uTex;\n"
-    "uniform vec2 uDir;\n"
-    "void main() {\n"
-    "    vec3 c = texture(uTex, vUV).rgb * 0.227027;\n"
-    "    c += texture(uTex, vUV + uDir * 1.384615).rgb * 0.316216;\n"
-    "    c += texture(uTex, vUV - uDir * 1.384615).rgb * 0.316216;\n"
-    "    c += texture(uTex, vUV + uDir * 3.230769).rgb * 0.070270;\n"
-    "    c += texture(uTex, vUV - uDir * 3.230769).rgb * 0.070270;\n"
-    "    FragColor = vec4(c, 1.0);\n"
-    "}\n"
-};
-
-/* ---------- Final Composite: SSAO, God Rays, Bloom, Heatwave, ACES, FXAA, Dither ---------- */
-static const char *const FS_COMPOSITE[] = {
-    "#version 330 core\n"
-    "in vec2 vUV;\n"
-    "out vec4 FragColor;\n"
-    "uniform sampler2D uScene;\n"
-    "uniform sampler2D uDepth;\n"
-    "uniform sampler2D uBloom;\n"
-    "uniform sampler2D uSSAO;\n"
-    "uniform sampler2D uNoiseTex;\n"
-    "uniform vec2 uTexel;\n"
-    "uniform vec2 uSunUV;\n"
-    "uniform vec4 uPost;\n"     /* x=exposure, y=bloom_str, z=ssao_on, w=god_rays_on */
-    "uniform vec4 uAtmosphere;\n"/* x=time, y=night, z=dusk, w=heat */
-    "uniform vec4 uExtra;\n"    /* x=underwater, y=rain, z=sun_vis, w=lightning */
-    "uniform vec3 uSunCol;\n"
-    "float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
-    "vec3 aces(vec3 x) {\n"
-    "    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);\n"
-    "}\n"
-    "vec3 samplePost(vec2 uv) {\n"
-    "    /* Subtle heatwave horizon shimmer in Heatwave weather. */\n"
-    "    if (uAtmosphere.w > 0.05) {\n"
-    "        float mask = smoothstep(0.32, 0.58, uv.y) * smoothstep(0.88, 0.58, uv.y);\n"
-    "        uv.x += sin(uv.y * 85.0 + uAtmosphere.x * 5.2) * 0.0014 * uAtmosphere.w * mask;\n"
-    "    }\n"
-    "    /* Gentle underwater wobble when camera is submerged. */\n"
-    "    if (uExtra.x > 0.5) {\n"
-    "        uv.x += sin(uv.y * 28.0 + uAtmosphere.x * 3.1) * 0.003;\n"
-    "        uv.y += cos(uv.x * 22.0 + uAtmosphere.x * 2.4) * 0.0025;\n"
-    "    }\n"
-    "    uv = clamp(uv, vec2(0.001), vec2(0.999));\n"
-    "    vec3 hdr = texture(uScene, uv).rgb;\n"
-    "    if (uPost.z > 0.5) {\n"
-    "        float ao = texture(uSSAO, uv).r;\n"
-    "        hdr *= mix(1.0, ao, 0.85);\n"
-    "    }\n"
-    "    hdr += texture(uBloom, uv).rgb * uPost.y;\n"
-    "    hdr *= uPost.x;\n"
-    "    hdr += vec3(0.18, 0.22, 0.35) * uExtra.w * 0.22;\n"
-    "    vec3 col = aces(hdr);\n"
-    "    /* Subtle color grading: warm golden hour & rich nocturnal contrast. */\n"
-    "    col = mix(col, col * vec3(1.06, 0.99, 0.92), uAtmosphere.z * 0.35);\n"
-    "    col = mix(col, col * vec3(0.94, 0.98, 1.06), uAtmosphere.y * 0.28);\n"
-    "    if (uExtra.x > 0.5) col = mix(col, vec3(0.04, 0.32, 0.38), 0.32);\n"
-    "    /* Mild cinematic saturation boost. */\n"
-    "    float l = luma(col);\n"
-    "    col = clamp(mix(vec3(l), col, mix(1.12, 1.04, uAtmosphere.y)), 0.0, 1.0);\n"
-    "    return col;\n"
-    "}\n"
-    "void main() {\n"
-    "    /* Edge-aware FXAA-style luminance anti-aliasing over the tonemapped frame. */\n",
-    "    vec3 cM = samplePost(vUV);\n"
-    "    vec3 cN = samplePost(vUV + vec2(0.0, uTexel.y));\n"
-    "    vec3 cS = samplePost(vUV - vec2(0.0, uTexel.y));\n"
-    "    vec3 cE = samplePost(vUV + vec2(uTexel.x, 0.0));\n"
-    "    vec3 cW = samplePost(vUV - vec2(uTexel.x, 0.0));\n"
-    "    float lM = luma(cM), lN = luma(cN), lS = luma(cS), lE = luma(cE), lW = luma(cW);\n"
-    "    float lMin = min(lM, min(min(lN, lS), min(lE, lW)));\n"
-    "    float lMax = max(lM, max(max(lN, lS), max(lE, lW)));\n"
-    "    float contrast = lMax - lMin;\n"
-    "    vec3 col = cM;\n"
-    "    if (contrast > max(0.0312, lMax * 0.125)) {\n"
-    "        vec3 cNE = samplePost(vUV + vec2(uTexel.x, uTexel.y));\n"
-    "        vec3 cNW = samplePost(vUV + vec2(-uTexel.x, uTexel.y));\n"
-    "        vec3 cSE = samplePost(vUV + vec2(uTexel.x, -uTexel.y));\n"
-    "        vec3 cSW = samplePost(vUV + vec2(-uTexel.x, -uTexel.y));\n"
-    "        float lNE = luma(cNE), lNW = luma(cNW), lSE = luma(cSE), lSW = luma(cSW);\n"
-    "        vec2 dir;\n"
-    "        dir.x = -((lNW + lNE) - (lSW + lSE));\n"
-    "        dir.y =  ((lNW + lSW) - (lNE + lSE));\n"
-    "        float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);\n"
-    "        float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);\n"
-    "        dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * uTexel;\n"
-    "        vec3 rgbA = 0.5 * (samplePost(vUV + dir * -0.1667) + samplePost(vUV + dir * 0.1667));\n"
-    "        vec3 rgbB = rgbA * 0.5 + 0.25 * (samplePost(vUV + dir * -0.5) + samplePost(vUV + dir * 0.5));\n"
-    "        float lB = luma(rgbB);\n"
-    "        col = (lB < lMin || lB > lMax) ? rgbA : rgbB;\n"
-    "    }\n"
-    "    /* Single-pass radial screen-space sun shafts / god rays (outside FXAA loop). */\n"
-    "    if (uPost.w > 0.5 && uExtra.z > 0.05 && uExtra.x < 0.5) {\n"
-    "        vec2 delta = (vUV - uSunUV) * (0.62 / 12.0);\n"
-    "        vec2 sp = vUV;\n"
-    "        float rays = 0.0;\n"
-    "        float wt = 1.0;\n"
-    "        for (int i = 0; i < 12; i++) {\n"
-    "            sp -= delta;\n"
-    "            float sky = (texture(uDepth, clamp(sp, vec2(0.001), vec2(0.999))).r >= 0.9998) ? 1.0 : 0.0;\n"
-    "            rays += sky * wt;\n"
-    "            wt *= 0.87;\n"
-    "        }\n"
-    "        float sunDist = smoothstep(1.15, 0.0, length(vUV - uSunUV));\n"
-    "        col = clamp(col + uSunCol * (rays / 12.0) * sunDist * uExtra.z * 0.24, 0.0, 1.0);\n"
-    "    }\n"
-    "    /* Subtle vignette. */\n"
-    "    vec2 q = vUV * 2.0 - 1.0;\n"
-    "    col *= 1.0 - dot(q, q) * 0.11;\n"
-    "    /* Linear -> sRGB gamma + subtle anti-banding dither. */\n"
-    "    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));\n"
-    "    float dither = (texture(uNoiseTex, gl_FragCoord.xy / 256.0).a - 0.5) / 255.0;\n"
-    "    FragColor = vec4(clamp(col + dither, 0.0, 1.0), 1.0);\n"
-    "}\n"
-};
-
-/* ---------- Animated GPU Menu Backdrop (Twilight Skyline + Reflections + Stars) ---------- */
-static const char *const FS_MENU[] = {
-    "#version 330 core\n"
-    "in vec2 vUV;\n"
-    "out vec4 FragColor;\n"
-    "uniform float uTime;\n"
-    "uniform vec2 uRes;\n"
-    "float h11(float p) { return fract(sin(p * 127.1) * 43758.5453); }\n"
-    "float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
-    "vec3 skyline(vec2 uv, float horizon) {\n"
-    "    /* Rich golden-hour-to-twilight sky. */\n"
-    "    vec3 top = vec3(0.05, 0.09, 0.22);\n"
-    "    vec3 mid = vec3(0.24, 0.24, 0.44);\n"
-    "    vec3 bot = vec3(0.95, 0.54, 0.28);\n"
-    "    float t = clamp((uv.y - horizon) / (1.0 - horizon), 0.0, 1.0);\n"
-    "    vec3 sky = mix(bot, mid, smoothstep(0.0, 0.42, t));\n"
-    "    sky = mix(sky, top, smoothstep(0.32, 0.96, t));\n"
-    "    /* Soft sun glow just above the skyline. */\n"
-    "    vec2 sunP = vec2(0.72, horizon + 0.07);\n"
-    "    float sd = length((uv - sunP) * vec2(uRes.x / max(uRes.y, 1.0), 1.0));\n"
-    "    sky += vec3(1.0, 0.68, 0.34) * exp(-sd * 4.5) * 0.65;\n"
-    "    sky += vec3(1.4, 0.95, 0.58) * smoothstep(0.048, 0.015, sd);\n"
-    "    /* Twinkling stars high up. */\n"
-    "    vec2 sc = floor(uv * vec2(110.0, 62.0));\n"
-    "    vec2 sf = fract(uv * vec2(110.0, 62.0)) - 0.5;\n"
-    "    float sh = h21(sc);\n"
-    "    if (sh > 0.975 && t > 0.38) {\n"
-    "        float tw = 0.6 + 0.4 * sin(uTime * (2.0 + sh * 5.0) + sh * 50.0);\n"
-    "        sky += vec3(0.85, 0.92, 1.0) * smoothstep(0.25, 0.0, length(sf)) * tw * smoothstep(0.38, 0.78, t);\n"
-    "    }\n"
-    "    /* Soft drifting clouds. */\n"
-    "    for (int i = 0; i < 4; i++) {\n"
-    "        float fi = float(i);\n"
-    "        float cy = horizon + 0.20 + fi * 0.13;\n"
-    "        float cx = fract(uv.x * (0.4 + fi * 0.08) + uTime * (0.006 + fi * 0.002));\n"
-    "        float band = exp(-pow((uv.y - cy) * 14.0, 2.0)) * (0.5 + 0.5 * sin(cx * 18.8 + fi * 2.7));\n"
-    "        sky = mix(sky, mix(vec3(0.95, 0.64, 0.42), vec3(0.45, 0.38, 0.58), fi * 0.25), band * 0.22);\n"
-    "    }\n"
-    "    /* Two parallax skyscraper layers with warm lit windows & beacons. */\n",
-    "    for (int layer = 0; layer < 2; layer++) {\n"
-    "        float cols = (layer == 0) ? 26.0 : 18.0;\n"
-    "        float bx = uv.x * cols + (layer == 0 ? 0.0 : 0.4);\n"
-    "        float bi = floor(bx);\n"
-    "        float bf = fract(bx);\n"
-    "        float bh = horizon + (layer == 0 ? 0.14 : 0.05) + h11(bi + float(layer) * 97.0) * (layer == 0 ? 0.28 : 0.22);\n"
-    "        if (uv.y < bh && bf > 0.06 && bf < 0.94) {\n"
-    "            vec3 bCol = (layer == 0) ? vec3(0.11, 0.15, 0.25) : vec3(0.055, 0.075, 0.13);\n"
-    "            sky = mix(bCol, vec3(0.28, 0.22, 0.32), smoothstep(horizon, bh, uv.y) * 0.22);\n"
-    "            vec2 wc = vec2(bf * 6.0, (uv.y - horizon) * (layer == 0 ? 60.0 : 44.0));\n"
-    "            vec2 wi = floor(wc);\n"
-    "            vec2 wf = fract(wc);\n"
-    "            float win = step(0.22, wf.x) * step(wf.x, 0.78) * step(0.26, wf.y) * step(wf.y, 0.74);\n"
-    "            float wh = h21(wi + vec2(bi * 13.0, float(layer) * 71.0));\n"
-    "            if (wh > (layer == 0 ? 0.66 : 0.56)) {\n"
-    "                vec3 lit = mix(vec3(1.0, 0.78, 0.42), vec3(0.68, 0.85, 1.0), fract(wh * 9.3));\n"
-    "                sky = mix(sky, lit, win * (layer == 0 ? 0.65 : 0.92));\n"
-    "            }\n"
-    "        }\n"
-    "        /* Blinking red aviation beacons on tall background towers. */\n"
-    "        if (layer == 0 && h11(bi + 13.0) > 0.68) {\n"
-    "            vec2 bp = vec2((bi + 0.5) / cols, bh + 0.02);\n"
-    "            float bd = length((uv - bp) * vec2(uRes.x / max(uRes.y, 1.0), 1.0));\n"
-    "            float bl = 0.4 + 0.6 * sin(uTime * 2.5 + bi);\n"
-    "            sky += vec3(1.2, 0.15, 0.12) * exp(-bd * 85.0) * bl;\n"
-    "        }\n"
-    "    }\n"
-    "    /* Subtle glowing traffic light trails along waterfront bridge. */\n"
-    "    float road = exp(-pow((uv.y - horizon) * 95.0, 2.0));\n"
-    "    float car1 = exp(-pow(fract(uv.x * 1.6 - uTime * 0.12) - 0.5, 2.0) * 900.0);\n"
-    "    float car2 = exp(-pow(fract(uv.x * 1.3 + uTime * 0.09 + 0.3) - 0.5, 2.0) * 700.0);\n"
-    "    sky += road * (vec3(1.2, 0.95, 0.65) * car1 + vec3(1.1, 0.2, 0.15) * car2);\n"
-    "    return sky;\n"
-    "}\n"
-    "void main() {\n"
-    "    float horizon = 0.22;\n"
-    "    vec3 col;\n"
-    "    if (vUV.y >= horizon) {\n"
-    "        col = skyline(vUV, horizon);\n"
-    "    } else {\n"
-    "        float wy = horizon - vUV.y;\n"
-    "        float rip = sin(vUV.y * 220.0 + uTime * 2.8) * 0.004 + sin(vUV.x * 45.0 - uTime * 1.7) * 0.002;\n"
-    "        vec2 ruv = vec2(clamp(vUV.x + rip, 0.0, 1.0), clamp(horizon + wy * 1.15, horizon, 1.0));\n"
-    "        col = skyline(ruv, horizon) * vec3(0.55, 0.58, 0.68);\n"
-    "        col += vec3(0.06, 0.05, 0.07) * smoothstep(0.0, horizon, wy);\n"
-    "    }\n"
-    "    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));\n"
-    "    FragColor = vec4(col, 1.0);\n"
-    "}\n"
-};
-
-/* ---------- Premultiplied RGBA UI Overlay ---------- */
-static const char *const VS_UI[] = {
-    "#version 330 core\n"
-    "out vec2 vUV;\n"
-    "void main() {\n"
-    "    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);\n"
-    "    vUV = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);\n" /* top-down CPU pixel buffer */
-    "    gl_Position = vec4(p, 0.0, 1.0);\n"
-    "}\n"
-};
-
-static const char *const FS_UI[] = {
-    "#version 330 core\n"
-    "in vec2 vUV;\n"
-    "out vec4 FragColor;\n"
-    "uniform sampler2D uUITex;\n"
-    "void main() {\n"
-    "    /* CPU UI buffer is 0xAARRGGBB on little-endian -> BGRA bytes. */\n"
-    "    FragColor = texture(uUITex, vUV);\n"
-    "}\n"
-};
-
-#define COMPILE_ARR(dst, nm, vs, fs) do { \
-    dst = compile_parts(gl, nm, vs, (int)OG_ARRAY_LEN(vs), fs, (int)OG_ARRAY_LEN(fs)); \
-    if (!dst) { og_gl_free_shaders(g); return false; } \
-} while (0)
-
-bool og_gl_build_shaders(ClGL *g) {
-    if (!g) return false;
+bool og_gl_build_programs(ClGL *g) {
     const OgGL *gl = &g->gl;
-    COMPILE_ARR(g->sh_sky, "sky", VS_FULLSCREEN, FS_SKY);
-    COMPILE_ARR(g->sh_shadow, "shadow", VS_SHADOW, FS_SHADOW);
-    COMPILE_ARR(g->sh_world, "world", VS_WORLD, FS_WORLD);
-    COMPILE_ARR(g->sh_horizon, "horizon", VS_HORIZON, FS_HORIZON);
-    COMPILE_ARR(g->sh_water, "water", VS_WATER, FS_WATER);
-    COMPILE_ARR(g->sh_weather, "weather", VS_WEATHER, FS_WEATHER);
-    COMPILE_ARR(g->sh_lightning, "lightning", VS_LIGHTNING, FS_LIGHTNING);
-    COMPILE_ARR(g->sh_ssao, "ssao", VS_FULLSCREEN, FS_SSAO);
-    COMPILE_ARR(g->sh_ssao_blur, "ssao_blur", VS_FULLSCREEN, FS_SSAO_BLUR);
-    COMPILE_ARR(g->sh_bright, "bright", VS_FULLSCREEN, FS_BRIGHT);
-    COMPILE_ARR(g->sh_blur, "blur", VS_FULLSCREEN, FS_BLUR);
-    COMPILE_ARR(g->sh_composite, "composite", VS_FULLSCREEN, FS_COMPOSITE);
-    COMPILE_ARR(g->sh_menu, "menu", VS_FULLSCREEN, FS_MENU);
-    COMPILE_ARR(g->sh_ui, "ui", VS_UI, FS_UI);
+    char head[2048] = "#version 330 core\n";
+    size_t used = strlen(head);
+    for (size_t i = 0; i < OG_ARRAY_LEN(numbers); i++) {
+        int n = snprintf(head + used, sizeof(head) - used, "#define %s %d\n", numbers[i].name, numbers[i].value);
+        if (n < 0 || (size_t)n >= sizeof(head) - used) return false;
+        used += (size_t)n;
+    }
+    for (size_t i = 0; i < OG_ARRAY_LEN(sources); i++) {
+        GLuint vertex = compile(gl, GL_VERTEX_SHADER, sources[i].name, head, sources[i].vertex);
+        GLuint fragment = compile(gl, GL_FRAGMENT_SHADER, sources[i].name, head, sources[i].fragment);
+        bool ok = vertex && fragment &&
+                  link(gl, (GlProgram *)((char *)g + sources[i].place), sources[i].name, sources[i].into,
+                       vertex, fragment);
+        if (vertex) gl->glDeleteShader(vertex);
+        if (fragment) gl->glDeleteShader(fragment);
+        if (!ok) { og_gl_free_programs(g); return false; }
+    }
     return true;
 }
 
-void og_gl_free_shaders(ClGL *g) {
-    if (!g) return;
-    const OgGL *gl = &g->gl;
-    GLuint *progs[] = {
-        &g->sh_sky, &g->sh_shadow, &g->sh_world, &g->sh_horizon,
-        &g->sh_water, &g->sh_weather, &g->sh_lightning,
-        &g->sh_ssao, &g->sh_ssao_blur, &g->sh_bright, &g->sh_blur,
-        &g->sh_composite, &g->sh_menu, &g->sh_ui
-    };
-    for (size_t i = 0; i < OG_ARRAY_LEN(progs); i++) {
-        if (*progs[i]) { gl->glDeleteProgram(*progs[i]); *progs[i] = 0; }
+void og_gl_free_programs(ClGL *g) {
+    for (size_t i = 0; i < OG_ARRAY_LEN(sources); i++) {
+        GlProgram *p = (GlProgram *)((char *)g + sources[i].place);
+        if (p->id) g->gl.glDeleteProgram(p->id);
+        memset(p, 0, sizeof(*p));
     }
 }

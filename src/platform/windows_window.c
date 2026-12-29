@@ -2,14 +2,6 @@
 #include "gl_context.h"
 #include <windowsx.h>
 
-typedef HGLRC (WINAPI *OgWglCreateContext)(HDC);
-typedef BOOL (WINAPI *OgWglDeleteContext)(HGLRC);
-typedef BOOL (WINAPI *OgWglMakeCurrent)(HDC, HGLRC);
-typedef PROC (WINAPI *OgWglGetProcAddress)(LPCSTR);
-typedef HGLRC (WINAPI *OgWglCreateContextAttribsARB)(HDC, HGLRC, const int *);
-typedef BOOL (WINAPI *OgWglChoosePixelFormatARB)(HDC, const int *, const FLOAT *, UINT, int *, UINT *);
-typedef BOOL (WINAPI *OgWglSwapIntervalEXT)(int);
-
 struct OgWindow {
     HWND hwnd;
     OgInput input;
@@ -26,14 +18,9 @@ struct OgWindow {
     LONG abs_x, abs_y;
     WCHAR high_surrogate;
     int wheel_remainder;
+    HWND gl_hwnd; /* covers this window while OpenGL draws */
     HDC gl_dc;
-    HGLRC gl_ctx;
-    HMODULE gl_lib;
-    OgWglMakeCurrent wgl_make_current;
-    OgWglDeleteContext wgl_delete_context;
-    OgWglGetProcAddress wgl_get_proc;
-    OgWglSwapIntervalEXT wgl_swap_interval;
-    bool gl_active;
+    HGLRC gl;
     struct OgWindow *next;
 };
 
@@ -79,6 +66,8 @@ static void update_size(OgWindow *w) {
     if (GetClientRect(w->hwnd, &r)) {
         w->width = r.right - r.left;
         w->height = r.bottom - r.top;
+        if (w->gl_hwnd)
+            SetWindowPos(w->gl_hwnd, NULL, 0, 0, w->width, w->height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -214,7 +203,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
-        if (dc && !w->gl_active) {
+        if (dc) {
             if (w->frame) draw(w, dc, w->frame, w->fb_width, w->fb_height);
             else FillRect(dc, &ps.rcPaint, (HBRUSH)GetStockObject(BLACK_BRUSH));
         }
@@ -319,7 +308,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-OgWindow *og_window_create(const char *title, int width, int height) {
+OgWindow *og_window_create(const char *title, int width, int height, bool shown) {
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return NULL;
     wchar_t *wt = ogw_wide(title ? title : "opengame");
     if (!wt) return NULL;
@@ -341,7 +330,7 @@ OgWindow *og_window_create(const char *title, int width, int height) {
         og_free(wt); og_free(w); return NULL;
     }
 
-    DWORD style = WS_OVERLAPPEDWINDOW;
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     RECT r = {0, 0, width, height};
     AdjustWindowRectEx(&r, style, FALSE, 0);
     HWND hwnd = CreateWindowExW(0, class_name, wt, style, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -372,8 +361,10 @@ OgWindow *og_window_create(const char *title, int width, int height) {
     }
     w->next = windows;
     windows = w;
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
+    if (shown) {
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+    }
     update_size(w);
     w->input.focused = GetFocus() == hwnd;
     return w;
@@ -563,196 +554,140 @@ bool og_clipboard_set(const char *text) {
     return ok;
 }
 
-#define OG_WGL_DRAW_TO_WINDOW_ARB 0x2001
-#define OG_WGL_SUPPORT_OPENGL_ARB 0x2010
-#define OG_WGL_DOUBLE_BUFFER_ARB 0x2011
-#define OG_WGL_PIXEL_TYPE_ARB 0x2013
-#define OG_WGL_TYPE_RGBA_ARB 0x202B
-#define OG_WGL_COLOR_BITS_ARB 0x2014
-#define OG_WGL_ALPHA_BITS_ARB 0x201B
-#define OG_WGL_DEPTH_BITS_ARB 0x2022
-#define OG_WGL_CONTEXT_MAJOR_VERSION_ARB 0x2091
-#define OG_WGL_CONTEXT_MINOR_VERSION_ARB 0x2092
-#define OG_WGL_CONTEXT_PROFILE_MASK_ARB 0x9126
-#define OG_WGL_CONTEXT_CORE_PROFILE_BIT_ARB 0x0001
+/* OpenGL draws into a child that covers the window. The way a window stores its pixels
+ * can be set only once, and Windows may never show ordinary drawing again in a window
+ * that OpenGL has used. Without the child the game could not go back to drawing with
+ * the processor. */
+static const wchar_t gl_class[] = L"OpenGameOpenGL";
 
-static bool win_valid_wgl_proc(PROC p) {
-    if (!p) return false;
-    uintptr_t v = (uintptr_t)p;
-    return v != 1 && v != 2 && v != 3 && v != (uintptr_t)(intptr_t)-1;
+#define WGL_FUNCTIONS(F) \
+    F(HGLRC, wglCreateContext, (HDC)) \
+    F(BOOL, wglDeleteContext, (HGLRC)) \
+    F(BOOL, wglMakeCurrent, (HDC, HGLRC)) \
+    F(PROC, wglGetProcAddress, (LPCSTR))
+
+static struct {
+    HMODULE lib;
+    bool tried;
+#define DECLARE(ret, name, params) ret (WINAPI *name) params;
+    WGL_FUNCTIONS(DECLARE)
+#undef DECLARE
+    HGLRC (WINAPI *create)(HDC, HGLRC, const int *);
+    BOOL (WINAPI *interval)(int);
+} WGL;
+
+static LRESULT CALLBACK gl_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_NCHITTEST: return HTTRANSPARENT; /* the mouse belongs to the window below */
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: ValidateRect(hwnd, NULL); return 0;
+    default: return DefWindowProcW(hwnd, msg, wp, lp);
+    }
 }
 
-static bool load_win_sym(HMODULE mod, void *dst, const char *name) {
-    FARPROC p = GetProcAddress(mod, name);
-    if (!p) return false;
-    memcpy(dst, &p, sizeof(p));
-    return true;
+/* Some drivers return small numbers instead of NULL for a function they do not have. */
+static void *gl_function(const char *name) {
+    PROC p = WGL.wglGetProcAddress(name);
+    intptr_t value = (intptr_t)p;
+    if (value >= -1 && value <= 3) p = GetProcAddress(WGL.lib, name);
+    void *out = NULL;
+    memcpy(&out, &p, sizeof(out));
+    return out;
+}
+
+static HWND gl_window(HWND parent, int width, int height, HDC *dc) {
+    PIXELFORMATDESCRIPTOR format;
+    memset(&format, 0, sizeof(format));
+    format.nSize = sizeof(format);
+    format.nVersion = 1;
+    format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    format.iPixelType = PFD_TYPE_RGBA;
+    format.cColorBits = 24;
+    HWND hwnd = CreateWindowExW(WS_EX_NOPARENTNOTIFY, gl_class, L"",
+                                parent ? WS_CHILD | WS_VISIBLE : WS_POPUP, 0, 0, OG_MAX(width, 1),
+                                OG_MAX(height, 1), parent, NULL, GetModuleHandleW(NULL), NULL);
+    if (!hwnd) return NULL;
+    *dc = GetDC(hwnd); /* the class gives every window one of its own */
+    int chosen = *dc ? ChoosePixelFormat(*dc, &format) : 0;
+    if (chosen && SetPixelFormat(*dc, chosen, &format)) return hwnd;
+    DestroyWindow(hwnd);
+    return NULL;
+}
+
+/* Contexts of a chosen version come from a function that only an existing context can
+ * find, so a simple one is created first in a window that nobody sees. */
+static bool load_wgl(void) {
+    if (WGL.tried) return WGL.create != NULL;
+    WGL.tried = true;
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_OWNDC;
+    wc.lpfnWndProc = gl_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = gl_class;
+    WGL.lib = LoadLibraryExW(L"opengl32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!WGL.lib || !RegisterClassExW(&wc)) return false;
+    bool ok = true;
+#define LOAD(ret, name, params) { \
+        FARPROC p = GetProcAddress(WGL.lib, #name); \
+        memcpy(&WGL.name, &p, sizeof(p)); \
+        if (!p) ok = false; \
+    }
+    WGL_FUNCTIONS(LOAD)
+#undef LOAD
+    HDC dc = NULL;
+    HWND hwnd = ok ? gl_window(NULL, 1, 1, &dc) : NULL;
+    HGLRC simple = hwnd ? WGL.wglCreateContext(dc) : NULL;
+    if (simple && WGL.wglMakeCurrent(dc, simple)) {
+        void *p = gl_function("wglCreateContextAttribsARB");
+        memcpy(&WGL.create, &p, sizeof(p));
+        p = gl_function("wglSwapIntervalEXT");
+        memcpy(&WGL.interval, &p, sizeof(p));
+        WGL.wglMakeCurrent(NULL, NULL);
+    }
+    if (simple) WGL.wglDeleteContext(simple);
+    if (hwnd) DestroyWindow(hwnd);
+    return WGL.create != NULL;
 }
 
 bool og_window_gl_create(OgWindow *w) {
-    if (!w || !w->hwnd) return false;
-    if (w->gl_active && w->gl_ctx) return true;
-
-    HMODULE lib = LoadLibraryW(L"opengl32.dll");
-    if (!lib) return false;
-    OgWglCreateContext create_ctx = NULL;
-    OgWglDeleteContext delete_ctx = NULL;
-    OgWglMakeCurrent make_cur = NULL;
-    OgWglGetProcAddress get_proc = NULL;
-    if (!load_win_sym(lib, &create_ctx, "wglCreateContext") ||
-        !load_win_sym(lib, &delete_ctx, "wglDeleteContext") ||
-        !load_win_sym(lib, &make_cur, "wglMakeCurrent") ||
-        !load_win_sym(lib, &get_proc, "wglGetProcAddress")) {
-        FreeLibrary(lib);
-        return false;
-    }
-
-    /* Bootstrap WGL ARB extensions through a disposable hidden window so the
-     * real window's pixel format is only ever set once. */
-    OgWglCreateContextAttribsARB create_attribs = NULL;
-    OgWglChoosePixelFormatARB choose_fmt = NULL;
-    OgWglSwapIntervalEXT swap_interval = NULL;
-    HWND dummy = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
-                                 NULL, NULL, GetModuleHandleW(NULL), NULL);
-    if (dummy) {
-        HDC ddc = GetDC(dummy);
-        if (ddc) {
-            PIXELFORMATDESCRIPTOR pfd;
-            memset(&pfd, 0, sizeof(pfd));
-            pfd.nSize = sizeof(pfd);
-            pfd.nVersion = 1;
-            pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-            pfd.iPixelType = PFD_TYPE_RGBA;
-            pfd.cColorBits = 32;
-            pfd.cDepthBits = 24;
-            int pf = ChoosePixelFormat(ddc, &pfd);
-            if (pf && SetPixelFormat(ddc, pf, &pfd)) {
-                HGLRC drc = create_ctx(ddc);
-                if (drc && make_cur(ddc, drc)) {
-                    PROC p1 = get_proc("wglCreateContextAttribsARB");
-                    PROC p2 = get_proc("wglChoosePixelFormatARB");
-                    PROC p3 = get_proc("wglSwapIntervalEXT");
-                    if (win_valid_wgl_proc(p1)) memcpy(&create_attribs, &p1, sizeof(p1));
-                    if (win_valid_wgl_proc(p2)) memcpy(&choose_fmt, &p2, sizeof(p2));
-                    if (win_valid_wgl_proc(p3)) memcpy(&swap_interval, &p3, sizeof(p3));
-                    make_cur(NULL, NULL);
-                }
-                if (drc) delete_ctx(drc);
-            }
-            ReleaseDC(dummy, ddc);
-        }
-        DestroyWindow(dummy);
-    }
-
-    if (!create_attribs) {
-        FreeLibrary(lib);
-        return false;
-    }
-
-    HDC dc = GetDC(w->hwnd);
-    if (!dc) {
-        FreeLibrary(lib);
-        return false;
-    }
-    PIXELFORMATDESCRIPTOR pfd;
-    memset(&pfd, 0, sizeof(pfd));
-    pfd.nSize = sizeof(pfd);
-    pfd.nVersion = 1;
-    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-    pfd.iPixelType = PFD_TYPE_RGBA;
-    pfd.cColorBits = 32;
-    pfd.cAlphaBits = 8;
-    pfd.cDepthBits = 24;
-
-    int fmt = 0;
-    if (choose_fmt) {
-        const int pattrs[] = {
-            OG_WGL_DRAW_TO_WINDOW_ARB, 1,
-            OG_WGL_SUPPORT_OPENGL_ARB, 1,
-            OG_WGL_DOUBLE_BUFFER_ARB, 1,
-            OG_WGL_PIXEL_TYPE_ARB, OG_WGL_TYPE_RGBA_ARB,
-            OG_WGL_COLOR_BITS_ARB, 24,
-            OG_WGL_ALPHA_BITS_ARB, 8,
-            OG_WGL_DEPTH_BITS_ARB, 24,
-            0
-        };
-        UINT count = 0;
-        if (!choose_fmt(dc, pattrs, NULL, 1, &fmt, &count) || !count) fmt = 0;
-    }
-    if (!fmt) fmt = ChoosePixelFormat(dc, &pfd);
-    if (!fmt || !SetPixelFormat(dc, fmt, &pfd)) {
-        ReleaseDC(w->hwnd, dc);
-        FreeLibrary(lib);
-        return false;
-    }
-
-    const int cattrs[] = {
-        OG_WGL_CONTEXT_MAJOR_VERSION_ARB, 3,
-        OG_WGL_CONTEXT_MINOR_VERSION_ARB, 3,
-        OG_WGL_CONTEXT_PROFILE_MASK_ARB, OG_WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
-        0
+    if (!w) return false;
+    if (w->gl) return true;
+    if (!load_wgl()) return false;
+    static const int version[] = {
+        0x2091 /* major */, 3, 0x2092 /* minor */, 3, 0x9126 /* profile */, 1 /* core */, 0
     };
-    HGLRC rc = create_attribs(dc, NULL, cattrs);
-    if (!rc || !make_cur(dc, rc)) {
-        if (rc) delete_ctx(rc);
-        ReleaseDC(w->hwnd, dc);
-        FreeLibrary(lib);
+    w->gl_hwnd = gl_window(w->hwnd, w->width, w->height, &w->gl_dc);
+    if (w->gl_hwnd) w->gl = WGL.create(w->gl_dc, NULL, version);
+    if (!w->gl || !WGL.wglMakeCurrent(w->gl_dc, w->gl)) {
+        og_window_gl_destroy(w);
         return false;
     }
-    if (swap_interval) swap_interval(1);
-    w->gl_dc = dc;
-    w->gl_ctx = rc;
-    w->gl_lib = lib;
-    w->wgl_make_current = make_cur;
-    w->wgl_delete_context = delete_ctx;
-    w->wgl_get_proc = get_proc;
-    w->wgl_swap_interval = swap_interval;
-    w->gl_active = true;
+    if (WGL.interval) WGL.interval(1);
     return true;
 }
 
 void og_window_gl_destroy(OgWindow *w) {
     if (!w) return;
-    if (w->gl_ctx && w->wgl_make_current && w->wgl_delete_context) {
-        w->wgl_make_current(NULL, NULL);
-        w->wgl_delete_context(w->gl_ctx);
+    if (w->gl) {
+        WGL.wglMakeCurrent(NULL, NULL);
+        WGL.wglDeleteContext(w->gl);
     }
-    if (w->gl_dc && w->hwnd) ReleaseDC(w->hwnd, w->gl_dc);
-    if (w->gl_lib) FreeLibrary(w->gl_lib);
+    if (w->gl_hwnd) DestroyWindow(w->gl_hwnd);
+    w->gl = NULL;
     w->gl_dc = NULL;
-    w->gl_ctx = NULL;
-    w->gl_lib = NULL;
-    w->wgl_make_current = NULL;
-    w->wgl_delete_context = NULL;
-    w->wgl_get_proc = NULL;
-    w->wgl_swap_interval = NULL;
-    w->gl_active = false;
+    w->gl_hwnd = NULL;
 }
 
 bool og_window_gl_make_current(OgWindow *w) {
-    if (!w || !w->gl_active || !w->gl_dc || !w->gl_ctx || !w->wgl_make_current) return false;
-    return w->wgl_make_current(w->gl_dc, w->gl_ctx) != FALSE;
+    return w && w->gl && WGL.wglMakeCurrent(w->gl_dc, w->gl);
 }
 
 void og_window_gl_swap(OgWindow *w) {
-    if (!w || !w->gl_active || !w->gl_dc) return;
-    SwapBuffers(w->gl_dc);
-}
-
-void og_window_gl_size(OgWindow *w, int *width, int *height) {
-    og_window_size(w, width, height);
-}
-
-void og_window_gl_swap_interval(OgWindow *w, int interval) {
-    if (!w || !w->gl_active || !w->wgl_swap_interval) return;
-    w->wgl_swap_interval(interval ? 1 : 0);
+    if (w && w->gl) SwapBuffers(w->gl_dc);
 }
 
 void *og_window_gl_proc(OgWindow *w, const char *name) {
-    if (!w || !w->gl_lib || !w->wgl_get_proc || !name) return NULL;
-    PROC p = w->wgl_get_proc(name);
-    if (!win_valid_wgl_proc(p)) p = GetProcAddress(w->gl_lib, name);
-    void *out = NULL;
-    if (p) memcpy(&out, &p, sizeof(out));
-    return out;
+    return w && w->gl ? gl_function(name) : NULL;
 }

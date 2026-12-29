@@ -4,6 +4,9 @@
 const uint8_t *cl_font_glyph(unsigned c);
 
 #define TAU 6.28318530718f
+/* Meshes store places in these steps (1/64 m). Surfaces that lie on each other must be
+ * at least one step apart. Otherwise they end up in the same place and flicker. */
+#define STEP (1.0f / CL_MESH_UNITS)
 
 typedef struct { float x, y, z; } V;
 typedef struct {
@@ -128,8 +131,9 @@ static int cuts_for(double lo, double *cuts) {
     for (int k = first; k <= last; k++)
         for (size_t j = 0; j < OG_ARRAY_LEN(offsets); j++)
             n = add_cut(cuts,n,k*80.0+offsets[j],lo,lo+16);
-    n = add_cut(cuts,n,-334,lo,lo+16);
-    n = add_cut(cuts,n,334,lo,lo+16);
+    double center = og_city_center_axis(lo);
+    n = add_cut(cuts,n,center-334,lo,lo+16);
+    n = add_cut(cuts,n,center+334,lo,lo+16);
     return n;
 }
 
@@ -174,13 +178,15 @@ void cl_city_ground(ClMesh *m, const OgWorld *w, const OgTerrain *t) {
         double along = axis == 0 ? g.z0 : g.x0;
         int r0 = (int)floor((across-16)/80), r1 = (int)ceil((across+32)/80);
         for (int r = r0; r <= r1; r++) {
-            if (r < OG_CITY_MIN || r > OG_CITY_MAX) continue;
+            int lr = r - og_city_origin(r);
+            if (lr < OG_CITY_MIN || lr > OG_CITY_MAX) continue;
             double c = r*80.0;
             if (c+14 < across || c-14 > across+16) continue;
             int s0 = (int)floor(along/80)-1, s1 = (int)floor((along+16)/80);
             for (int s = s0; s <= s1; s++) {
                 double a = s*80.0;
-                if (s >= OG_CITY_MIN && s <= OG_CITY_MAX) {
+                int ls = s - og_city_origin(s);
+                if (ls >= OG_CITY_MIN && ls <= OG_CITY_MAX) {
                     for (int side = -1; side <= 1; side += 2) {
                         double center = side*.12;
                         mark(&g,axis,c,center-.055,center+.055,a+14,a+66,CL_YELLOW);
@@ -206,7 +212,7 @@ void cl_city_ground(ClMesh *m, const OgWorld *w, const OgTerrain *t) {
                     }
                 }
                 /* Crosswalks around each intersection. */
-                if (s >= OG_CITY_MIN && s <= OG_CITY_MAX+1) {
+                if (ls >= OG_CITY_MIN && ls <= OG_CITY_MAX+1) {
                     for (int side = -1; side <= 1; side += 2) {
                         double p0 = side < 0 ? a-13.5 : a+10.6;
                         double p1 = side < 0 ? a-10.6 : a+13.5;
@@ -218,11 +224,11 @@ void cl_city_ground(ClMesh *m, const OgWorld *w, const OgTerrain *t) {
                     }
                     /* Stop lines on the approaching right-hand side. */
                     if (axis == 0) {
-                        mark(&g,axis,c,-7.4,0,a-14.2,a-13.85,CL_WHITE);
-                        mark(&g,axis,c,0,7.4,a+13.85,a+14.2,CL_WHITE);
+                        mark(&g,axis,c,-7.4,-.3,a-14.2,a-13.85,CL_WHITE);
+                        mark(&g,axis,c,.3,7.4,a+13.85,a+14.2,CL_WHITE);
                     } else {
-                        mark(&g,axis,c,-7.4,0,a+13.85,a+14.2,CL_WHITE);
-                        mark(&g,axis,c,0,7.4,a-14.2,a-13.85,CL_WHITE);
+                        mark(&g,axis,c,-7.4,-.3,a+13.85,a+14.2,CL_WHITE);
+                        mark(&g,axis,c,.3,7.4,a-14.2,a-13.85,CL_WHITE);
                     }
                 }
             }
@@ -233,16 +239,36 @@ void cl_city_ground(ClMesh *m, const OgWorld *w, const OgTerrain *t) {
     for (int axis = 0; axis < 2; axis++) {
         double across = axis == 0 ? g.x0 : g.z0;
         double along = axis == 0 ? g.z0 : g.x0;
-        if (across > 4.5 || across+16 < -4.5) continue;
+        double c = og_city_center_axis(across+8);
+        if (across > c+4.5 || across+16 < c-4.5) continue;
         for (int k = 0; k < 16; k++) {
             double p = along+k;
-            double wx = axis == 0 ? 0 : p+.5, wz = axis == 0 ? p+.5 : 0;
+            double wx = axis == 0 ? c : p+.5, wz = axis == 0 ? p+.5 : c;
             if (og_city_contains(wx,wz)) continue;
-            mark(&g,axis,0,-4,4,p,p+1,CL_ASPHALT);
+            if (axis == 0) ground(&g,c-4,p,c+4,p+1,STEP,CL_ASPHALT);
+            else ground(&g,p,c-4,p+1,c+4,STEP,CL_ASPHALT);
             if (((int)floor(p) % 6 + 6) % 6 < 3) {
-                if (axis == 0) ground(&g,-.08,p,.08,p+1,.045f,CL_YELLOW);
-                else ground(&g,p,-.08,p+1,.08,.045f,CL_YELLOW);
+                if (axis == 0) ground(&g,c-.08,p,c+.08,p+1,.045f,CL_YELLOW);
+                else ground(&g,p,c-.08,p+1,c+.08,.045f,CL_YELLOW);
             }
+        }
+    }
+
+    OgSite site;
+    if (og_site_near(g.x0+8,g.z0+8,12,&site)) {
+        double h = site.half;
+        static const uint8_t floors[OG_SITE_COUNT] = {OG_MAT_SOIL, OG_MAT_STONE, CL_CONCRETE, OG_MAT_GRASS, CL_CONCRETE};
+        ground(&g,site.x-h,site.z-h,site.x+h,site.z+h,.03f,floors[site.kind]);
+        if (site.kind == OG_SITE_FARM) {
+            for (double r = -h+2; r < h-2; r += 3)
+                ground(&g,site.x-h+2,site.z+r,site.x+h-2,site.z+r+1.2,.06f,CL_GREEN);
+        } else if (site.kind == OG_SITE_STADIUM) {
+            double fx = 32, fz = 20;
+            ground(&g,site.x-fx,site.z-fz,site.x+fx,site.z-fz+.3,.06f,CL_WHITE);
+            ground(&g,site.x-fx,site.z+fz-.3,site.x+fx,site.z+fz,.06f,CL_WHITE);
+            ground(&g,site.x-fx,site.z-fz,site.x-fx+.3,site.z+fz,.06f,CL_WHITE);
+            ground(&g,site.x+fx-.3,site.z-fz,site.x+fx,site.z+fz,.06f,CL_WHITE);
+            ground(&g,site.x-.15,site.z-fz,site.x+.15,site.z+fz,.06f,CL_WHITE);
         }
     }
 }
@@ -347,7 +373,8 @@ static void interior(const Build *b, const OgBuilding *d) {
         float x0=s<0?-w:.0f;
         (void)x0;
         float a=s<0?-w+.3f:1.6f, c=s<0?-1.6f:w-.3f;
-        face(b,vec(a,.1f,.3f),vec(c,.1f,.3f),vec(c,3.9f,.3f),vec(a,3.9f,.3f),vec(0,0,1),CL_GLASS_DARK,128,0);
+        face(b,vec(a,.1f,.3f+STEP),vec(c,.1f,.3f+STEP),vec(c,3.9f,.3f+STEP),vec(a,3.9f,.3f+STEP),
+             vec(0,0,1),CL_GLASS_DARK,128,0);
     }
     uint8_t ac=accent(d);
     if (og_city_business(d)) {
@@ -403,12 +430,26 @@ static void interior(const Build *b, const OgBuilding *d) {
     }
 }
 
+uint8_t cl_city_wall(const OgBuilding *d) {
+    static const uint8_t walls[]={CL_CREAM,CL_TERRACOTTA,CL_CONCRETE,CL_BROWN,CL_WHITE,CL_RED};
+    static const uint8_t regional[OG_COUNTRIES][3]={
+        {CL_CREAM,CL_TERRACOTTA,CL_CONCRETE},{CL_BROWN,CL_CONCRETE,CL_DARK},{CL_WHITE,CL_RED,CL_CREAM},
+        {CL_ORANGE,CL_CREAM,CL_TERRACOTTA},{CL_GREEN,CL_BROWN,CL_CREAM},{CL_CONCRETE,CL_RED,CL_BROWN},
+        {CL_TEAL,CL_WHITE,CL_BLUE},{CL_TERRACOTTA,CL_BROWN,CL_ORANGE},{CL_WHITE,CL_YELLOW,CL_CREAM}
+    };
+    int country=og_country_at(d->x,d->z);
+    return country?regional[country][(d->hash>>36)%3]:walls[(d->hash>>36)%6];
+}
+
+uint8_t cl_city_glass(const OgBuilding *d) {
+    return (d->hash>>40)%3==0?CL_GLASS_TEAL:(d->hash>>40)%3==1?CL_GLASS_BLUE:CL_GLASS_DARK;
+}
+
 static void building(const Build *b, const OgBuilding *d, bool low) {
     float w=d->width*.5f, depth=d->depth, h=d->height;
-    static const uint8_t walls[]={CL_CREAM,CL_TERRACOTTA,CL_CONCRETE,CL_BROWN,CL_WHITE,CL_RED};
-    uint8_t wall=walls[(d->hash>>36)%6];
+    int country=og_country_at(d->x,d->z);
+    uint8_t wall=cl_city_wall(d), glass=cl_city_glass(d);
     uint8_t ac=accent(d);
-    uint8_t glass=(d->hash>>40)%3==0?CL_GLASS_TEAL:(d->hash>>40)%3==1?CL_GLASS_BLUE:CL_GLASS_DARK;
 
     if (d->type==OG_BLD_OFFICE) {
         /* Podium and a slightly recessed glass tower. */
@@ -454,40 +495,40 @@ static void building(const Build *b, const OgBuilding *d, bool low) {
                 if (fl>=topfloor) {
                     q=f; q.x+=f.s*3.5f; q.z+=f.c*3.5f; hh=half-3.5f;
                 }
-                panel(&q,-hh,y,hh,y+.16f,.035f,CL_SILVER,128,0);
+                panel(&q,-hh,y,hh,y+.16f,2*STEP,CL_SILVER,128,0);
                 int count=(int)(hh*2/3.0f);
                 for (int k=0;k<count;k++) {
                     float x0=-hh+(float)k*(2*hh)/(float)count;
                     float x1=-hh+(float)(k+1)*(2*hh)/(float)count;
                     uint64_t r=og_mix64(d->hash+(uint64_t)(fl*97+k*13+side*31));
                     if (r%5==0)
-                        panel(&q,x0+.08f,y+.22f,x1-.08f,y+3.05f,.025f,CL_GLASS_LIT,128,CL_TRI_NIGHT);
+                        panel(&q,x0+.08f,y+.22f,x1-.08f,y+3.05f,2*STEP,CL_GLASS_LIT,128,CL_TRI_NIGHT);
                     else if (r%5==1)
-                        panel(&q,x0+.08f,y+.22f,x1-.08f,y+3.05f,.025f,CL_GLASS_BLUE,145,0);
+                        panel(&q,x0+.08f,y+.22f,x1-.08f,y+3.05f,2*STEP,CL_GLASS_BLUE,145,0);
                 }
             }
             int count=(int)(th*2/3.0f);
             float upper=d->floors>=12?4.2f+(float)(d->floors-4)*3.2f:h;
             for (int k=0;k<=count;k++) {
                 float x=-th+(float)k*(2*th)/(float)count;
-                panel(&tower,x-.055f,4.2f,x+.055f,upper,.055f,CL_METAL,128,0);
+                panel(&tower,x-.055f,4.2f,x+.055f,upper,4*STEP,CL_METAL,128,0);
             }
         } else {
             int count=OG_MAX(2,(int)((fw-1.5f)/3.2f));
             float spacing=(fw-1.2f)/(float)count;
             for (int fl=1;fl<d->floors;fl++) {
                 float y=4.2f+(float)(fl-1)*3.2f;
-                panel(&f,-half,y-.12f,half,y+.06f,.045f,CL_CREAM,118,0);
+                panel(&f,-half,y-.12f,half,y+.06f,3*STEP,CL_CREAM,118,0);
                 for (int k=0;k<count;k++) {
                     float x=-half+.6f+((float)k+.5f)*spacing;
                     uint64_t r=og_mix64(d->hash+(uint64_t)(fl*97+k*13+side*31));
                     float ww=OG_MIN(1.05f,spacing*.34f);
-                    panel(&f,x-ww-.12f,y+.65f,x+ww+.12f,y+2.65f,.035f,CL_CREAM,145,0);
+                    panel(&f,x-ww-.12f,y+.65f,x+ww+.12f,y+2.65f,2*STEP,CL_CREAM,145,0);
                     bool lit=r%4==0;
-                    panel(&f,x-ww,y+.77f,x+ww,y+2.53f,.055f,lit?CL_GLASS_LIT:CL_GLASS_DARK,
+                    panel(&f,x-ww,y+.77f,x+ww,y+2.53f,3*STEP,lit?CL_GLASS_LIT:CL_GLASS_DARK,
                           (uint8_t)(112+r%35),lit?CL_TRI_NIGHT:0);
                     if (!low) {
-                        panel(&f,x-.035f,y+.77f,x+.035f,y+2.53f,.07f,CL_CONCRETE,128,CL_TRI_DETAIL);
+                        panel(&f,x-.035f,y+.77f,x+.035f,y+2.53f,5*STEP,CL_CONCRETE,128,CL_TRI_DETAIL);
                         boxf(&f,x-ww-.2f,y+.57f,-.22f,x+ww+.2f,y+.68f,0,CL_CONCRETE,128,55,CL_TRI_DETAIL);
                     }
                     if (d->type==OG_BLD_APARTMENT && side==0 && (k%2==0)) {
@@ -508,29 +549,29 @@ static void building(const Build *b, const OgBuilding *d, bool low) {
                 for (int k=0;k<count;k++) {
                     float x0=a+(c-a)*(float)k/(float)count;
                     float x1=a+(c-a)*(float)(k+1)/(float)count;
-                    panel(&f,x0,.25f,x1,2.95f,.035f,CL_DARK,128,0);
-                    panel(&f,x0+.12f,.4f,x1-.12f,2.82f,.055f,
+                    panel(&f,x0,.25f,x1,2.95f,2*STEP,CL_DARK,128,0);
+                    panel(&f,x0+.12f,.4f,x1-.12f,2.82f,3*STEP,
                           og_city_business(d)?CL_GLASS_LIT:glass,128,
-                          og_city_business(d)?CL_TRI_NIGHT:0);
-                    /* A lighter upper pane gives daytime storefronts a reflective look. */
-                    panel(&f,x0+.12f,1.85f,x1-.12f,2.82f,.065f,CL_GLASS_BLUE,135,0);
+                          og_city_business(d)?CL_TRI_NIGHT|CL_TRI_SHOP:0);
+                    panel(&f,x0+.12f,2.26f,x1-.12f,2.33f,4*STEP,CL_DARK,128,0);
                     if (og_city_business(d)) {
                         /* Display goods behind the storefront glass. */
-                        panel(&f,x0+.12f,.4f,x1-.12f,.85f,.07f,ac,128,0);
+                        panel(&f,x0+.12f,.4f,x1-.12f,.85f,5*STEP,ac,128,0);
                     }
                 }
             }
             if (d->enterable) {
-                bx(&f,-1.78f,0,-.12f,-1.6f,3.05f,.3f,CL_DARK);
-                bx(&f,1.6f,0,-.12f,1.78f,3.05f,.3f,CL_DARK);
-                bx(&f,-1.78f,2.9f,-.12f,1.78f,3.08f,.3f,CL_DARK);
+                float in=1.6f-STEP, back=.3f+2*STEP;
+                bx(&f,-1.78f,0,-.12f,-in,3.05f,back,CL_DARK);
+                bx(&f,in,0,-.12f,1.78f,3.05f,back,CL_DARK);
+                bx(&f,-1.78f,2.9f-STEP,-.12f,1.78f,3.08f,back,CL_DARK);
                 /* Open glass doors folded inward. */
                 boxf(&f,-1.58f,.05f,.3f,-1.48f,2.85f,.85f,CL_GLASS_TEAL,128,3,0);
                 boxf(&f,1.48f,.05f,.3f,1.58f,2.85f,.85f,CL_GLASS_TEAL,128,3,0);
             } else {
-                panel(&f,-1.5f,0,1.5f,2.9f,.06f,CL_DARK,128,0);
-                panel(&f,-1.35f,.08f,-.06f,2.75f,.08f,CL_GLASS_BLUE,128,0);
-                panel(&f,.06f,.08f,1.35f,2.75f,.08f,CL_GLASS_BLUE,128,0);
+                panel(&f,-1.5f,0,1.5f,2.9f,6*STEP,CL_DARK,128,0);
+                panel(&f,-1.35f,.08f,-.06f,2.75f,7*STEP,CL_GLASS_BLUE,128,0);
+                panel(&f,.06f,.08f,1.35f,2.75f,7*STEP,CL_GLASS_BLUE,128,0);
             }
             float sw=OG_MIN(half-.5f,7.5f);
             bx(&f,-sw,3.15f,-.28f,sw,4.12f,0,ac);
@@ -554,7 +595,7 @@ static void building(const Build *b, const OgBuilding *d, bool low) {
             int count=(int)(fw/4.0f);
             for (int k=0;k<count;k++) {
                 float x=-half+((float)k+.5f)*fw/(float)count;
-                panel(&f,x-1.25f,.65f,x+1.25f,2.9f,.04f,CL_GLASS_DARK,128,0);
+                panel(&f,x-1.25f,.65f,x+1.25f,2.9f,3*STEP,CL_GLASS_DARK,128,0);
             }
         }
     }
@@ -565,14 +606,30 @@ static void building(const Build *b, const OgBuilding *d, bool low) {
              vec(0,1,0),CL_METAL,110,0);
         bx(b,-w-.15f,h-.25f,-.15f,w+.15f,h+.15f,.25f,CL_CREAM);
         bx(b,-w-.15f,h-.25f,depth-.25f,w+.15f,h+.15f,depth+.15f,CL_CREAM);
-        bx(b,-w-.15f,h-.25f,0,-w+.25f,h+.15f,depth,CL_CREAM);
-        bx(b,w-.25f,h-.25f,0,w+.15f,h+.15f,depth,CL_CREAM);
+        bx(b,-w-.15f,h-.25f,.25f,-w+.25f,h+.15f,depth-.25f,CL_CREAM);
+        bx(b,w-.25f,h-.25f,.25f,w+.15f,h+.15f,depth-.25f,CL_CREAM);
         bx(b,-w,h,0,w,h+.65f,.2f,wall);
         bx(b,-w,h,depth-.2f,w,h+.65f,depth,wall);
         bx(b,-w,h,0,-w+.2f,h+.65f,depth,wall);
         bx(b,w-.2f,h,0,w,h+.65f,depth,wall);
     }
     float roof=h;
+    if (country && d->type!=OG_BLD_OFFICE && !low) {
+        /* Regional roof styles. */
+        if (country%3==1) {
+            for (int s=0;s<4;s++) {
+                float in=(float)(s+1)*1.2f;
+                if (in>=w || in*2>=depth) break;
+                bx(b,-w+in,roof+(float)s*.8f,in,w-in,roof+(float)(s+1)*.8f,depth-in,country==4?CL_GREEN:CL_TERRACOTTA);
+            }
+            return;
+        }
+        if (country%3==2) {
+            ellipsoid(b,vec(0,roof,depth*.5f),vec(OG_MIN(w,depth*.5f)*.7f,3,OG_MIN(w,depth*.5f)*.7f),10,4,
+                      country==8?CL_YELLOW:CL_TEAL,128);
+            return;
+        }
+    }
     bx(b,-3,roof,depth*.5f-2,0,roof+1.5f,depth*.5f+1,CL_SILVER);
     bx(b,2,roof,depth*.5f+1,4.5f,roof+1.1f,depth*.5f+3,CL_CONCRETE);
     if (d->type==OG_BLD_APARTMENT && (d->hash&2)) {
@@ -616,8 +673,8 @@ static void city_prop(ClMesh *m, const OgCityProp *p, double ox, double oz,
         bx(&b,-.95f,.79f,-.32f,.95f,.91f,-.25f,CL_BROWN);
         for (int s=-1;s<=1;s+=2) {
             float x=(float)s*.7f;
-            bx(&b,x-.05f,0,-.25f,x+.05f,.45f,.25f,CL_DARK);
-            bx(&b,x-.05f,.45f,-.32f,x+.05f,.9f,-.24f,CL_DARK);
+            bx(&b,x-.05f,0,-.25f,x+.05f,.44f,.25f,CL_DARK);
+            bx(&b,x-.05f,.45f,-.32f+STEP,x+.05f,.89f,-.23f,CL_DARK);
         }
         break;
     }
@@ -646,8 +703,51 @@ static bool owns(const OgTerrain *t, double x, double z) {
     return og_chunk_of(x)==t->cx && og_chunk_of(z)==t->cz;
 }
 
+static void site_structures(ClMesh *m, const OgWorld *w, const OgTerrain *t, double ox, double oz) {
+    OgSite s;
+    if (!og_site_near(ox+8,oz+8,16,&s)) return;
+    static const uint8_t mats[OG_SITE_COUNT][3] = {
+        {CL_RED, CL_SILVER, OG_MAT_WOOD},
+        {CL_BROWN, CL_CONCRETE, CL_METAL},
+        {CL_CONCRETE, OG_MAT_BRICK, CL_DARK},
+        {CL_BLUE, CL_WHITE, CL_SILVER},
+        {CL_GREEN, CL_CONCRETE, CL_DARK}
+    };
+    OgAABB boxes[OG_SITE_BOXES];
+    int n = og_site_boxes(&s, boxes);
+    Build b = build_at(m,0,0,0,0);
+    for (int i = 0; i < n; i++) {
+        OgAABB q = boxes[i];
+        if (!owns(t,(q.min.x+q.max.x)*.5,(q.min.z+q.max.z)*.5)) continue;
+        float x0=(float)(q.min.x-ox), z0=(float)(q.min.z-oz), x1=(float)(q.max.x-ox), z1=(float)(q.max.z-oz);
+        float y0=(float)q.min.y, y1=(float)q.max.y;
+        uint8_t mat = mats[s.kind][i%3];
+        if (s.kind == OG_SITE_FORT && i < 5) mat = CL_CONCRETE;
+        bx(&b,x0,y0,z0,x1,y1,z1,mat);
+        bx(&b,x0-.2f,y1,z0-.2f,x1+.2f,y1+.4f,z1+.2f,s.kind==OG_SITE_FARM?OG_MAT_ROOF:CL_DARK);
+        if (s.kind == OG_SITE_STADIUM) {
+            for (float y = y0+2; y < y1; y += 2)
+                bx(&b,x0-.1f,y,z0-.1f,x1+.1f,y+.3f,z1+.1f,CL_WHITE);
+        }
+        if (s.kind == OG_SITE_FACTORY && i >= 2)
+            bx(&b,x0-.05f,y1-3,z0-.05f,x1+.05f,y1-1.5f,z1+.05f,CL_RED);
+    }
+    if (s.kind == OG_SITE_STADIUM) {
+        for (int side=-1; side<=1; side+=2) {
+            double gx = s.x + side*32;
+            if (!owns(t,gx,s.z)) continue;
+            float x=(float)(gx-ox), z=(float)(s.z-oz);
+            bx(&b,x-.1f,OG_CITY_GROUND,z-3.7f,x+.1f,OG_CITY_GROUND+2.5f,z-3.5f,CL_WHITE);
+            bx(&b,x-.1f,OG_CITY_GROUND,z+3.5f,x+.1f,OG_CITY_GROUND+2.5f,z+3.7f,CL_WHITE);
+            bx(&b,x-.1f,OG_CITY_GROUND+2.4f,z-3.7f,x+.1f,OG_CITY_GROUND+2.6f,z+3.7f,CL_WHITE);
+        }
+    }
+    (void)w;
+}
+
 void cl_city_chunk(ClMesh *m, const OgWorld *w, const OgTerrain *t, const ClAssets *assets, bool low) {
     double ox=(double)t->cx*16, oz=(double)t->cz*16;
+    site_structures(m,w,t,ox,oz);
     int32_t x0=(int32_t)floor((ox-40)/80), x1=(int32_t)floor((ox+56)/80);
     int32_t z0=(int32_t)floor((oz-40)/80), z1=(int32_t)floor((oz+56)/80);
     for (int32_t cx=x0;cx<=x1;cx++) for (int32_t cz=z0;cz<=z1;cz++) {

@@ -1,6 +1,8 @@
 #include "og/persistence.h"
 #include "og/city.h"
+#include "og/civ.h"
 #include "og/platform.h"
+#include "../src/persistence/delta.h"
 
 static int failures, checks;
 #define CHECK(x) do { checks++; if (!(x)) { failures++; \
@@ -60,6 +62,78 @@ static bool equal_world(const OgWorld *a, const OgWorld *b) {
     return ok;
 }
 
+static void test_civ_round_trip(OgWorld *w, OgWorld *loaded) {
+    OgWriter raw, civ;
+    og_writer_init(&raw, OG_WORLD_BYTES);
+    og_writer_init(&civ, UINT16_MAX);
+    w->civ->players[0].wallet[0] += 123;
+    CHECK(og_world_encode(w, &raw));
+    CHECK(og_world_decode(loaded, raw.data, raw.len));
+    CHECK(loaded->civ->players[0].wallet[0] == w->civ->players[0].wallet[0]);
+
+    /* A second civilization record must not override the first. */
+    og_civ_encode(w->civ, &civ);
+    CHECK(civ.ok && civ.len < UINT16_MAX);
+    og_put_u16(&raw, 2); /* EXT_CIV */
+    og_put_u16(&raw, (uint16_t)civ.len);
+    og_put(&raw, civ.data, civ.len);
+    CHECK(raw.ok && !og_world_decode(loaded, raw.data, raw.len));
+
+    /* Build a v4 world without a civilization, then supply malformed records. */
+    uint64_t rng = w->civ->rng;
+    w->civ->rng = 0;
+    og_writer_reset(&raw);
+    CHECK(og_world_encode_format(w, &raw, OG_SAVE_EXTENDED));
+    og_put_u16(&raw, 2);
+    size_t length_pos = raw.len;
+    og_put_u16(&raw, (uint16_t)(civ.len + 1));
+    og_put(&raw, civ.data, civ.len);
+    og_put_u8(&raw, 0);
+    CHECK(raw.ok && !og_world_decode(loaded, raw.data, raw.len));
+
+    raw.len = length_pos;
+    og_put_u16(&raw, (uint16_t)civ.len);
+    og_civ_encode(w->civ, &raw); /* Zero RNG must not reset the civilization. */
+    CHECK(raw.ok && !og_world_decode(loaded, raw.data, raw.len));
+    w->civ->rng = rng;
+    CHECK(equal_world(w, loaded));
+    w->civ->players[0].wallet[0] -= 123;
+    og_writer_free(&civ);
+    og_writer_free(&raw);
+}
+
+static void test_legacy_member_delta(const OgWorld *w, OgWorld *loaded) {
+    uint8_t key[32] = {2};
+    CHECK(og_world_copy(loaded, w));
+    CHECK(og_world_add_member(loaded, key, "Guest", OG_ROLE_MEMBER) == 1);
+    OgWriter delta;
+    og_writer_init(&delta, OG_DELTA_BYTES);
+    og_put_u8(&delta, 2);
+    og_put_u16(&delta, 32); /* D_MEMBERS */
+    og_put_u16(&delta, 2);
+    og_put_u32(&delta, 1u << 1);
+    og_member_encode(&delta, &loaded->members[1]);
+    CHECK(og_world_copy(loaded, w));
+    CHECK(delta.ok && !og_delta_apply(loaded, delta.data, delta.len - 1));
+    CHECK(loaded->member_count == 1 && !loaded->civ->players[1].active);
+    CHECK(og_delta_apply(loaded, delta.data, delta.len));
+    CHECK(loaded->member_count == 2 && loaded->civ->players[1].active);
+    CHECK(loaded->civ->players[1].wallet[0] == w->civ->players[0].wallet[0]);
+
+    /* Version 1 omitted everyday-life fields at the end of each member. */
+    OgWriter life;
+    og_writer_init(&life, 1024);
+    og_life_encode(&life, &loaded->members[1].life);
+    CHECK(og_world_copy(loaded, w));
+    if (delta.ok && delta.len > life.len) {
+        delta.data[0] = 1;
+        CHECK(life.ok && og_delta_apply(loaded, delta.data, delta.len - life.len));
+        CHECK(loaded->member_count == 2 && loaded->civ->players[1].active);
+    }
+    og_writer_free(&life);
+    og_writer_free(&delta);
+}
+
 static void seal(OgWriter *w) {
     uint8_t h[32];
     og_hash(h, w->data, w->len);
@@ -73,7 +147,7 @@ static void write_legacy(const char *dir, const OgWorld *world) {
     og_writer_init(&cp, 1024 * 1024);
     og_writer_init(&journal, 256);
     og_writer_init(&manifest, 256);
-    CHECK(og_world_encode(world, &raw));
+    CHECK(og_world_encode_format(world, &raw, OG_SAVE_VERSION));
 
     /* Remove the version-2 quorum byte from the canonical world encoding. */
     size_t offset = 4 + 2 + 16 + 2 + strlen(world->name) + 8 + 32 + 32 + 8 + 8 + 32 + 8 + 3;
@@ -138,6 +212,96 @@ static void write_legacy(const char *dir, const OgWorld *world) {
     og_writer_free(&journal); og_writer_free(&manifest);
 }
 
+/* Copies of other versions. Copy number i contains block i. */
+static int find_copies(const char *dir, bool found[32], int wanted, char *out) {
+    Files f = {0};
+    OgWorld w;
+    int count = 0;
+    memset(found, 0, 32 * sizeof(found[0]));
+    CHECK(og_world_alloc(&w));
+    og_list_dir(dir, list_cb, &f);
+    for (int i = 0; i < f.count; i++) {
+        char file[1024];
+        if (strncmp(f.names[i], "og-conflict", 11) || !og_path(file, sizeof(file), dir, f.names[i])) continue;
+        CHECK(og_world_import(&w, file));
+        count++;
+        for (int k = 0; k < 32; k++) {
+            if (!has(&w, k, OG_MAT_BRICK)) continue;
+            found[k] = true;
+            if (k == wanted) og_copy(out, 1024, file);
+        }
+    }
+    og_world_free(&w);
+    return count;
+}
+
+static void set_aside(OgPersistence *p, const OgWorld *world, int i) {
+    OgWorld copy;
+    CHECK(og_world_alloc(&copy));
+    CHECK(og_world_copy(&copy, world));
+    edit(&copy, i, OG_MAT_BRICK);
+    CHECK(og_persistence_set_aside(p, &copy));
+    og_world_free(&copy);
+}
+
+static void test_copies(void) {
+    char dir[1024], file[1024], old[1024];
+    path(dir, "copies");
+    OgIdentity id;
+    uint8_t seed[32] = {3};
+    CHECK(og_identity_from_seed(&id, seed, "Owner"));
+    OgWorld w;
+    CHECK(og_world_init(&w, "Copies", 99, &id));
+    OgPersistence *p = og_persistence_create(dir, &w, 0);
+    CHECK(p != NULL);
+    if (!p) return;
+
+    /* The first ones of a series stay, and so does the last one. */
+    bool found[32];
+    for (int i = 0; i < 12; i++) set_aside(p, &w, i);
+    CHECK(find_copies(dir, found, 3, file) == 8);
+    for (int i = 0; i < 7; i++) CHECK(found[i]);
+    CHECK(found[11]);
+
+    /* Old ones are replaced first. One is from 2001, and version 0.2 wrote the
+     * other one, which has no time. */
+    uint8_t *data = NULL;
+    size_t len = 0;
+    CHECK(og_file_read(file, &data, &len, 1024 * 1024));
+    CHECK(og_path(old, sizeof(old), dir, "og-conflict-1000000000.ogworld"));
+    CHECK(og_file_write_atomic(old, data, len, false) && og_file_remove(file));
+    CHECK(og_path(file, sizeof(file), dir, "og-conflict.export"));
+    CHECK(og_file_write_atomic(file, data, len, false));
+    og_free(data);
+    set_aside(p, &w, 12);
+    CHECK(!og_file_exists(file) && !og_file_exists(old));
+    CHECK(find_copies(dir, found, 0, file) == 8);
+    CHECK(found[0] && found[1] && found[2] && !found[3] && found[4] && found[5] && found[6]);
+    CHECK(found[11] && found[12]);
+
+    /* An update keeps a second copy of the save, but not of these. */
+    CHECK(og_persistence_backup_files(dir, "pre-update"));
+    CHECK(og_path(old, sizeof(old), dir, "backup-pre-update"));
+    CHECK(find_file(old, "og-manifest-", file) && !find_file(old, "og-conflict", file));
+
+    /* The world itself is more important than the copies. */
+    OgPersistenceStats st;
+    og_persistence_stats(p, &st);
+    og_persistence_set_limit(p, st.disk_bytes + 1);
+    edit(&w, 100, OG_MAT_STONE);
+    CHECK(og_persistence_record(p, &w));
+    int left = find_copies(dir, found, 0, file);
+    CHECK(left > 0 && left < 8 && found[0]);
+    og_persistence_set_limit(p, 100);
+    CHECK(!og_persistence_set_aside(p, &w));
+    og_persistence_close(p);
+
+    CHECK(og_persistence_delete(dir));
+    CHECK(!find_file(dir, "og-", file));
+    og_world_free(&w);
+    og_wipe(&id, sizeof(id));
+}
+
 int main(void) {
     uint8_t random[8];
     char hex[17];
@@ -158,6 +322,8 @@ int main(void) {
     OgWorld w, loaded;
     CHECK(og_world_init(&w, "Persistence", 1234, &id));
     CHECK(og_world_alloc(&loaded));
+    test_civ_round_trip(&w, &loaded);
+    test_legacy_member_delta(&w, &loaded);
 
     OgPersistence *p = og_persistence_create(dir, &w, 0);
     CHECK(p != NULL);
@@ -174,6 +340,7 @@ int main(void) {
     CHECK(st.disk_bytes > initial);
 
     edit(&w, 201, OG_MAT_STONE);
+    w.civ->players[0].wallet[0] += 77;
     CHECK(og_persistence_record(p, &w));
     og_persistence_stats(p, &st);
     CHECK(st.journal_records == 1);
@@ -326,6 +493,7 @@ int main(void) {
     og_file_remove(file);
     og_file_remove(exported);
     CHECK(og_persistence_delete(legacy));
+    test_copies();
 
     og_world_free(&w);
     og_world_free(&loaded);

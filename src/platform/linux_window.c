@@ -6,45 +6,11 @@
 /* Minimal Xlib ABI declarations avoid a build dependency on X11 headers. */
 typedef struct _XDisplay Display;
 typedef unsigned long XID;
-typedef XID Window, Drawable, Pixmap, Cursor, Atom, KeySym, Colormap;
+typedef XID Window, Drawable, Pixmap, Cursor, Atom, KeySym;
 typedef unsigned long Time;
 typedef struct _XGC *GC;
 typedef struct _XIM *XIM;
 typedef struct _XIC *XIC;
-typedef void *GLXFBConfig;
-typedef void *GLXContext;
-typedef XID GLXDrawable;
-
-typedef struct {
-    Visual *visual;
-    XID visualid;
-    int screen, depth, c_class;
-    unsigned long red_mask, green_mask, blue_mask;
-    int colormap_size, bits_per_rgb;
-} XVisualInfo;
-
-typedef struct {
-    Pixmap background_pixmap;
-    unsigned long background_pixel;
-    Pixmap border_pixmap;
-    unsigned long border_pixel;
-    int bit_gravity, win_gravity, backing_store;
-    unsigned long backing_planes, backing_pixel;
-    int save_under;
-    long event_mask, do_not_propagate_mask;
-    int override_redirect;
-    Colormap colormap;
-    Cursor cursor;
-} XSetWindowAttributes;
-
-typedef struct {
-    int type;
-    Display *display;
-    XID resourceid;
-    unsigned long serial;
-    unsigned char error_code, request_code, minor_code;
-} XErrorEvent;
-typedef int (*XErrorHandler)(Display *, XErrorEvent *);
 
 typedef struct {
     void *ext_data;
@@ -53,6 +19,9 @@ typedef struct {
     unsigned long red_mask, green_mask, blue_mask;
     int bits_per_rgb, map_entries;
 } Visual;
+
+/* The second argument describes the error. */
+typedef int (*XErrorHandler)(Display *, void *);
 
 typedef struct _XImage {
     int width, height, xoffset, format;
@@ -285,32 +254,19 @@ enum {
  F(void, XSetICFocus, (XIC)) \
  F(int, Xutf8LookupString, (XIC, XKeyEvent *, char *, int, KeySym *, int *)) \
  F(int, XFilterEvent, (XEvent *, Window)) \
- F(Window, XCreateWindow, (Display *, Window, int, int, unsigned, unsigned, unsigned, int, unsigned, Visual *, unsigned long, XSetWindowAttributes *)) \
- F(Colormap, XCreateColormap, (Display *, Window, Visual *, int)) \
- F(int, XFreeColormap, (Display *, Colormap)) \
  F(int, XSync, (Display *, int)) \
  F(XErrorHandler, XSetErrorHandler, (XErrorHandler))
 
+/* GLX offers OpenGL contexts. Its functions take and return pointers to private data. */
+typedef void *GLXFBConfig;
+typedef void *GLXContext;
 #define GLX_FUNCTIONS(F) \
- F(int, glXQueryVersion, (Display *, int *, int *)) \
  F(GLXFBConfig *, glXChooseFBConfig, (Display *, int, const int *, int *)) \
- F(XVisualInfo *, glXGetVisualFromFBConfig, (Display *, GLXFBConfig)) \
- F(int, glXMakeCurrent, (Display *, GLXDrawable, GLXContext)) \
+ F(int, glXGetFBConfigAttrib, (Display *, GLXFBConfig, int, int *)) \
+ F(int, glXMakeCurrent, (Display *, XID, GLXContext)) \
  F(void, glXDestroyContext, (Display *, GLXContext)) \
- F(void, glXSwapBuffers, (Display *, GLXDrawable)) \
+ F(void, glXSwapBuffers, (Display *, XID)) \
  F(void *, glXGetProcAddressARB, (const unsigned char *))
-
-static struct {
-    OgLib *lib;
-    bool tried;
-    bool ok;
-#define DECLARE(ret, name, params) ret (*name) params;
-    GLX_FUNCTIONS(DECLARE)
-#undef DECLARE
-    GLXContext (*create_attribs)(Display *, GLXFBConfig, GLXContext, int, const int *);
-    void (*swap_interval_ext)(Display *, GLXDrawable, int);
-    int (*swap_interval_mesa)(int);
-} GLX;
 
 static struct {
     OgLib *lib;
@@ -318,6 +274,17 @@ static struct {
     X_FUNCTIONS(DECLARE)
 #undef DECLARE
 } X;
+
+static struct {
+    OgLib *lib;
+    bool tried;
+#define DECLARE(ret, name, params) ret (*name) params;
+    GLX_FUNCTIONS(DECLARE)
+#undef DECLARE
+    GLXContext (*create)(Display *, GLXFBConfig, GLXContext, int, const int *);
+    void (*interval)(Display *, XID, int);
+    int (*interval_mesa)(unsigned);
+} GLX;
 
 #define DEFERRED_MAX 256
 #define CLIPBOARD_MAX (1024 * 1024)
@@ -338,10 +305,7 @@ struct OgWindow {
     int last_x, last_y;
     unsigned pending_warps;
     int key_map[256];
-    Colormap colormap;
-    GLXFBConfig glx_cfg;
-    GLXContext glx_ctx;
-    bool gl_active;
+    GLXContext gl; /* set while OpenGL draws into this window */
     struct OgWindow *next;
 };
 
@@ -449,7 +413,7 @@ static unsigned long convert_channel(unsigned value, unsigned long mask) {
 }
 
 static void redraw(OgWindow *w) {
-    if (w->gl_active || !w->frame || w->width <= 0 || w->height <= 0) return;
+    if (w->gl || !w->frame || w->width <= 0 || w->height <= 0) return;
     Visual *v = display.visual;
     int depth = display.depth;
     XImage *im = X.XCreateImage(display.dpy, v, (unsigned)depth, 2 /* ZPixmap */, 0,
@@ -751,43 +715,7 @@ static bool next_event(XEvent *e, bool *repeat) {
     return true;
 }
 
-static bool load_glx(void) {
-    if (GLX.tried) return GLX.ok;
-    GLX.tried = true;
-    OgLib *lib = og_lib_open("libGL.so.1");
-    if (!lib) lib = og_lib_open("libGL.so");
-    if (!lib) return false;
-    bool ok = true;
-#define LOAD(ret, name, params) \
-    OGP_LOAD_SYM(lib, GLX.name, #name); \
-    if (!GLX.name) ok = false;
-    GLX_FUNCTIONS(LOAD)
-#undef LOAD
-    if (!ok) {
-        og_lib_close(lib);
-        memset(&GLX, 0, sizeof(GLX));
-        GLX.tried = true;
-        return false;
-    }
-    GLX.lib = lib;
-    void *ca = GLX.glXGetProcAddressARB((const unsigned char *)"glXCreateContextAttribsARB");
-    if (ca && sizeof(GLX.create_attribs) == sizeof(ca)) memcpy(&GLX.create_attribs, &ca, sizeof(ca));
-    void *si = GLX.glXGetProcAddressARB((const unsigned char *)"glXSwapIntervalEXT");
-    if (si && sizeof(GLX.swap_interval_ext) == sizeof(si)) memcpy(&GLX.swap_interval_ext, &si, sizeof(si));
-    void *sm = GLX.glXGetProcAddressARB((const unsigned char *)"glXSwapIntervalMESA");
-    if (sm && sizeof(GLX.swap_interval_mesa) == sizeof(sm)) memcpy(&GLX.swap_interval_mesa, &sm, sizeof(sm));
-    GLX.ok = GLX.create_attribs != NULL;
-    return GLX.ok;
-}
-
-static int glx_error_flag;
-static int glx_error_handler(Display *d, XErrorEvent *e) {
-    (void)d; (void)e;
-    glx_error_flag = 1;
-    return 0;
-}
-
-OgWindow *og_window_create(const char *title, int width, int height) {
+OgWindow *og_window_create(const char *title, int width, int height, bool shown) {
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return NULL;
     if (!title) title = "opengame";
     if (!ogp_utf8_valid(title, strlen(title)) || !open_display()) return NULL;
@@ -795,60 +723,12 @@ OgWindow *og_window_create(const char *title, int width, int height) {
     if (!w) return NULL;
     w->width = width;
     w->height = height;
-
-    if (load_glx()) {
-        int maj = 0, min = 0;
-        if (GLX.glXQueryVersion(display.dpy, &maj, &min) && (maj > 1 || min >= 3)) {
-            int screen = X.XDefaultScreen(display.dpy);
-            const int attrs[] = {
-                0x8010 /* GLX_DRAWABLE_TYPE */, 1 /* GLX_WINDOW_BIT */,
-                0x8011 /* GLX_RENDER_TYPE */,   1 /* GLX_RGBA_BIT */,
-                0x8012 /* GLX_X_RENDERABLE */,  1,
-                5      /* GLX_DOUBLEBUFFER */,  1,
-                8      /* GLX_RED_SIZE */,      8,
-                9      /* GLX_GREEN_SIZE */,    8,
-                10     /* GLX_BLUE_SIZE */,     8,
-                11     /* GLX_ALPHA_SIZE */,    8,
-                12     /* GLX_DEPTH_SIZE */,    24,
-                0
-            };
-            int count = 0;
-            GLXFBConfig *cfgs = GLX.glXChooseFBConfig(display.dpy, screen, attrs, &count);
-            if (cfgs && count > 0) {
-                XVisualInfo *vi = GLX.glXGetVisualFromFBConfig(display.dpy, cfgs[0]);
-                if (vi) {
-                    Colormap cmap = X.XCreateColormap(display.dpy, display.root, vi->visual, 0);
-                    XSetWindowAttributes swa;
-                    memset(&swa, 0, sizeof(swa));
-                    swa.colormap = cmap;
-                    swa.border_pixel = 0;
-                    Window gw = X.XCreateWindow(display.dpy, display.root, 0, 0,
-                                                (unsigned)width, (unsigned)height, 0,
-                                                vi->depth, 1 /* InputOutput */, vi->visual,
-                                                (1UL << 3) | (1UL << 13) /* CWBorderPixel | CWColormap */,
-                                                &swa);
-                    if (gw) {
-                        w->win = gw;
-                        w->colormap = cmap;
-                        w->glx_cfg = cfgs[0];
-                    } else if (cmap) {
-                        X.XFreeColormap(display.dpy, cmap);
-                    }
-                    X.XFree(vi);
-                }
-                X.XFree(cfgs);
-            }
-        }
-    }
-    if (!w->win) {
-        w->win = X.XCreateSimpleWindow(display.dpy, display.root, 0, 0,
-                                       (unsigned)width, (unsigned)height, 0, 0, 0);
-    }
+    w->win = X.XCreateSimpleWindow(display.dpy, display.root, 0, 0,
+                                   (unsigned)width, (unsigned)height, 0, 0, 0);
     if (!w->win) { og_free(w); return NULL; }
     w->gc = X.XCreateGC(display.dpy, w->win, 0, NULL);
     if (!w->gc) {
         X.XDestroyWindow(display.dpy, w->win);
-        if (w->colormap) X.XFreeColormap(display.dpy, w->colormap);
         og_free(w);
         return NULL;
     }
@@ -875,7 +755,7 @@ OgWindow *og_window_create(const char *title, int width, int height) {
     }
     w->next = display.windows;
     display.windows = w;
-    X.XMapWindow(display.dpy, w->win);
+    if (shown) X.XMapWindow(display.dpy, w->win);
     X.XFlush(display.dpy);
     return w;
 }
@@ -888,7 +768,6 @@ void og_window_destroy(OgWindow *w) {
     if (w->hidden) X.XFreeCursor(display.dpy, w->hidden);
     if (w->gc) X.XFreeGC(display.dpy, w->gc);
     if (w->win) X.XDestroyWindow(display.dpy, w->win);
-    if (w->colormap) X.XFreeColormap(display.dpy, w->colormap);
     for (OgWindow **p = &display.windows; *p; p = &(*p)->next) {
         if (*p == w) { *p = w->next; break; }
     }
@@ -1108,69 +987,99 @@ bool og_clipboard_set(const char *text) {
     return true;
 }
 
-bool og_window_gl_create(OgWindow *w) {
-    if (!w || !w->win || !w->glx_cfg || !display.dpy || !GLX.ok || !GLX.create_attribs)
-        return false;
-    if (w->gl_active && w->glx_ctx) return true;
-    const int attrs[] = {
-        0x2091 /* GLX_CONTEXT_MAJOR_VERSION_ARB */, 3,
-        0x2092 /* GLX_CONTEXT_MINOR_VERSION_ARB */, 3,
-        0x9126 /* GLX_CONTEXT_PROFILE_MASK_ARB */,  1 /* GLX_CONTEXT_CORE_PROFILE_BIT_ARB */,
-        0
-    };
-    glx_error_flag = 0;
-    XErrorHandler prev = X.XSetErrorHandler(glx_error_handler);
-    GLXContext ctx = GLX.create_attribs(display.dpy, w->glx_cfg, NULL, 1, attrs);
-    X.XSync(display.dpy, 0);
-    X.XSetErrorHandler(prev);
-    if (!ctx || glx_error_flag) {
-        if (ctx) GLX.glXDestroyContext(display.dpy, ctx);
-        return false;
-    }
-    if (!GLX.glXMakeCurrent(display.dpy, w->win, ctx)) {
-        GLX.glXDestroyContext(display.dpy, ctx);
-        return false;
-    }
-    w->glx_ctx = ctx;
-    w->gl_active = true;
-    og_window_gl_swap_interval(w, 1);
+static bool load_glx(void) {
+    if (GLX.tried) return GLX.lib != NULL;
+    GLX.tried = true;
+    OgLib *lib = og_lib_open("libGL.so.1");
+    if (!lib) return false;
+    bool ok = true;
+#define LOAD(ret, name, params) \
+    OGP_LOAD_SYM(lib, GLX.name, #name); \
+    if (!GLX.name) ok = false;
+    GLX_FUNCTIONS(LOAD)
+#undef LOAD
+    if (!ok) { og_lib_close(lib); return false; }
+    GLX.lib = lib;
+    void *p = GLX.glXGetProcAddressARB((const unsigned char *)"glXCreateContextAttribsARB");
+    memcpy(&GLX.create, &p, sizeof(p));
+    p = GLX.glXGetProcAddressARB((const unsigned char *)"glXSwapIntervalEXT");
+    memcpy(&GLX.interval, &p, sizeof(p));
+    p = GLX.glXGetProcAddressARB((const unsigned char *)"glXSwapIntervalMESA");
+    memcpy(&GLX.interval_mesa, &p, sizeof(p));
     return true;
 }
 
-void og_window_gl_destroy(OgWindow *w) {
-    if (!w) return;
-    if (w->glx_ctx && display.dpy && GLX.ok) {
-        GLX.glXMakeCurrent(display.dpy, 0, NULL);
-        GLX.glXDestroyContext(display.dpy, w->glx_ctx);
+/* OpenGL must draw with the visual that every window here has. Then the game can go
+ * back to drawing with the processor in the same window. */
+static GLXFBConfig gl_config(void) {
+    static const int wanted[] = {
+        0x8010 /* GLX_DRAWABLE_TYPE */, 1, 0x8011 /* GLX_RENDER_TYPE */, 1, 5 /* GLX_DOUBLEBUFFER */, 1,
+        8 /* GLX_RED_SIZE */, 8, 9 /* GLX_GREEN_SIZE */, 8, 10 /* GLX_BLUE_SIZE */, 8, 0
+    };
+    int count = 0;
+    GLXFBConfig found = NULL;
+    GLXFBConfig *all = GLX.glXChooseFBConfig(display.dpy, X.XDefaultScreen(display.dpy), wanted, &count);
+    for (int i = 0; all && i < count && !found; i++) {
+        int visual = 0;
+        if (!GLX.glXGetFBConfigAttrib(display.dpy, all[i], 0x800B /* GLX_VISUAL_ID */, &visual) &&
+            (XID)visual == display.visual->visualid) found = all[i];
     }
-    w->glx_ctx = NULL;
-    w->gl_active = false;
+    if (all) X.XFree(all);
+    return found;
+}
+
+static bool gl_refused;
+
+/* Without its own handler, Xlib ends the program when a driver refuses a request. */
+static int note_error(Display *d, void *event) {
+    (void)d; (void)event;
+    gl_refused = true;
+    return 0;
+}
+
+bool og_window_gl_create(OgWindow *w) {
+    if (!w) return false;
+    if (w->gl) return true;
+    if (!load_glx() || !GLX.create) return false;
+    static const int version[] = {
+        0x2091 /* major */, 3, 0x2092 /* minor */, 3, 0x9126 /* profile */, 1 /* core */, 0
+    };
+    X.XSync(display.dpy, 0);
+    gl_refused = false;
+    XErrorHandler before = X.XSetErrorHandler(note_error);
+    GLXFBConfig config = gl_config();
+    GLXContext gl = config ? GLX.create(display.dpy, config, NULL, 1, version) : NULL;
+    bool ok = gl && GLX.glXMakeCurrent(display.dpy, w->win, gl);
+    X.XSync(display.dpy, 0);
+    if (gl && (!ok || gl_refused)) {
+        GLX.glXMakeCurrent(display.dpy, 0, NULL);
+        GLX.glXDestroyContext(display.dpy, gl);
+        gl = NULL;
+    } else if (gl) {
+        if (GLX.interval) GLX.interval(display.dpy, w->win, 1);
+        else if (GLX.interval_mesa) GLX.interval_mesa(1);
+    }
+    X.XSync(display.dpy, 0);
+    X.XSetErrorHandler(before);
+    w->gl = gl;
+    return gl != NULL;
+}
+
+void og_window_gl_destroy(OgWindow *w) {
+    if (!w || !w->gl) return;
+    GLX.glXMakeCurrent(display.dpy, 0, NULL);
+    GLX.glXDestroyContext(display.dpy, w->gl);
+    w->gl = NULL;
 }
 
 bool og_window_gl_make_current(OgWindow *w) {
-    if (!w || !w->gl_active || !w->glx_ctx || !display.dpy || !GLX.ok) return false;
-    return GLX.glXMakeCurrent(display.dpy, w->win, w->glx_ctx) != 0;
+    return w && w->gl && GLX.glXMakeCurrent(display.dpy, w->win, w->gl);
 }
 
 void og_window_gl_swap(OgWindow *w) {
-    if (!w || !w->gl_active || !w->win || !display.dpy || !GLX.ok) return;
-    GLX.glXSwapBuffers(display.dpy, w->win);
-}
-
-void og_window_gl_size(OgWindow *w, int *width, int *height) {
-    og_window_size(w, width, height);
-}
-
-void og_window_gl_swap_interval(OgWindow *w, int interval) {
-    if (!w || !w->gl_active || !display.dpy || !GLX.ok) return;
-    if (GLX.swap_interval_ext) GLX.swap_interval_ext(display.dpy, w->win, interval ? 1 : 0);
-    else if (GLX.swap_interval_mesa) GLX.swap_interval_mesa(interval ? 1 : 0);
+    if (w && w->gl) GLX.glXSwapBuffers(display.dpy, w->win);
 }
 
 void *og_window_gl_proc(OgWindow *w, const char *name) {
-    (void)w;
-    if (!GLX.ok || !GLX.glXGetProcAddressARB || !name) return NULL;
-    void *p = GLX.glXGetProcAddressARB((const unsigned char *)name);
-    if (!p && GLX.lib) p = og_lib_sym(GLX.lib, name);
-    return p;
+    return w && w->gl ? GLX.glXGetProcAddressARB((const unsigned char *)name) : NULL;
 }

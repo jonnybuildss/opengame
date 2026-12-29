@@ -655,7 +655,7 @@ static void test_libraries_audio(void) {
 }
 
 static void test_window(void) {
-    OgWindow *w = og_window_create("opengame platform test", 320, 200);
+    OgWindow *w = og_window_create("opengame platform test", 320, 200, true);
     if (!w) {
         printf("Window creation unavailable; skipping graphical tests.\n");
         return;
@@ -729,7 +729,7 @@ static void test_window(void) {
     }
 
     /* The game opens its own window before closing the one that showed an update. */
-    OgWindow *next = og_window_create("opengame second window", 320, 200);
+    OgWindow *next = og_window_create("opengame second window", 320, 200, true);
     CHECK(next != NULL);
     og_window_destroy(w);
     memset(&input, 0, sizeof(input));

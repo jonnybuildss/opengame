@@ -1,5 +1,7 @@
 #include "runtime.h"
+#include "building_ui.h"
 #include <stdarg.h>
+#include "pad.h"
 
 static char last_error[768];
 static bool graphical_run = true;
@@ -22,7 +24,7 @@ static void show_error(void) {
         og_path(path, sizeof(path), dir, "last-error.txt"))
         og_file_write_atomic(path, error, strlen(error), true);
 
-    OgWindow *window = og_window_create("OpenGame - Error", width, height);
+    OgWindow *window = og_window_create("OpenGame - Error", width, height, true);
     if (!window) return;
     uint32_t *pixels = (uint32_t *)malloc((size_t)width * height * sizeof(uint32_t));
     if (!pixels) { og_window_destroy(window); return; }
@@ -248,24 +250,18 @@ static int game_main(int argc, char **argv) {
     if (rendering) {
         if (!cl_stream_init(&a->stream)) goto fail;
         if (!a->opt.headless) {
-            a->window = og_window_create("OpenGame", a->opt.width, a->opt.height);
+            a->window = og_window_create("OpenGame", a->opt.width, a->opt.height, !a->opt.screenshot[0]);
             app_close_launch_window(a);
             if (!a->window) { report_error("Could not create game window.\n"); goto fail; }
             a->ui.in.focused = true;
         }
         if (!resize_renderer(a)) goto fail;
-        if (a->window && a->settings.use_opengl && !a->opt.screenshot[0]) {
-            cl_renderer_set_quality(&a->renderer, a->settings.low_spec ? CL_QUALITY_LOW : a->settings.graphics_quality);
-            if (!cl_renderer_attach_window(&a->renderer, a->window, &a->assets.materials)) {
-                fprintf(stderr, "OpenGL 3.3 unavailable; using software renderer.\n");
-            }
-        }
     }
 
     app_apply_settings(a, false);
     app_reload(a, false);
     if (!a->opt.headless && !a->opt.no_audio && !a->opt.screenshot[0])
-        a->audio_open = og_audio_open();
+        cl_audio_start(&a->audio);
 
     app_init_updater(a);
     a->now = og_time();
@@ -312,6 +308,7 @@ static int game_main(int argc, char **argv) {
 
             if (a->window) {
                 og_window_poll(a->window, &a->ui.in);
+                app_controller(a, dt);
                 process_input(a);
             } else {
                 a->ui.in.focused = true;
@@ -376,18 +373,20 @@ static int game_main(int argc, char **argv) {
                     break;
                 }
                 double render_start = og_time();
+                a->renderer.copy = final_screenshot;
                 app_render(a, a->accumulator*a->settings.tick_rate);
-                a->render_ms = (og_time()-render_start)*1000;
-                if (a->window) {
-                    if (!a->renderer.gpu_active || !cl_renderer_present(&a->renderer, a->window))
-                        og_window_present(a->window, a->renderer.pixels,
-                                          a->renderer.width, a->renderer.height);
+                if (a->renderer.gpu) {
+                    if (!cl_renderer_present(&a->renderer)) {
+                        cl_renderer_detach_window(&a->renderer);
+                        a->gpu_failed = true;
+                        app_notice(a, "The graphics card stopped working, so the processor draws the game.");
+                    }
+                } else if (a->window) {
+                    og_window_present(a->window, a->renderer.pixels, a->renderer.width, a->renderer.height);
                 }
+                a->render_ms = (og_time()-render_start)*1000;
             }
-            if (a->audio_open) {
-                a->audio.ambient_enabled = a->session && a->player_ready;
-                cl_audio_pump(&a->audio);
-            }
+            city_sound(a, dt);
 
             frames++;
             double end = og_time();
@@ -395,7 +394,9 @@ static int game_main(int argc, char **argv) {
             if (rendering && a->settings.dynamic_resolution) {
                 a->dynamic_timer += dt;
                 if (a->dynamic_timer >= .5) {
-                    cl_renderer_dynamic(&a->renderer, a->frame_ms, a->settings.fps_limit);
+                    bool slow = cl_renderer_dynamic(&a->renderer, a->frame_ms, a->settings.fps_limit);
+                    a->slow_time = slow ? a->slow_time + a->dynamic_timer : 0;
+                    if (a->slow_time > 2) lower_quality(a);
                     a->dynamic_timer = 0;
                 }
             }
@@ -446,16 +447,22 @@ cleanup:
         printf("Diagnostics: frame_ms=%.3f simulation_ms=%.3f memory_bytes=%llu chunks_loaded=%llu chunks_unloaded=%llu\n",
                a->frame_ms, a->sim_ms, (unsigned long long)m.current,
                (unsigned long long)a->stream.loaded, (unsigned long long)a->stream.unloaded);
+        const ClRenderer *r = &a->renderer;
+        if (r->gpu)
+            printf("Graphics card: name=%s render_ms=%.3f gpu_ms=%.3f scale=%.2f triangles=%llu\n", r->gpu_name,
+                   a->render_ms, (double)r->gpu_ms, (double)r->dynamic_scale, (unsigned long long)r->stats.drawn);
     }
     if (a->discovery) og_discovery_close(a->discovery);
     cl_peer_bridge_detach();
     close_updater(a);
     app_close_launch_window(a);
-    if (a->audio_open) og_audio_close();
+    city_sound_stop(a);
     cl_renderer_free(&a->renderer);
     if (a->window) og_window_destroy(a->window);
+    og_pad_close();
     cl_stream_free(&a->stream, NULL);
     cl_mesh_free(&a->character);
+    building_free(a);
     city_free(a);
     cl_assets_free(&a->assets);
 
@@ -476,6 +483,7 @@ cleanup:
 }
 
 int main(int argc, char **argv) {
+    og_trust_system_only();
     og_command_line(&argc, &argv);
     if (argc > 1) og_console_attach();
 #ifdef __APPLE__

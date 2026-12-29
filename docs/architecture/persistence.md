@@ -52,9 +52,13 @@ Opening a store selects the newest valid manifest and loads its current state.
 If that checkpoint is missing or corrupt, the backup is loaded. If neither
 manifest is usable, the store scans remaining checkpoint objects.
 
-A damaged journal is replayed up to the last valid record. The recovered state is
-written as a new checkpoint. If possible, the damaged journal is retained in
-`og-damaged.log`.
+A damaged journal is replayed up to the last valid record. Damage to its header
+alone loses nothing, because the first record's checksum covers the expected
+header. The recovered state is written as a new checkpoint. If possible, the
+damaged journal is retained in `og-damaged.log`.
+
+`test_hostile_data` damages one file of a store at a time and expects the store
+to open every time.
 
 `og_persistence_restore_backup` restores the previous checkpoint together with
 its journal.
@@ -63,9 +67,21 @@ its journal.
 
 A disk limit of zero selects the default limit of 256 MiB. The limit includes
 temporary space needed for atomic writes. If a write would exceed the limit,
-unreferenced files are removed first. As a last resort, the older backup may be
-removed while retaining the current valid state. If the write still does not fit,
+unreferenced files are removed first, followed by versions that were set aside. As
+a last resort, the older backup may be removed while retaining the current valid
+state. If the write still does not fit,
 the operation fails and the previous durable state remains.
+
+## Versions that were set aside
+
+When a player follows another player's version of a world, the session keeps its
+own version next to the save with `og_persistence_set_aside`. The file is called
+`og-conflict-<time>.ogworld`, and the import in the menu opens it as a new world.
+
+At most eight such files are kept, and they use at most a quarter of the disk
+limit. Files older than three days are replaced first. Otherwise the newest one is
+replaced, because the first of several conflicts in a row usually replaced the
+version that matters. Update backups do not include these files.
 
 ## Export, import, and migration
 
@@ -78,7 +94,9 @@ Version 1 checkpoint, journal, and manifest containers are readable. The world
 decoder also reads version 1 world encodings. Opening a legacy store rewrites it
 in the current format after copying its files to `backup-pre-migration`. A store
 written by a newer manifest, checkpoint, world encoding, or journal version is
-rejected without being overwritten.
+rejected without being overwritten. Every version of the manifest, and every
+version of the 78-byte journal header, must therefore end with a BLAKE2b-256
+checksum: a high version number without a matching checksum counts as damage.
 
 World encoding 4 adds tagged extension records. `og_persistence_convert`
 rewrites a store in encoding 3 or 4 while keeping its latest progress.

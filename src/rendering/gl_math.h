@@ -24,12 +24,6 @@ static inline OgF3 f3_mix(OgF3 a, OgF3 b, float t) {
     return f3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
 }
 
-static inline OgMat4 m4_identity(void) {
-    OgMat4 r = {{0}};
-    r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.0f;
-    return r;
-}
-
 static inline OgMat4 m4_mul(OgMat4 a, OgMat4 b) {
     OgMat4 r = {{0}};
     for (int col = 0; col < 4; col++) {
@@ -54,88 +48,50 @@ static inline OgMat4 m4_perspective(float fov_deg, float aspect, float near_p, f
     return r;
 }
 
-static inline OgMat4 m4_ortho(float l, float r, float b, float t, float n, float f) {
+/* The view of a camera at this place. OpenGL looks along -z, so the third row points backward. */
+static inline OgMat4 m4_view_basis(const float right[3], const float up[3], const float forward[3], OgF3 pos) {
     OgMat4 m = {{0}};
-    m.m[0] = 2.0f / (r - l);
-    m.m[5] = 2.0f / (t - b);
-    m.m[10] = -2.0f / (f - n);
-    m.m[12] = -(r + l) / (r - l);
-    m.m[13] = -(t + b) / (t - b);
-    m.m[14] = -(f + n) / (f - n);
+    for (int i = 0; i < 3; i++) {
+        m.m[i * 4] = right[i];
+        m.m[i * 4 + 1] = up[i];
+        m.m[i * 4 + 2] = -forward[i];
+    }
+    for (int row = 0; row < 3; row++)
+        m.m[12 + row] = -(m.m[row] * pos.x + m.m[4 + row] * pos.y + m.m[8 + row] * pos.z);
     m.m[15] = 1.0f;
     return m;
 }
 
-/* OpenGL right-handed view matrix matching the existing camera basis:
- * +right = (-cos yaw, 0, sin yaw), +up = cross(forward, right)? Note existing
- * render.c defines right = (-cy, 0, sy), up = (-sy*sp, cp, -cy*sp), fwd = (sy*cp, sp, cy*cp).
- * Verify right x up = forward? Actually right x up = (cy*sp*cy - ...):
- * Let's compute: right=(-cy,0,sy), up=(-sy*sp,cp,-cy*sp).
- * right x up = (0*(-cy*sp)-sy*cp, sy*(-sy*sp)-(-cy)*(-cy*sp), (-cy)*cp-0)
- *            = (-sy*cp, -sp, -cy*cp) = -forward!
- * PERFECT! So (right, up, -forward) IS a right-handed OpenGL basis (determinant +1)! */
-static inline OgMat4 m4_view_basis(const float right[3], const float up[3], const float fwd[3], OgF3 pos) {
-    OgMat4 m = m4_identity();
-    m.m[0] = right[0]; m.m[4] = right[1]; m.m[8] = right[2];
-    m.m[1] = up[0];    m.m[5] = up[1];    m.m[9] = up[2];
-    m.m[2] = -fwd[0];  m.m[6] = -fwd[1];  m.m[10] = -fwd[2];
-    m.m[12] = -(right[0] * pos.x + right[1] * pos.y + right[2] * pos.z);
-    m.m[13] = -(up[0] * pos.x + up[1] * pos.y + up[2] * pos.z);
-    m.m[14] = -(-fwd[0] * pos.x - fwd[1] * pos.y - fwd[2] * pos.z);
-    return m;
-}
-
-static inline OgMat4 m4_look_at(OgF3 eye, OgF3 target, OgF3 world_up) {
-    OgF3 f = f3_norm(f3_sub(target, eye));
-    OgF3 s = f3_norm(f3_cross(f, world_up));
-    OgF3 u = f3_cross(s, f);
-    float r[3] = {s.x, s.y, s.z}, up[3] = {u.x, u.y, u.z}, fw[3] = {f.x, f.y, f.z};
-    return m4_view_basis(r, up, fw, eye);
-}
-
-/* Model matrix matching render.c yaw convention:
- * local +z -> (sin yaw, 0, cos yaw), local +x -> (cos yaw, 0, -sin yaw). */
-static inline OgMat4 m4_model_yaw(float tx, float ty, float tz, float yaw) {
-    float sy = sinf(yaw), cy = cosf(yaw);
-    OgMat4 m = m4_identity();
-    m.m[0] = cy;  m.m[2] = -sy;
-    m.m[8] = sy;  m.m[10] = cy;
-    m.m[12] = tx; m.m[13] = ty; m.m[14] = tz;
-    return m;
-}
-
+/* From the 2x2 determinants of the first two columns (s) and of the last two (c). */
 static inline bool m4_invert(const OgMat4 *src, OgMat4 *dst) {
-    const float *m = src->m;
-    float inv[16];
-    inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
-    inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
-    inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
-    inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
-    inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
-    inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
-    inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
-    inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
-    inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
-    inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
-    inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
-    inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
-    inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
-    inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
-    inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
-    inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
-    float det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+    const float *a = src->m, *b = a + 4, *c = a + 8, *d = a + 12;
+    float s0 = a[0] * b[1] - b[0] * a[1], c0 = c[0] * d[1] - d[0] * c[1];
+    float s1 = a[0] * b[2] - b[0] * a[2], c1 = c[0] * d[2] - d[0] * c[2];
+    float s2 = a[0] * b[3] - b[0] * a[3], c2 = c[0] * d[3] - d[0] * c[3];
+    float s3 = a[1] * b[2] - b[1] * a[2], c3 = c[1] * d[2] - d[1] * c[2];
+    float s4 = a[1] * b[3] - b[1] * a[3], c4 = c[1] * d[3] - d[1] * c[3];
+    float s5 = a[2] * b[3] - b[2] * a[3], c5 = c[2] * d[3] - d[2] * c[3];
+    float det = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
     if (fabsf(det) < 1e-12f || !isfinite(det)) return false;
-    det = 1.0f / det;
-    for (int i = 0; i < 16; i++) dst->m[i] = inv[i] * det;
+    float inverse[16] = {
+        b[1] * c5 - b[2] * c4 + b[3] * c3, a[2] * c4 - a[1] * c5 - a[3] * c3,
+        d[1] * s5 - d[2] * s4 + d[3] * s3, c[2] * s4 - c[1] * s5 - c[3] * s3,
+        b[2] * c2 - b[0] * c5 - b[3] * c1, a[0] * c5 - a[2] * c2 + a[3] * c1,
+        d[2] * s2 - d[0] * s5 - d[3] * s1, c[0] * s5 - c[2] * s2 + c[3] * s1,
+        b[0] * c4 - b[1] * c2 + b[3] * c0, a[1] * c2 - a[0] * c4 - a[3] * c0,
+        d[0] * s4 - d[1] * s2 + d[3] * s0, c[1] * s2 - c[0] * s4 - c[3] * s0,
+        b[1] * c1 - b[0] * c3 - b[2] * c0, a[0] * c3 - a[1] * c1 + a[2] * c0,
+        d[1] * s1 - d[0] * s3 - d[2] * s0, c[0] * s3 - c[1] * s1 + c[2] * s0
+    };
+    for (int i = 0; i < 16; i++) dst->m[i] = inverse[i] / det;
     return true;
 }
 
 static inline void m4_transform_point(const OgMat4 *m, const float in[3], float out[3]) {
-    float w = m->m[3]*in[0] + m->m[7]*in[1] + m->m[11]*in[2] + m->m[15];
+    float w = m->m[3] * in[0] + m->m[7] * in[1] + m->m[11] * in[2] + m->m[15];
     float iw = fabsf(w) > 1e-8f ? 1.0f / w : 1.0f;
-    out[0] = (m->m[0]*in[0] + m->m[4]*in[1] + m->m[8]*in[2] + m->m[12]) * iw;
-    out[1] = (m->m[1]*in[0] + m->m[5]*in[1] + m->m[9]*in[2] + m->m[13]) * iw;
-    out[2] = (m->m[2]*in[0] + m->m[6]*in[1] + m->m[10]*in[2] + m->m[14]) * iw;
+    for (int i = 0; i < 3; i++)
+        out[i] = (m->m[i] * in[0] + m->m[4 + i] * in[1] + m->m[8 + i] * in[2] + m->m[12 + i]) * iw;
 }
 
 #endif

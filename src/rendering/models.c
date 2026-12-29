@@ -222,7 +222,8 @@ void cl_model_build_car(ClMesh *m, unsigned color) {
         /* A, B, and C pillars */
         mtube(m, mv(sd * 0.81f, top[4], 1.07f), mv(sd * 0.67f, roof_y, 0.40f), 0.042f, 0.036f, 4, paint, 128);
         mtube(m, mv(sd * 0.82f, 0.99f, -0.22f), mv(sd * 0.675f, roof_y, -0.22f), 0.040f, 0.034f, 4, CL_DARK, 120);
-        mtube(m, mv(sd * 0.81f, top[1], rear_win_bot), mv(sd * 0.67f, roof_y, roof_back), 0.055f, 0.048f, 4, paint, 128);
+        mtube(m, mv(sd * 0.81f, top[1], rear_win_bot), mv(sd * 0.67f, roof_y, roof_back), 0.055f, 0.048f, 4,
+              paint, 128);
         /* Side wing mirrors on thin stalk */
         mtube(m, mv(sd * 0.89f, 0.98f, 0.72f), mv(sd * 1.04f, 1.03f, 0.68f), 0.025f, 0.022f, 4, CL_DARK, 120);
         mbox(m, sd > 0 ? 0.96f : -1.14f, 1.00f, 0.60f, sd > 0 ? 1.14f : -0.96f, 1.11f, 0.78f, paint, 132, 0);
@@ -269,6 +270,7 @@ void cl_model_build_car(ClMesh *m, unsigned color) {
     mbox(m, -0.24f, 0.44f, len_b - 0.025f, 0.24f, 0.56f, len_b + 0.005f, CL_WHITE, 138, 0);
     mbox(m, -0.22f, 0.36f, len_f + 0.01f, 0.22f, 0.43f, len_f + 0.035f, CL_WHITE, 138, 0);
 
+    m->car = true;
     cl_mesh_shrink(m);
 }
 
@@ -402,7 +404,31 @@ void cl_model_build_character(ClMesh *m, uint32_t variant, float animation) {
     cl_mesh_shrink(m);
 }
 
-/* ---------- Multi-Species Detailed Organic Trees ---------- */
+/* ---------- Trees ---------- */
+
+/* A ball of leaves in a tree of normal size: its center, its half size, and how light it is. */
+typedef struct { float x, y, z, rx, ry, rz; bool main; int tint; } Leaves;
+
+static const Leaves birch[] = {
+    {0.0f, 4.5f, 0.0f, 1.55f, 1.15f, 1.48f, true, 0},
+    {-0.95f, 3.9f, 0.50f, 1.05f, 0.85f, 1.00f, false, -10},
+    {0.95f, 4.25f, -0.45f, 1.00f, 0.88f, 0.96f, false, 10},
+    {0.18f, 5.15f, 0.15f, 0.92f, 0.72f, 0.88f, false, 16}
+};
+static const Leaves elm[] = {
+    {0.0f, 4.85f, 0.0f, 1.85f, 1.35f, 1.75f, true, 130},
+    {1.05f, 4.15f, 0.42f, 1.15f, 0.90f, 1.10f, false, 118},
+    {-1.02f, 4.30f, -0.38f, 1.12f, 0.92f, 1.05f, false, 140},
+    {0.1f, 5.75f, 0.05f, 1.18f, 0.85f, 1.12f, false, 146}
+};
+static const Leaves oak[] = {
+    {0.0f, 4.15f, 0.0f, 1.95f, 1.45f, 1.85f, true, 128},
+    {-1.15f, 3.65f, -0.48f, 1.25f, 1.00f, 1.20f, false, 114},
+    {1.18f, 3.60f, 0.42f, 1.22f, 1.02f, 1.15f, false, 138},
+    {0.25f, 3.55f, -1.05f, 1.08f, 0.90f, 1.02f, false, 122},
+    {-0.15f, 5.05f, 0.12f, 1.25f, 0.92f, 1.18f, false, 144}
+};
+
 void cl_model_build_tree(ClMesh *m, const ClAssets *assets, float x, float y, float z, uint8_t variant) {
     (void)assets;
     int species = variant % 4;
@@ -414,8 +440,12 @@ void cl_model_build_tree(ClMesh *m, const ClAssets *assets, float x, float y, fl
     uint8_t bark = (species == 2) ? CL_CREAM : CL_BROWN;
     uint8_t btint = (species == 2) ? 136 : (uint8_t)(116 + (variant % 24));
 
-    /* Helper lambda-style offset macro using rotation */
-    #define TP(lx, ly, lz) mv(x + cr * (lx) * scale + sr * (lz) * scale, y + (ly) * scale, z - sr * (lx) * scale + cr * (lz) * scale)
+    const Leaves *leaves = NULL;
+    int balls = 0, d = 0;
+
+    /* A place in the turned tree. */
+    #define TP(lx, ly, lz) \
+        mv(x + cr * (lx) * scale + sr * (lz) * scale, y + (ly) * scale, z - sr * (lx) * scale + cr * (lz) * scale)
 
     if (species == 1) {
         /* Conifer / Spruce: straight trunk + drooping layered needle whorls */
@@ -452,11 +482,9 @@ void cl_model_build_tree(ClMesh *m, const ClAssets *assets, float x, float y, fl
         mtube(m, p1, p2, 0.14f * scale, 0.09f * scale, 6, bark, btint);
         mtube(m, p1, TP(-0.85f, 3.7f, 0.42f), 0.09f * scale, 0.05f * scale, 5, bark, btint);
         mtube(m, p2, TP(0.95f, 4.4f, -0.35f), 0.08f * scale, 0.04f * scale, 5, bark, btint);
-        uint8_t base_t = (variant % 3 == 0) ? 142 : 128;
-        mellipsoid(m, TP(0.0f, 4.5f, 0.0f), mv(1.55f * scale, 1.15f * scale, 1.48f * scale), 8, 4, OG_MAT_LEAVES, base_t);
-        mellipsoid(m, TP(-0.95f, 3.9f, 0.50f), mv(1.05f * scale, 0.85f * scale, 1.00f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)(base_t - 10));
-        mellipsoid(m, TP(0.95f, 4.25f, -0.45f), mv(1.00f * scale, 0.88f * scale, 0.96f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)(base_t + 10));
-        mellipsoid(m, TP(0.18f, 5.15f, 0.15f), mv(0.92f * scale, 0.72f * scale, 0.88f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)(base_t + 16));
+        d = variant % 3 == 0 ? 142 : 128;
+        leaves = birch;
+        balls = (int)OG_ARRAY_LEN(birch);
     } else if (species == 3) {
         /* Tall Park Elm / Layered Urban Shade Tree */
         MV p1 = TP(-0.08f, 2.2f, 0.05f);
@@ -465,11 +493,9 @@ void cl_model_build_tree(ClMesh *m, const ClAssets *assets, float x, float y, fl
         mtube(m, p1, p2, 0.17f * scale, 0.11f * scale, 6, bark, btint);
         mtube(m, p1, TP(0.95f, 3.9f, 0.35f), 0.10f * scale, 0.05f * scale, 5, bark, btint);
         mtube(m, p1, TP(-0.88f, 4.1f, -0.32f), 0.10f * scale, 0.05f * scale, 5, bark, btint);
-        int d = (int)(variant % 19) - 9;
-        mellipsoid(m, TP(0.0f, 4.85f, 0.0f), mv(1.85f * scale, 1.35f * scale, 1.75f * scale), 8, 4, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(130 + d, 95, 165));
-        mellipsoid(m, TP(1.05f, 4.15f, 0.42f), mv(1.15f * scale, 0.90f * scale, 1.10f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(118 + d, 95, 165));
-        mellipsoid(m, TP(-1.02f, 4.30f, -0.38f), mv(1.12f * scale, 0.92f * scale, 1.05f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(140 + d, 95, 165));
-        mellipsoid(m, TP(0.1f, 5.75f, 0.05f), mv(1.18f * scale, 0.85f * scale, 1.12f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(146 + d, 95, 165));
+        d = (int)(variant % 19) - 9;
+        leaves = elm;
+        balls = (int)OG_ARRAY_LEN(elm);
     } else {
         /* Broadleaf Oak: flared root buttresses + spreading branches + full lush crown */
         for (int r = 0; r < 3; r++) {
@@ -483,12 +509,14 @@ void cl_model_build_tree(ClMesh *m, const ClAssets *assets, float x, float y, fl
         mtube(m, mid, top, 0.20f * scale, 0.12f * scale, 7, bark, btint);
         mtube(m, mid, TP(1.05f, 3.55f, 0.30f), 0.12f * scale, 0.06f * scale, 5, bark, btint);
         mtube(m, mid, TP(-0.98f, 3.65f, -0.45f), 0.11f * scale, 0.055f * scale, 5, bark, btint);
-        int d = (int)(variant % 21) - 10;
-        mellipsoid(m, TP(0.0f, 4.15f, 0.0f), mv(1.95f * scale, 1.45f * scale, 1.85f * scale), 8, 4, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(128 + d, 95, 165));
-        mellipsoid(m, TP(-1.15f, 3.65f, -0.48f), mv(1.25f * scale, 1.00f * scale, 1.20f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(114 + d, 95, 165));
-        mellipsoid(m, TP(1.18f, 3.60f, 0.42f), mv(1.22f * scale, 1.02f * scale, 1.15f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(138 + d, 95, 165));
-        mellipsoid(m, TP(0.25f, 3.55f, -1.05f), mv(1.08f * scale, 0.90f * scale, 1.02f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(122 + d, 95, 165));
-        mellipsoid(m, TP(-0.15f, 5.05f, 0.12f), mv(1.25f * scale, 0.92f * scale, 1.18f * scale), 7, 3, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(144 + d, 95, 165));
+        d = (int)(variant % 21) - 10;
+        leaves = oak;
+        balls = (int)OG_ARRAY_LEN(oak);
+    }
+    for (int i = 0; i < balls; i++) {
+        const Leaves *b = &leaves[i];
+        mellipsoid(m, TP(b->x, b->y, b->z), mv(b->rx * scale, b->ry * scale, b->rz * scale), b->main ? 8 : 7,
+                   b->main ? 4 : 3, OG_MAT_LEAVES, (uint8_t)OG_CLAMP(b->tint + d, 95, 165));
     }
 
     #undef TP

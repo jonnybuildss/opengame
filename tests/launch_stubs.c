@@ -27,9 +27,10 @@ bool og_update_trusted_key(uint8_t key[32]) {
     return hex && og_hex_decode(hex, key, 32);
 }
 
-OgWindow *og_window_create(const char *title, int width, int height) {
+OgWindow *og_window_create(const char *title, int width, int height, bool shown) {
     OgWindow *w = og_calloc(1, sizeof(*w));
     if (!w) return NULL;
+    (void)shown;
     w->kind = strstr(title, "Update") ? "update" : strstr(title, "Error") ? "error" : "game";
     w->width = width;
     w->height = height;
@@ -75,6 +76,4 @@ bool og_window_gl_create(OgWindow *w) { (void)w; return false; }
 void og_window_gl_destroy(OgWindow *w) { (void)w; }
 bool og_window_gl_make_current(OgWindow *w) { (void)w; return false; }
 void og_window_gl_swap(OgWindow *w) { (void)w; }
-void og_window_gl_size(OgWindow *w, int *width, int *height) { og_window_size(w, width, height); }
-void og_window_gl_swap_interval(OgWindow *w, int interval) { (void)w; (void)interval; }
 void *og_window_gl_proc(OgWindow *w, const char *name) { (void)w; (void)name; return NULL; }
