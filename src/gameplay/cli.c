@@ -8,7 +8,7 @@ typedef enum {
     O_NO_UPDATES, O_NO_AUDIO, O_NO_CACHE, O_NO_RELAUNCH, O_INSTALL,
     O_LOOPBACK, O_LOW, O_DISTANCE, O_RELAY, O_EXPORT_ASSETS, O_INVITE,
     O_DIAG, O_YAW, O_PITCH, O_SCREEN,     O_JOIN_PUBLIC, O_RELAY_SERVER, O_RELAY_CLIENTS, O_RELAY_BANDWIDTH,
-    O_PREVIEW, O_HOUR, O_MANAGED, O_RESUME, O_COUNT
+    O_PREVIEW, O_HOUR, O_WEATHER, O_MANAGED, O_RESUME, O_COUNT
 } Option;
 
 static const struct { const char *name; bool value; const char *help; } options[O_COUNT] = {
@@ -53,6 +53,7 @@ static const struct { const char *name; bool value; const char *help; } options[
     {"--relay-bandwidth", true, "Set relay forwarding limit in kbit/s"},
     {"--preview", true, "Screenshot preview: street, interior, park, countryside, drive, map, phone"},
     {"--hour", true, "Set the displayed time of day for a screenshot (0-24)"},
+    {"--weather", true, "Set the weather for a screenshot: clear, cloudy, rain, storm, heatwave, snow"},
     /* Copies that players downloaded earlier start newer versions with this option. */
     {"--managed-child", true, "Internal: indicate a forwarded managed launch"},
     {"--resume", false, "Internal: rejoin the world saved before a restart"}
@@ -201,6 +202,13 @@ bool cli_parse(AppOptions *o, int argc, char **argv, char *error, size_t cap) {
         case O_HOUR:
             if (!number(v,0,24,&d)) return fail(error,cap,"Invalid hour",v);
             o->hour=(float)d; o->has_hour=true; break;
+        case O_WEATHER: {
+            static const char *const names[CL_WEATHER_COUNT] = {"clear", "cloudy", "rain", "storm", "heatwave", "snow"};
+            for (int j = 0; j < CL_WEATHER_COUNT; j++)
+                if (!strcmp(v, names[j])) { o->weather = j; o->has_weather = true; }
+            if (!o->has_weather) return fail(error, cap, "Unknown weather", v);
+            break;
+        }
         case O_MANAGED: COPY(managed_child); break;
         case O_RESUME: o->resume = true; break;
         default: return fail(error, cap, "Unknown argument", arg);

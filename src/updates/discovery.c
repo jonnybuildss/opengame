@@ -216,7 +216,9 @@ static bool assets(Json *j, const char *platform, UpGithub *out) {
 }
 
 bool up_github_parse(const uint8_t *data, size_t len, const char *platform, UpGithub *out) {
+    if (!out) return false;
     memset(out, 0, sizeof(*out));
+    if (!platform || (!data && len)) return false;
     Json j = {data, len, 0};
     bool have_assets = false, have_tag = false, have_draft = false, have_pre = false;
     if (!take(&j, '{')) return false;

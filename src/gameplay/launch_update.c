@@ -75,7 +75,7 @@ static bool wait_for_updater(App *a, OgUpdateStatus *s) {
         if (!opened && (s->state == OG_UPDATE_DOWNLOADING || now - start >= VIEW_DELAY)) {
             opened = true;
             pixels = og_alloc((size_t)VIEW_WIDTH * VIEW_HEIGHT * sizeof(*pixels));
-            if (pixels) a->launch_window = og_window_create("OpenGame - Update", VIEW_WIDTH, VIEW_HEIGHT);
+            if (pixels) a->launch_window = og_window_create("OpenGame - Update", VIEW_WIDTH, VIEW_HEIGHT, true);
         }
         if (a->launch_window) {
             OgInput in;

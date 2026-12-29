@@ -1,4 +1,5 @@
 #include "windows_internal.h"
+#include "gl_context.h"
 #include <windowsx.h>
 
 struct OgWindow {
@@ -17,6 +18,9 @@ struct OgWindow {
     LONG abs_x, abs_y;
     WCHAR high_surrogate;
     int wheel_remainder;
+    HWND gl_hwnd; /* covers this window while OpenGL draws */
+    HDC gl_dc;
+    HGLRC gl;
     struct OgWindow *next;
 };
 
@@ -62,6 +66,8 @@ static void update_size(OgWindow *w) {
     if (GetClientRect(w->hwnd, &r)) {
         w->width = r.right - r.left;
         w->height = r.bottom - r.top;
+        if (w->gl_hwnd)
+            SetWindowPos(w->gl_hwnd, NULL, 0, 0, w->width, w->height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -302,7 +308,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-OgWindow *og_window_create(const char *title, int width, int height) {
+OgWindow *og_window_create(const char *title, int width, int height, bool shown) {
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return NULL;
     wchar_t *wt = ogw_wide(title ? title : "opengame");
     if (!wt) return NULL;
@@ -324,7 +330,7 @@ OgWindow *og_window_create(const char *title, int width, int height) {
         og_free(wt); og_free(w); return NULL;
     }
 
-    DWORD style = WS_OVERLAPPEDWINDOW;
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     RECT r = {0, 0, width, height};
     AdjustWindowRectEx(&r, style, FALSE, 0);
     HWND hwnd = CreateWindowExW(0, class_name, wt, style, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -355,8 +361,10 @@ OgWindow *og_window_create(const char *title, int width, int height) {
     }
     w->next = windows;
     windows = w;
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
+    if (shown) {
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+    }
     update_size(w);
     w->input.focused = GetFocus() == hwnd;
     return w;
@@ -364,6 +372,7 @@ OgWindow *og_window_create(const char *title, int width, int height) {
 
 void og_window_destroy(OgWindow *w) {
     if (!w) return;
+    og_window_gl_destroy(w);
     if (w->hwnd) {
         apply_capture(w, false);
         if (GetCapture() == w->hwnd) ReleaseCapture();
@@ -543,4 +552,142 @@ bool og_clipboard_set(const char *text) {
     if (!ok) GlobalFree(mem);
     if (temporary) DestroyWindow(owner);
     return ok;
+}
+
+/* OpenGL draws into a child that covers the window. The way a window stores its pixels
+ * can be set only once, and Windows may never show ordinary drawing again in a window
+ * that OpenGL has used. Without the child the game could not go back to drawing with
+ * the processor. */
+static const wchar_t gl_class[] = L"OpenGameOpenGL";
+
+#define WGL_FUNCTIONS(F) \
+    F(HGLRC, wglCreateContext, (HDC)) \
+    F(BOOL, wglDeleteContext, (HGLRC)) \
+    F(BOOL, wglMakeCurrent, (HDC, HGLRC)) \
+    F(PROC, wglGetProcAddress, (LPCSTR))
+
+static struct {
+    HMODULE lib;
+    bool tried;
+#define DECLARE(ret, name, params) ret (WINAPI *name) params;
+    WGL_FUNCTIONS(DECLARE)
+#undef DECLARE
+    HGLRC (WINAPI *create)(HDC, HGLRC, const int *);
+    BOOL (WINAPI *interval)(int);
+} WGL;
+
+static LRESULT CALLBACK gl_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_NCHITTEST: return HTTRANSPARENT; /* the mouse belongs to the window below */
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: ValidateRect(hwnd, NULL); return 0;
+    default: return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+/* Some drivers return small numbers instead of NULL for a function they do not have. */
+static void *gl_function(const char *name) {
+    PROC p = WGL.wglGetProcAddress(name);
+    intptr_t value = (intptr_t)p;
+    if (value >= -1 && value <= 3) p = GetProcAddress(WGL.lib, name);
+    void *out = NULL;
+    memcpy(&out, &p, sizeof(out));
+    return out;
+}
+
+static HWND gl_window(HWND parent, int width, int height, HDC *dc) {
+    PIXELFORMATDESCRIPTOR format;
+    memset(&format, 0, sizeof(format));
+    format.nSize = sizeof(format);
+    format.nVersion = 1;
+    format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    format.iPixelType = PFD_TYPE_RGBA;
+    format.cColorBits = 24;
+    HWND hwnd = CreateWindowExW(WS_EX_NOPARENTNOTIFY, gl_class, L"",
+                                parent ? WS_CHILD | WS_VISIBLE : WS_POPUP, 0, 0, OG_MAX(width, 1),
+                                OG_MAX(height, 1), parent, NULL, GetModuleHandleW(NULL), NULL);
+    if (!hwnd) return NULL;
+    *dc = GetDC(hwnd); /* the class gives every window one of its own */
+    int chosen = *dc ? ChoosePixelFormat(*dc, &format) : 0;
+    if (chosen && SetPixelFormat(*dc, chosen, &format)) return hwnd;
+    DestroyWindow(hwnd);
+    return NULL;
+}
+
+/* Contexts of a chosen version come from a function that only an existing context can
+ * find, so a simple one is created first in a window that nobody sees. */
+static bool load_wgl(void) {
+    if (WGL.tried) return WGL.create != NULL;
+    WGL.tried = true;
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_OWNDC;
+    wc.lpfnWndProc = gl_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = gl_class;
+    WGL.lib = LoadLibraryExW(L"opengl32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!WGL.lib || !RegisterClassExW(&wc)) return false;
+    bool ok = true;
+#define LOAD(ret, name, params) { \
+        FARPROC p = GetProcAddress(WGL.lib, #name); \
+        memcpy(&WGL.name, &p, sizeof(p)); \
+        if (!p) ok = false; \
+    }
+    WGL_FUNCTIONS(LOAD)
+#undef LOAD
+    HDC dc = NULL;
+    HWND hwnd = ok ? gl_window(NULL, 1, 1, &dc) : NULL;
+    HGLRC simple = hwnd ? WGL.wglCreateContext(dc) : NULL;
+    if (simple && WGL.wglMakeCurrent(dc, simple)) {
+        void *p = gl_function("wglCreateContextAttribsARB");
+        memcpy(&WGL.create, &p, sizeof(p));
+        p = gl_function("wglSwapIntervalEXT");
+        memcpy(&WGL.interval, &p, sizeof(p));
+        WGL.wglMakeCurrent(NULL, NULL);
+    }
+    if (simple) WGL.wglDeleteContext(simple);
+    if (hwnd) DestroyWindow(hwnd);
+    return WGL.create != NULL;
+}
+
+bool og_window_gl_create(OgWindow *w) {
+    if (!w) return false;
+    if (w->gl) return true;
+    if (!load_wgl()) return false;
+    static const int version[] = {
+        0x2091 /* major */, 3, 0x2092 /* minor */, 3, 0x9126 /* profile */, 1 /* core */, 0
+    };
+    w->gl_hwnd = gl_window(w->hwnd, w->width, w->height, &w->gl_dc);
+    if (w->gl_hwnd) w->gl = WGL.create(w->gl_dc, NULL, version);
+    if (!w->gl || !WGL.wglMakeCurrent(w->gl_dc, w->gl)) {
+        og_window_gl_destroy(w);
+        return false;
+    }
+    if (WGL.interval) WGL.interval(1);
+    return true;
+}
+
+void og_window_gl_destroy(OgWindow *w) {
+    if (!w) return;
+    if (w->gl) {
+        WGL.wglMakeCurrent(NULL, NULL);
+        WGL.wglDeleteContext(w->gl);
+    }
+    if (w->gl_hwnd) DestroyWindow(w->gl_hwnd);
+    w->gl = NULL;
+    w->gl_dc = NULL;
+    w->gl_hwnd = NULL;
+}
+
+bool og_window_gl_make_current(OgWindow *w) {
+    return w && w->gl && WGL.wglMakeCurrent(w->gl_dc, w->gl);
+}
+
+void og_window_gl_swap(OgWindow *w) {
+    if (w && w->gl) SwapBuffers(w->gl_dc);
+}
+
+void *og_window_gl_proc(OgWindow *w, const char *name) {
+    return w && w->gl ? gl_function(name) : NULL;
 }

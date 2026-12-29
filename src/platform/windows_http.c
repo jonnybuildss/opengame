@@ -26,7 +26,13 @@ static HttpResult request(const OgpUrl *u, uint64_t offset, OgHttpCallback cb, v
     if (!host || !path || !buffer) goto done;
 
     /* Loopback test traffic must not be sent through a proxy. */
-    session = WinHttpOpen(L"opengame/0.1.0", u->loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    const char *ua_ascii = "opengame/" OG_VERSION;
+    wchar_t ua[64];
+    size_t ui = 0;
+    for (; ua_ascii[ui] && ui + 1 < OG_ARRAY_LEN(ua); ui++)
+        ua[ui] = (wchar_t)(unsigned char)ua_ascii[ui];
+    ua[ui] = 0;
+    session = WinHttpOpen(ua, u->loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) goto done;
     if (!WinHttpSetTimeouts(session, 15000, 15000, 30000, 30000)) goto done;

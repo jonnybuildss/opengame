@@ -254,6 +254,10 @@ void og_thread_join(OgThread *t) {
     og_free(t);
 }
 
+void og_thread_urgent(void) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+}
+
 OgMutex *og_mutex_create(void) {
     OgMutex *m = og_alloc(sizeof(*m));
     if (m) InitializeSRWLock(&m->lock);

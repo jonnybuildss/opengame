@@ -9,7 +9,7 @@ static const char *const model_names[CL_MODEL_COUNT] = {
 };
 static const char *const sound_names[CL_SND_COUNT] = {
     "step.ogsnd", "jump.ogsnd", "land.ogsnd", "place.ogsnd", "collect.ogsnd",
-    "dig.ogsnd", "click.ogsnd", "ambient.ogsnd", "error.ogsnd"
+    "dig.ogsnd", "click.ogsnd", "ambient.ogsnd", "error.ogsnd", "crash.ogsnd", "door.ogsnd"
 };
 
 const char *cl_material_name(unsigned m) {
@@ -175,6 +175,8 @@ void cl_mesh_append(ClMesh *dst, const ClMesh *src, float x, float y, float z,
 }
 
 void cl_mesh_bounds(ClMesh *m) {
+    static OgAtomic meshes;
+    m->id = (uint32_t)og_atomic_add(&meshes, 1);
     if (!m->vertex_count) {
         memset(m->min, 0, sizeof(m->min));
         memset(m->max, 0, sizeof(m->max));
@@ -213,6 +215,7 @@ bool cl_mesh_clone(ClMesh *dst, const ClMesh *src) {
     }
     t.vertex_count = src->vertex_count;
     t.tri_count = src->tri_count;
+    t.car = src->car;
     cl_mesh_shrink(&t);
     cl_mesh_free(dst);
     *dst = t;
@@ -282,7 +285,8 @@ static bool mesh_valid(const ClMesh *m) {
     for (uint32_t i = 0; i < m->tri_count; i++) {
         const ClTri *t = &m->tris[i];
         if (t->material == 0 || t->material >= CL_RENDER_MAT_COUNT ||
-            (t->flags & ~(CL_TRI_DOUBLE | CL_TRI_WATER | CL_TRI_DETAIL | CL_TRI_EMISSIVE | CL_TRI_NIGHT))) return false;
+            (t->flags & ~(CL_TRI_DOUBLE | CL_TRI_WATER | CL_TRI_DETAIL | CL_TRI_EMISSIVE | CL_TRI_NIGHT |
+                          CL_TRI_SHOP))) return false;
         for (int k = 0; k < 3; k++) if (t->v[k] >= m->vertex_count) return false;
     }
     return true;
@@ -611,7 +615,7 @@ static void generate_model(ClMesh *m, int id) {
 }
 
 static bool generate_sound(ClSound *s, int id) {
-    static const float durations[CL_SND_COUNT] = {.12f, .22f, .18f, .16f, .28f, .20f, .045f, 4.0f, .18f};
+    static const float durations[CL_SND_COUNT] = {.12f, .22f, .18f, .16f, .28f, .20f, .045f, 4.0f, .18f, .9f, .3f};
     uint32_t rate = 22050;
     uint32_t count = (uint32_t)(durations[id] * (float)rate);
     int16_t *samples = (int16_t *)og_alloc((size_t)count * sizeof(int16_t));
@@ -658,6 +662,25 @@ static bool generate_sound(ClSound *s, int id) {
             break;
         }
         case CL_SND_ERROR: v = sinf(tau * 140 * t) * env * .3f; break;
+        case CL_SND_CRASH: {
+            /* A dull blow, bending metal, then falling glass. */
+            static const float metal[5] = {187, 331, 522, 887, 1433};
+            float ring = 0;
+            for (int k = 0; k < 5; k++) ring += sinf(tau * metal[k] * t) * expf(-t * (6 + 3 * (float)k));
+            float glass = t > .12f && (rng & 1023) < 12 ? noise : 0;
+            v = lower * 3.2f * expf(-t * 9) + low * 2.2f * expf(-t * 14) + noise * .3f * expf(-t * 22) +
+                ring * .13f + glass * .35f * (1 - u);
+            v = OG_CLAMP(v, -1.0f, 1.0f) * OG_MIN(1.0f, t * 400) * OG_MIN(1.0f, (1 - u) * 6);
+            break;
+        }
+        case CL_SND_DOOR: {
+            /* The door meets the frame, then the lock closes. */
+            float later = t - .055f;
+            v = (sinf(tau * 78 * t) * .7f + low * 1.3f) * expf(-t * 26);
+            if (later > 0) v += (sinf(tau * 610 * later) * .1f + low * .9f) * expf(-later * 60);
+            v *= OG_MIN(1.0f, t * 400);
+            break;
+        }
         default: break;
         }
         v = OG_CLAMP(v, -1.0f, 1.0f);
@@ -818,6 +841,11 @@ void cl_assets_free(ClAssets *a) {
     for (int i = 0; i < CL_MODEL_COUNT; i++) cl_mesh_free(&a->models[i]);
     for (int i = 0; i < CL_SND_COUNT; i++) cl_sound_free(&a->sounds[i]);
     memset(a, 0, sizeof(*a));
+}
+
+bool cl_assets_replaced(const ClAssets *a, ClSoundId sound) {
+    int i = 1 + CL_MODEL_COUNT + (int)sound;
+    return a->observed[0][i] > 1 || a->observed[1][i] > 1;
 }
 
 bool cl_assets_export(const ClAssets *a, const char *directory) {

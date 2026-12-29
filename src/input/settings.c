@@ -13,9 +13,11 @@ static const ClSettingDef defs[] = {
     SB(dynamic_resolution), SB(low_spec),
     SI(fps_limit, 15, 240), SI(fov, 50, 110),
     SI(sensitivity, 1, 100), SB(invert_y), SB(textures), SB(fullscreen),
-    SI(volume, 0, 100), SI(ambient_volume, 0, 100),
+    SI(volume, 0, 100), SI(effects_volume, 0, 100), SI(music_volume, 0, 100),
+    SI(ambient_volume, 0, 100), SI(radio_station, 0, 99),
     SI(ui_scale, 75, 200), SI(language, 0, 2), SB(high_contrast),
     SB(diagnostics), SB(detailed_diagnostics), SB(head_bob),
+    SI(pad_sensitivity, 1, 100), SB(vibration),
     SI(ram_mb, 64, 4096), SI(disk_mb, 16, 65536),
     SI(autosave_seconds, 10, 3600), SI(tick_rate, 20, 120),
     SI(port, 1, 65535), SB(discovery), SB(loopback_only),
@@ -26,6 +28,8 @@ static const ClSettingDef defs[] = {
     SI(worker_threads, 0, 16),
     SB(auto_update), SB(auto_download), SB(peer_updates),
     SI(update_poll, 300, 86400),
+    SI(graphics_quality, 0, CL_QUALITY_COUNT - 1),
+    SB(use_opengl),
     SK("key_forward", CL_ACT_FORWARD), SK("key_back", CL_ACT_BACK),
     SK("key_left", CL_ACT_LEFT), SK("key_right", CL_ACT_RIGHT),
     SK("key_jump", CL_ACT_JUMP), SK("key_sprint", CL_ACT_SPRINT),
@@ -53,9 +57,14 @@ void cl_settings_defaults(ClSettings *s) {
     s->sensitivity = 50;
     s->textures = 1;
     s->volume = 70;
+    s->effects_volume = 100;
+    s->music_volume = 80;
+    s->radio_station = 1;
     s->ambient_volume = 45;
     s->ui_scale = 100;
     s->head_bob = 1;
+    s->pad_sensitivity = 50;
+    s->vibration = 1;
     s->ram_mb = 512;
     s->disk_mb = 1024;
     s->autosave_seconds = 60;
@@ -72,6 +81,8 @@ void cl_settings_defaults(ClSettings *s) {
     s->auto_update = 1;
     s->auto_download = 1;
     s->update_poll = 3600;
+    s->graphics_quality = CL_QUALITY_HIGH;
+    s->use_opengl = 1;
     static const int keys[CL_ACT_COUNT] = {
         'W', 'S', 'A', 'D', OG_KEY_SPACE, OG_KEY_SHIFT,
         'F', 'G', 'T', 'E', OG_KEY_F3, OG_KEY_ESCAPE,

@@ -601,6 +601,8 @@ static void receive_finish(OgSession *s, const Route *route, const uint8_t *data
         return;
     }
     c->addr = route->addr;
+    c->relayed = route->relayed;
+    if (route->relayed) memcpy(c->relay_peer, route->peer, 32);
     c->state = C_ESTABLISHED;
     c->established = c->last_recv = og_time();
     c->handshake_len = 0;
@@ -620,14 +622,16 @@ static void receive_error(OgSession *s, const Route *route, const uint8_t *data,
     og_get(&r, sig, 64);
     Conn *c = conn_by_id(s, id);
     if (!og_reader_done(&r) || !c || !c->initiator || c->state != C_HELLO) return;
-    if (!route->relayed && !og_addr_equal(route->addr, c->addr)) return;
+    if (route->relayed != c->relayed ||
+        (!route->relayed && !og_addr_equal(route->addr, c->addr)) ||
+        (route->relayed && !same_key(route->peer, c->relay_peer))) return;
     hash_parts(h, data, signed_len, c->eph_public, 32);
     if ((c->has_pin && !same_key(c->pinned, key)) ||
         !og_verify(key, "handshake-error", h, 32, sig)) {
         s->stats.packets_rejected++;
         return;
     }
-    if (id == s->server_conn) {
+    if (id == s->server_conn && !session_was_host(s)) {
         if (code == 1 || code == 4 || code == 5) {
             s->incompatible = true;
             s->compat_result = code == 4 ? OG_COMPAT_NETWORK : code == 5 ? OG_COMPAT_SECURITY :
@@ -692,7 +696,7 @@ static void replay_mark(Conn *c, uint64_t counter) {
 }
 
 static bool encrypted_send(OgSession *s, Conn *c, const uint8_t *plain, size_t len) {
-    if (!c || c->state != C_ESTABLISHED || len + DATA_HEADER + 16 > NET_INNER) return false;
+    if (!c || c->state != C_ESTABLISHED || (!plain && len) || len > NET_INNER - DATA_HEADER - 16) return false;
     if (c->download_kbps) {
         double rate = kbps_bytes(c->download_kbps);
         if (c->peer_download.rate != rate)
@@ -734,6 +738,7 @@ static Fragment *send_at(Conn *c, size_t i) {
 
 static bool queue_fragment(Conn *c, const uint8_t *data, size_t len) {
     if (c->send_count == c->send_cap) {
+        if (c->send_cap > SIZE_MAX / 2) return false;
         size_t cap = c->send_cap ? c->send_cap * 2 : 32;
         Fragment *q = (Fragment *)og_calloc(cap, sizeof(Fragment));
         if (!q) return false;
@@ -769,7 +774,9 @@ bool net_send(OgSession *s, Conn *c, const OgWriter *w, bool reliable) {
     uint8_t frame[NET_INNER];
 
     if (reliable) {
-        if (c->send_bytes + w->len + count * 17 > NET_QUEUE_BYTES) {
+        size_t overhead = count <= NET_QUEUE_BYTES / 17 ? count * 17 : NET_QUEUE_BYTES + 1;
+        if (overhead > NET_QUEUE_BYTES || w->len > NET_QUEUE_BYTES - overhead ||
+            c->send_bytes > NET_QUEUE_BYTES - overhead - w->len) {
             session_status(s, "Peer send queue exceeded its limit");
             net_drop(s, c, true);
             return false;
