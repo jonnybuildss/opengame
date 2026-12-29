@@ -1,6 +1,9 @@
 #include "app.h"
+#include "og/civ.h"
+#include "building_ui.h"
 #include "og/client_updates.h"
 #include "og/session_ext.h"
+#include "pad.h"
 #include <stdarg.h>
 
 void app_notice(App *a, const char *fmt, ...) {
@@ -157,6 +160,7 @@ static void session_config(App *a, OgSessionConfig *c, const char *relative) {
     c->port = (uint16_t)(a->opt.has_port ? a->opt.port : a->settings.port);
     c->loopback_only = a->settings.loopback_only || a->opt.loopback;
     c->discovery = a->settings.discovery != 0;
+    c->unattended = a->opt.headless;
     c->disk_limit = disk_allowance(a, relative);
     c->tick_rate = (unsigned)a->settings.tick_rate;
     c->use_relay = false;
@@ -233,8 +237,8 @@ void app_apply_settings(App *a, bool persist) {
         return;
     }
     og_mem_limit((size_t)s->ram_mb * 1024 * 1024);
-    a->audio.master = (float)s->volume / 100;
-    a->audio.ambient = (float)s->ambient_volume / 100;
+    cl_audio_volumes(&a->audio, (float)s->volume / 100, (float)s->effects_volume / 100,
+                     (float)s->music_volume / 100, (float)s->ambient_volume / 100);
     a->renderer.textures = s->textures && !s->low_spec;
     a->renderer.low_spec = s->low_spec != 0;
     if (a->stream.low_spec != (s->low_spec != 0)) {
@@ -274,6 +278,7 @@ static OgWorld *new_world(void) {
 
 static void reset_player(App *a) {
     city_reset(a);
+    building_reset(a);
     a->player_ready = false;
     a->accumulator = 0;
     a->jump_queued = false;
@@ -552,6 +557,7 @@ bool app_host(App *a) {
 }
 
 static void submit_position(App *a) {
+    if (a->civ.travel_to) return;
     if (a->city.returning) {
         OgMember *m = city_member(a);
         OgWorld *w = a->session ? og_session_world(a->session) : NULL;
@@ -565,6 +571,8 @@ static void submit_position(App *a) {
         og_session_move(a->session, a->body.position,
                         a->city.driving ? a->city.car_yaw : a->city.body_yaw, a->pitch);
 }
+
+void app_submit_position(App *a) { submit_position(a); }
 
 bool app_save(App *a) {
     if (!a->session) return true;
@@ -630,7 +638,6 @@ bool app_close_world(App *a) {
     a->upgrade_consented = false;
     og_wipe(a->join_address, sizeof(a->join_address));
     reset_player(a);
-    a->audio.ambient_enabled = false;
     app_screen(a, SCR_MAIN);
     app_refresh_worlds(a);
     return true;
@@ -901,11 +908,12 @@ static void initialize_player(App *a) {
                 m->life.car_x = 0; m->life.car_z = 0; m->life.car_slot = 0;
                 q = (OgVec3){-1.85, 8, 30};
                 a->yaw = 0;
-                m->x = q.x; m->y = q.y; m->z = q.z; m->yaw = 0;
             }
         } else move = false;
         if (move) {
             q.y = og_world_height(w, q.x, q.z);
+            /* Otherwise the game would soon bring the player back from there. */
+            m->x = q.x; m->y = q.y; m->z = q.z; m->yaw = a->yaw;
             og_body_init(&a->body, q);
             a->previous_position = q;
             a->pitch = -.08f;
@@ -916,6 +924,8 @@ static void initialize_player(App *a) {
         if (!strcmp(view, "phone")) app_screen(a, SCR_PHONE);
         a->city.has_hour_override = a->opt.has_hour;
         a->city.hour_override = a->opt.hour;
+        a->city.has_weather_override = a->opt.has_weather;
+        a->city.weather_override = a->opt.weather;
     }
     a->player_ready = true;
     city_start(a);
@@ -1067,7 +1077,7 @@ bool app_interact(App *a, bool place) {
             }
         }
         sound = CL_SND_PLACE;
-    } else if (h->kind == OG_EDIT_BLOCK) {
+    } else if (h->kind == OG_EDIT_BLOCK || h->kind == OG_EDIT_BUILD) {
         act.type = OG_ACT_REMOVE;
         act.x = h->x; act.y = h->y; act.z = h->z;
     } else if (h->kind == OG_EDIT_OBJECT) {
@@ -1106,34 +1116,69 @@ void app_tick(App *a, double dt) {
             city_tick(a, dt);
             submit_position(a);
         } else {
-            double forward = 0, side = 0;
+            double forward = 0, side = 0, pace = 1;
             bool jump = false;
             if (a->screen == SCR_PLAY && (a->ui.in.focused || !a->window)) {
                 forward = (held(a, CL_ACT_FORWARD) ? 1 : 0) - (held(a, CL_ACT_BACK) ? 1 : 0);
                 side = (held(a, CL_ACT_RIGHT) ? 1 : 0) - (held(a, CL_ACT_LEFT) ? 1 : 0);
+                if (forward == 0 && side == 0) { /* a stick can also walk slowly */
+                    forward = a->pad.move_y;
+                    side = a->pad.move_x;
+                    pace = hypot(forward, side);
+                }
                 jump = held(a, CL_ACT_JUMP) || a->jump_queued;
             }
             a->jump_queued = false;
             double len = sqrt(forward*forward + side*side);
             if (len > 0) { forward /= len; side /= len; }
+            bool flying = building_flying(a);
             bool sprint = held(a, CL_ACT_SPRINT) && (!m || m->life.energy > 0);
-            double speed = sprint ? 7.0 : 3.6;
+            double speed = flying ? 6.0 : (sprint ? 7.0 : 3.6);
             bool swimming = a->body.position.y < -.3;
-            if (swimming) speed *= .65;
+            if (swimming && !flying) speed *= .65;
             double fx = sin(a->yaw), fz = cos(a->yaw);
             double rx = -cos(a->yaw), rz = sin(a->yaw);
+            speed *= pace;
             double mx = (fx*forward + rx*side) * speed;
             double mz = (fz*forward + rz*side) * speed;
             a->previous_position = a->body.position;
             bool was_grounded = a->body.grounded;
             double fall = a->body.velocity.y;
-            if (w) og_body_step(w, &a->body, mx, mz, jump, dt);
-            if (swimming && jump && a->body.position.y < .1)
+            if (flying && w) {
+                OgVec3 p = a->body.position, q = p;
+                q.x += mx * dt;
+                if (og_coord_valid((int32_t)floor(q.x), (int32_t)floor(q.z)) &&
+                    !og_body_blocked(w, q, .3, 1.75)) p.x = q.x;
+                q = p;
+                q.z += mz * dt;
+                if (og_coord_valid((int32_t)floor(q.x), (int32_t)floor(q.z)) &&
+                    !og_body_blocked(w, q, .3, 1.75)) p.z = q.z;
+                double dy = 0;
+                bool up = jump;
+                if (up) dy = 4.0 * dt;
+                else if (held(a, CL_ACT_SPRINT)) dy = -4.0 * dt;
+                if (dy != 0) {
+                    q = p;
+                    q.y += dy;
+                    double ground = og_world_height(w, q.x, q.z);
+                    if (q.y < ground + .35) q.y = ground + .35;
+                    if (q.y > 2000) q.y = 2000;
+                    if (!og_body_blocked(w, q, .3, 1.75)) p.y = q.y;
+                }
+                a->body.position = p;
+                a->body.velocity.x = a->body.velocity.y = a->body.velocity.z = 0;
+                a->body.grounded = false;
+            } else if (w) {
+                og_body_step(w, &a->body, mx, mz, jump, dt);
+            }
+            if (swimming && !flying && jump && a->body.position.y < .1)
                 a->body.velocity.y = OG_MAX(a->body.velocity.y, 4.0);
-            if (jump && was_grounded && !a->body.grounded)
+            if (jump && was_grounded && !a->body.grounded && !flying)
                 cl_audio_play(&a->audio, CL_SND_JUMP, .55f, 0);
-            if (!was_grounded && a->body.grounded && fall < -5)
+            if (!was_grounded && a->body.grounded && fall < -5) {
                 cl_audio_play(&a->audio, CL_SND_LAND, .55f, 0);
+                app_bump(a, .4f, .15f);
+            }
             double dx = a->body.position.x - a->previous_position.x;
             double dz = a->body.position.z - a->previous_position.z;
             if (a->body.grounded) {
@@ -1148,7 +1193,7 @@ void app_tick(App *a, double dt) {
         }
     }
     if (a->city.returning) a->city.return_time += dt;
-    if (a->player_ready && !a->opt.dedicated && !a->city.pending_vehicle && !a->city.returning) {
+    if (a->player_ready && !a->opt.dedicated && !a->city.pending_vehicle && !a->city.returning && !a->civ.travel_to) {
         /* Recover if the authority rejected movement, without fighting normal
          * network latency. */
         OgMember *m = local_member(a);
@@ -1169,6 +1214,7 @@ void app_tick(App *a, double dt) {
         }
     }
     sync_entities(a, dt);
+    if (a->player_ready && !a->opt.dedicated) building_tick(a, dt);
     a->ticks++;
 }
 
@@ -1186,13 +1232,18 @@ void app_render(App *a, double alpha) {
         ClCamera cam;
         city_camera(a, feet, &cam);
         float hour = city_hour(a);
+        r->hour = hour;
+        r->seed = w->seed;
+        r->weather = CL_WEATHER_CLEAR;
+        if (a->city.has_weather_override) r->weather = a->city.weather_override;
+        else if (w->civ && w->civ->rng) r->weather = w->civ->countries[og_country_at(feet.x, feet.z)].weather;
         if (hour >= 7 && hour < 18) r->night = 0;
         else if (hour >= 18 && hour < 20) r->night = (hour-18)/2;
         else if (hour >= 5 && hour < 7) r->night = 1-(hour-5)/2;
         else r->night = 1;
         float distance = (float)(a->settings.render_distance * 16 + 8);
         cl_renderer_begin(r, &cam, distance, a->now);
-        if (cam.position.y < 0) {
+        if (!r->gpu && cam.position.y < 0) {
             r->fog_color = 0x286f80;
             for (size_t i = 0; i < (size_t)r->scene_width * (size_t)r->scene_height; i++)
                 r->scene[i] = r->fog_color;
@@ -1202,13 +1253,15 @@ void app_render(App *a, double alpha) {
                 for (int i = 0; i < CL_MAX_CHUNKS; i++) {
                     ClChunk *c = &a->stream.chunks[i];
                     if (!c->used || !c->ready) continue;
-                    OgVec3 offset = {(double)c->cx * 16, 0, (double)c->cz * 16};
-                    cl_renderer_mesh(r, &c->mesh, offset, 0, &a->assets.materials, pass == 1);
+                    cl_renderer_chunk(r, &c->mesh, c->cx, c->cz, &a->assets.materials, pass == 1);
                 }
             }
             if (pass == 0) city_render_entities(a, feet);
+            if (pass == 1) building_render(a, true);
         }
         cl_renderer_end(r);
+    } else if (r->gpu) {
+        cl_renderer_menu_backdrop(r, a->now);
     } else {
         /* Menu backdrop: an original city skyline at dusk. */
         for (int y = 0; y < r->height; y++) {
@@ -1237,5 +1290,6 @@ void app_render(App *a, double alpha) {
             }
         }
     }
+    cl_renderer_ui_begin(r);
     ui_draw(a);
 }

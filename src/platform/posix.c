@@ -254,6 +254,13 @@ void og_thread_join(OgThread *t) {
     og_free(t);
 }
 
+void og_thread_urgent(void) {
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+    /* Linux lets threads that mostly sleep run at once anyway. */
+}
+
 OgMutex *og_mutex_create(void) {
     OgMutex *m = og_alloc(sizeof(*m));
     if (!m) return NULL;

@@ -1,16 +1,10 @@
 #include "og/platform.h"
 
+/* Stands before every allocation. malloc() aligns memory to 16 bytes, and so what
+ * follows these 16 bytes is aligned the same way. */
 typedef union {
     size_t size;
-    long double align_float;
-    long long align_int;
-    void *align_ptr;
-    void (*align_fn)(void);
-#if defined(_MSC_VER)
-    __declspec(align(16)) unsigned char alignment[16];
-#else
-    _Alignas(16) unsigned char alignment[16];
-#endif
+    unsigned char bytes[16];
 } Header;
 
 static OgAtomic64 current, peak, allocations, frees, failures;

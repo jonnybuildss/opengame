@@ -9,6 +9,12 @@ static bool valid_stream(DWORD id) {
     return GetFileType(h) != FILE_TYPE_UNKNOWN;
 }
 
+void og_trust_system_only(void) {
+    /* This is for libraries that Windows loads later. Those that the game needs to
+     * start are already loaded; /DEPENDENTLOADFLAG in CMakeLists.txt covers them. */
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
 void og_command_line(int *argc, char ***argv) {
     int count = 0;
     wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);

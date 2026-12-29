@@ -89,7 +89,13 @@ endif()
 function(og_harden target)
   if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /GS /guard:cf $<$<CONFIG:Release>:/Gy>)
-    target_link_options(${target} PRIVATE /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+    # /DEPENDENTLOADFLAG takes system libraries only from the system, not from the
+    # folder of the program, which may be a downloads folder.
+    target_link_options(${target} PRIVATE /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /DEPENDENTLOADFLAG:0x800
+      $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+    if(OG_WERROR)
+      target_compile_options(${target} PRIVATE /WX)
+    endif()
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -fstack-protector-strong)
     if(NOT OG_SANITIZE)

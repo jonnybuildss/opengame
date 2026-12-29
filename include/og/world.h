@@ -5,11 +5,11 @@
 #define OG_CHUNK_SIZE 16
 #define OG_REGION_CHUNKS 8
 #define OG_WORLD_LIMIT 100000000
-#define OG_MAX_EDITS 8192
+#define OG_MAX_EDITS 24576
 #define OG_MAX_MEMBERS 32
 #define OG_MAX_INVITES 32
 #define OG_MAX_REGIONS 32
-#define OG_EDIT_HASH 16384
+#define OG_EDIT_HASH 32768
 
 typedef enum {
     OG_ACCESS_PUBLIC = 0,
@@ -55,7 +55,8 @@ typedef enum {
 typedef enum {
     OG_EDIT_BLOCK = 1,   /* value = material placed at x,y,z; air removes it */
     OG_EDIT_TERRAIN = 2, /* x,z column; y = 0; terrain height stored in height */
-    OG_EDIT_OBJECT = 3   /* removed procedural object; x,z identify its anchor */
+    OG_EDIT_OBJECT = 3,  /* removed procedural object; x,z identify its anchor */
+    OG_EDIT_BUILD = 4    /* value = OgBuildBlock; height = orientation/state metadata */
 } OgEditKind;
 
 typedef struct {
@@ -118,6 +119,9 @@ typedef struct {
     uint64_t lease_tick;
 } OgRegion;
 
+typedef struct OgBuild OgBuild;
+typedef struct OgCiv OgCiv;
+
 /* Persistent, canonical world state. Runtime chunk caches are separate. */
 typedef struct {
     uint8_t id[16];
@@ -149,6 +153,8 @@ typedef struct {
     uint32_t content_version;
     uint16_t extension_len;
     uint8_t extensions[1024]; /* preserved optional tagged records */
+    OgBuild *build; /* allocated with the world; hand building state */
+    OgCiv *civ; /* allocated with the world */
 } OgWorld;
 
 typedef struct {
@@ -203,6 +209,8 @@ int32_t og_region_of_chunk(int32_t chunk);
 
 /* Pure deterministic generation; safe to call from worker threads. */
 int og_base_height(uint64_t seed, int32_t x, int32_t z);
+/* What the ground consists of there, before anybody has changed it. */
+uint8_t og_base_material(uint64_t seed, double x, double z, int height);
 void og_generate_terrain(OgTerrain *out, uint64_t seed, int32_t cx, int32_t cz);
 bool og_terrain_encode(const OgTerrain *t, OgWriter *w);
 bool og_terrain_decode(OgTerrain *t, OgReader *r);
@@ -212,6 +220,8 @@ double og_world_height(const OgWorld *w, double x, double z);
 OgVec3 og_world_spawn(const OgWorld *w);
 bool og_world_solid(const OgWorld *w, int32_t x, int32_t y, int32_t z);
 
+/* Minimum writable format that preserves all current world state. */
+uint16_t og_world_save_format(const OgWorld *w);
 /* Canonical serialization of persistent state. */
 bool og_world_encode(const OgWorld *w, OgWriter *out);
 /* Encode in a specific writable format (OG_SAVE_VERSION or OG_SAVE_EXTENDED). */

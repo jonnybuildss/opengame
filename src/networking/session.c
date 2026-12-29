@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "og/city.h"
+#include "og/civ.h"
 #include "og/session_ext.h"
 
 bool same_key(const uint8_t *a, const uint8_t *b) {
@@ -208,18 +209,14 @@ OgSession *og_session_create(const OgWorld *world, OgPersistence *persistence,
     s->known_world = s->known_owner = true;
     s->highest_epoch = world->epoch;
 
+    authority_alone(s, world->epoch, world->sequence);
+
     if (!same_key(world->coordinator, identity->public_key)) {
         /* Resuming a saved replica: the local player becomes coordinator only
          * after checking for surviving peers when hosting starts. */
-        s->resumed = true;
-        s->resume_epoch = world->epoch;
         s->world->epoch++;
         memcpy(s->world->coordinator, identity->public_key, 32);
         s->highest_epoch = s->world->epoch;
-    }
-    if (world->sequence > 0) {
-        s->resumed = true;
-        s->resume_epoch = world->epoch;
     }
     init_players(s);
     if (s->world->epoch != s->replicated->epoch) {
@@ -460,7 +457,8 @@ bool send_world(OgSession *s, Conn *c, uint8_t type) {
     OgWriter raw, w;
     og_writer_init(&raw, OG_WORLD_BYTES);
     msg_init(&w, type);
-    bool ok = og_world_encode(s->world, &raw);
+    bool ok = og_world_encode_format(s->world, &raw,
+                                     c->version >= OG_PROTOCOL_CIV ? OG_SAVE_EXTENDED : OG_SAVE_VERSION);
     uint8_t *compressed = NULL;
     size_t clen = 0;
     if (ok) ok = og_compress(raw.data, raw.len, &compressed, &clen);
@@ -613,6 +611,10 @@ static void refresh_online(OgSession *s, int member) {
     s->players[member].online = online;
 }
 
+bool session_was_host(const OgSession *s) {
+    return s->ready && !s->coordinator && same_key(s->world->coordinator, s->identity.public_key);
+}
+
 void session_disconnected(OgSession *s, Conn *c) {
     if (s->destroying) return;
     tasks_disconnect(s, c);
@@ -625,6 +627,7 @@ void session_disconnected(OgSession *s, Conn *c) {
         if (was_admitted && m >= 0) {
             refresh_online(s, m);
             if (!s->players[m].online) {
+                authority_lost(s, m);
                 session_event(s, "%s disconnected", s->world->members[m].name);
                 broadcast_presence(s);
                 s->last_regions = 0;
@@ -754,6 +757,9 @@ static void receive_join(OgSession *s, Conn *c, OgReader *r) {
     s->players[m].from = s->players[m].to = (OgVec3){member->x, member->y, member->z};
     s->players[m].move_budget = 2.0;
     s->players[m].last_move = og_time();
+    s->players[m].lost = 0;
+    s->players[m].claims = 0;
+    s->players[m].insisted = false;
 
     for (int i = 0; i < OG_MAX_MEMBERS; i++)
         if (same_key(s->kicks[i].key, c->key)) s->kicks[i].until = 0;
@@ -778,6 +784,14 @@ static void sync_runtime_positions(OgSession *s) {
     }
 }
 
+/* Only the owner can give a world away. The others cannot know whether that has
+ * happened, but the owner can. */
+static bool dispossessed(const OgSession *s, const OgWorld *before, const OgWorld *after) {
+    return same_key(before->owner, s->identity.public_key) &&
+           !same_key(after->owner, s->identity.public_key) && !same_key(after->owner, s->heir) &&
+           !(s->rotating && same_key(after->owner, s->pending_identity.public_key));
+}
+
 static void receive_full_world(OgSession *s, Conn *c, uint8_t type, OgReader *r) {
     OgWorld *w = decode_world_message(s, c, r);
     if (!w) {
@@ -793,7 +807,7 @@ static void receive_full_world(OgSession *s, Conn *c, uint8_t type, OgReader *r)
         /* Ownership may change through a committed owner action. Accept the
          * coordinator's authenticated state, while retaining the new owner. */
     }
-    if (w->epoch < s->highest_epoch && s->ready) valid = false;
+    if (s->ready && (w->epoch < s->highest_epoch || !authority_plausible(s, w->epoch))) valid = false;
 
     if (type == M_WELCOME && c->refreshing && valid) {
         Conn *old = server_connection(s);
@@ -813,6 +827,11 @@ static void receive_full_world(OgSession *s, Conn *c, uint8_t type, OgReader *r)
         return;
     }
 
+    if (s->ready && dispossessed(s, s->world, w)) {
+        og_world_delete(w);
+        authority_reclaim(s, c->key);
+        return;
+    }
     if (s->ready && !authority_receive_world(s, c, w)) {
         og_world_delete(w);
         return;
@@ -849,7 +868,11 @@ static void receive_full_world(OgSession *s, Conn *c, uint8_t type, OgReader *r)
         }
     }
     int coord = og_world_member(s->world, c->key);
-    if (coord >= 0) s->players[coord].online = true;
+    if (coord >= 0) {
+        s->players[coord].online = true;
+        s->players[coord].claims = 0;
+        s->players[coord].insisted = false;
+    }
     s->players[local_index(s)].online = true;
 
     /* The invitation has been consumed; reconnection uses existing membership. */
@@ -910,6 +933,11 @@ static void receive_delta(OgSession *s, Conn *c, OgReader *r) {
         return;
     }
 
+    if (dispossessed(s, s->replicated, s->world)) {
+        og_world_copy(s->world, s->replicated);
+        authority_reclaim(s, c->key);
+        return;
+    }
     if (s->rotating && old_me >= 0 &&
         same_key(s->world->members[old_me].key, s->pending_identity.public_key)) {
         og_wipe(&s->identity, sizeof(s->identity));
@@ -971,6 +999,15 @@ static bool quorum_confirmed(OgSession *s) {
     return count >= authority_quorum(s);
 }
 
+static bool execute(OgSession *s, int actor, const OgAction *a) {
+    if (!game_execute(s, actor, a)) return false;
+    if (s->alone && a->type != OG_ACT_CHAT) {
+        s->alone_played = true;
+        s->alone_sequence++;
+    }
+    return true;
+}
+
 static bool dispatch_action(OgSession *s, Conn *requester, uint32_t request, int actor, const OgAction *a) {
     if (s->world->quorum && !authority_can_write(s)) {
         session_status(s, "World is temporarily read-only");
@@ -1028,7 +1065,7 @@ static bool dispatch_action(OgSession *s, Conn *requester, uint32_t request, int
             }
         }
     }
-    bool ok = game_execute(s, actor, a);
+    bool ok = execute(s, actor, a);
     if (requester) send_action_result(s, requester, request, ok, ok ? "" : s->status);
     return ok;
 }
@@ -1039,7 +1076,7 @@ void session_finish_pending(OgSession *s, PendingAction *p, bool approved, const
     Conn *requester = copy.requester ? conn_by_id(s, copy.requester) : NULL;
     if (copy.requester && (!requester || !requester->admitted)) return;
     bool ok = false;
-    if (approved) ok = game_execute(s, copy.actor, &copy.action);
+    if (approved) ok = execute(s, copy.actor, &copy.action);
     else session_status(s, "%s", reason && reason[0] ? reason : "Regional coordinator rejected action");
     if (requester) send_action_result(s, requester, copy.request, ok, ok ? "" : s->status);
 }
@@ -1157,11 +1194,9 @@ static OgVec3 interpolated(const PlayerRuntime *p, double now, float *yaw, float
         p->from.y + (p->to.y - p->from.y) * t,
         p->from.z + (p->to.z - p->from.z) * t
     };
-    float dyaw = p->to_yaw - p->from_yaw;
-    const float pi = 3.14159265358979323846f;
-    while (dyaw > pi) dyaw -= 2 * pi;
-    while (dyaw < -pi) dyaw += 2 * pi;
-    if (yaw) *yaw = p->from_yaw + dyaw * (float)t;
+    /* The shorter way round, whatever size the numbers have. */
+    float from = wrap_angle(p->from_yaw), turn = wrap_angle(wrap_angle(p->to_yaw) - from);
+    if (yaw) *yaw = from + turn * (float)t;
     if (pitch) *pitch = p->from_pitch + (p->to_pitch - p->from_pitch) * (float)t;
     return v;
 }
@@ -1429,11 +1464,13 @@ void session_receive(OgSession *s, Conn *c, const uint8_t *data, size_t len, boo
         char reason[160];
         og_get_str(&r, reason, sizeof(reason));
         if (og_reader_done(&r) && from_server) {
-            s->rejected = true;
-            s->writable = false;
-            s->election = false;
             session_status(s, "%s", reason);
             session_event(s, "%s", reason);
+            if (!session_was_host(s)) {
+                s->rejected = true;
+                s->writable = false;
+                s->election = false;
+            }
             net_drop(s, c, false);
         }
         return;
@@ -1447,6 +1484,10 @@ void session_receive(OgSession *s, Conn *c, const uint8_t *data, size_t len, boo
         addr.port = og_get_u16(&r);
         uint64_t epoch = og_get_u64(&r);
         if (!og_reader_done(&r) || og_is_zero(key, 32)) return;
+        if (same_key(key, s->identity.public_key)) {
+            net_drop(s, c, true); /* the other player does not run the world */
+            return;
+        }
 
         /* A redirect is trusted only from the pinned host. If this client has
          * already joined, the target must be a known eligible member. */
@@ -1681,9 +1722,12 @@ void session_receive(OgSession *s, Conn *c, const uint8_t *data, size_t len, boo
         break;
     }
 
-    case M_LEAVE:
+    case M_LEAVE: {
+        int m = og_world_member(s->world, c->key);
         net_drop(s, c, true);
+        if (m >= 0) s->players[m].lost = 0;
         break;
+    }
 
     case M_HANDOFF:
         if (from_server && reliable) authority_receive(s, c, type, &r);
@@ -1899,6 +1943,19 @@ void og_session_update(OgSession *s, double dt) {
         discovery_announce(s);
     }
 
+    if (s->coordinator && s->ready && !s->election && s->world->civ && s->world->civ->rng) {
+        if (s->last_civ_day == 0) s->last_civ_day = now;
+        /* One simulated day of the world economy passes every 30 seconds. */
+        if (now - s->last_civ_day >= 30.0 && authority_can_write(s)) {
+            s->last_civ_day = now;
+            game_shuffle(s->world);
+            og_civ_day(s->world);
+            if (og_civ_validate(s->world->civ, s->world->member_count))
+                commit_world(s, (const uint8_t *)"civ-day", 7);
+            else og_world_copy(s->world, s->replicated);
+        }
+    }
+
     if (s->coordinator && s->movement_dirty && now - s->last_save >= 5.0) {
         s->last_save = now;
         if (s->persistence) {
@@ -1973,6 +2030,8 @@ bool og_session_action(OgSession *s, const OgAction *action) {
     action_encode(&w, action);
     bool ok = net_send(s, c, &w, true);
     og_writer_free(&w);
+    if (ok && action->type == OG_ACT_SET_ROLE && action->amount == OG_ROLE_OWNER)
+        memcpy(s->heir, action->target, 32);
     return ok;
 }
 

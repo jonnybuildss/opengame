@@ -1,5 +1,6 @@
 #include "og/client.h"
 #include "city_render.h"
+#include "building_render.h"
 
 #define HASH_MASK 1023
 
@@ -317,15 +318,34 @@ bool cl_build_chunk(ClMesh *out, const OgWorld *w, const OgTerrain *t,
         cl_mesh_box(&m, x, y, z, x + 1, y + 1, z + 1, e->value, 128, mask);
     }
 
+    for (uint32_t i = 0; i < w->edit_count; i++) {
+        const OgEdit *e = &w->edits[i];
+        if (e->kind != OG_EDIT_BUILD || !e->value ||
+            og_floor_div(e->x, 16) != t->cx || og_floor_div(e->z, 16) != t->cz) continue;
+        float x = (float)(e->x - bx), y = (float)e->y, z = (float)(e->z - bz);
+        unsigned mask = 0;
+        static const int dirs[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        for (int f = 0; f < 6; f++)
+            if (!og_world_solid(w, e->x + dirs[f][0], e->y + dirs[f][1], e->z + dirs[f][2]))
+                mask |= 1u << f;
+        og_build_block_mesh(&m, e->value, (uint16_t)e->height, x, y, z, mask);
+    }
+
+    /* Water only where the ground is deeper. Beside it, the ground may be just as high. */
     for (int z = 0; z < 16; z++) {
         for (int x = 0; x < 16; x++) {
-            int ids[4] = {z * 17 + x, z * 17 + x + 1, (z + 1) * 17 + x, (z + 1) * 17 + x + 1};
-            bool wet = false;
-            for (int k = 0; k < 4; k++) if (m.vertices[ids[k]].y < 0) wet = true;
-            if (!wet) continue;
-            float p0[3] = {(float)x, 0, (float)z}, p1[3] = {(float)x, 0, (float)z + 1};
-            float p2[3] = {(float)x + 1, 0, (float)z + 1}, p3[3] = {(float)x + 1, 0, (float)z};
-            quad(&m, p0, p1, p2, p3, OG_MAT_WATER, 128, CL_TRI_WATER | CL_TRI_DOUBLE);
+            /* The same two triangles as in terrain_mesh(). */
+            static const int corners[2][3][2] = {{{0, 0}, {1, 1}, {1, 0}}, {{0, 0}, {0, 1}, {1, 1}}};
+            for (int j = 0; j < 2; j++) {
+                float p[3][3];
+                bool wet = false;
+                for (int k = 0; k < 3; k++) {
+                    int px = x + corners[j][k][0], pz = z + corners[j][k][1];
+                    if (m.vertices[pz * 17 + px].y < 0) wet = true;
+                    p[k][0] = (float)px; p[k][1] = 0; p[k][2] = (float)pz;
+                }
+                if (wet) cl_mesh_triangle(&m, p[0], p[1], p[2], OG_MAT_WATER, 128, CL_TRI_WATER | CL_TRI_DOUBLE);
+            }
         }
     }
     if (m.failed) { cl_mesh_free(&m); return false; }
@@ -355,7 +375,7 @@ static bool update_signatures(ClStream *s, const OgWorld *w) {
         if (e->kind == OG_EDIT_TERRAIN) {
             if (lx == 0) minx = -1;
             if (lz == 0) minz = -1;
-        } else if (e->kind == OG_EDIT_BLOCK) {
+        } else if (e->kind == OG_EDIT_BLOCK || e->kind == OG_EDIT_BUILD) {
             if (lx == 0) minx = -1;
             if (lx == 15) maxx = 1;
             if (lz == 0) minz = -1;
@@ -364,7 +384,7 @@ static bool update_signatures(ClStream *s, const OgWorld *w) {
         for (int dz = minz; dz <= maxz; dz++) {
             for (int dx = minx; dx <= maxx; dx++) {
                 /* Diagonal neighbors do not share block faces. */
-                if (e->kind == OG_EDIT_BLOCK && dx && dz) continue;
+                if ((e->kind == OG_EDIT_BLOCK || e->kind == OG_EDIT_BUILD) && dx && dz) continue;
                 ClChunk *c = cl_stream_find(s, cx + dx, cz + dz);
                 if (c) sig[c - s->chunks] ^= h;
             }
@@ -391,7 +411,7 @@ static uint64_t single_signature(const OgWorld *w, int32_t cx, int32_t cz) {
         if (!affects && e->kind == OG_EDIT_TERRAIN) {
             affects = (e->x == (cx + 1) * 16 || ex == cx) &&
                       (e->z == (cz + 1) * 16 || ez == cz);
-        } else if (!affects && e->kind == OG_EDIT_BLOCK) {
+        } else if (!affects && (e->kind == OG_EDIT_BLOCK || e->kind == OG_EDIT_BUILD)) {
             int dx = ex - cx, dz = ez - cz;
             if (dz == 0 && dx == -1) affects = og_floor_mod(e->x, 16) == 15;
             if (dz == 0 && dx == 1) affects = og_floor_mod(e->x, 16) == 0;

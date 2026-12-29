@@ -188,7 +188,7 @@ static void test_memory(void) {
 
     /* Ensure cur + size + sizeof(Header) cannot overflow int64_t and bypass limit. */
     void *hold = og_alloc(64);
-    CHECK(hold != NULL);
+    CHECK(hold != NULL && ((uintptr_t)hold & 15) == 0);
     OgMemStats before = og_mem_stats();
     CHECK(og_alloc((size_t)INT64_MAX - 16) == NULL);
     CHECK(og_alloc((size_t)INT64_MAX - 32) == NULL);

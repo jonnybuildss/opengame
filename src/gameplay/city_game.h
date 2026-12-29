@@ -27,9 +27,10 @@ typedef struct {
     int direction;  /* 0 +z, 1 +x, 2 -z, 3 -x */
     uint8_t color;
     bool active;
+    float waiting;  /* seconds behind the player at a green light */
 } CityTraffic;
 
-enum { CITY_TARGET_NONE, CITY_TARGET_CAR, CITY_TARGET_PED, CITY_TARGET_SHOP, CITY_TARGET_DELIVERY, CITY_TARGET_HOME };
+enum { CITY_TARGET_NONE, CITY_TARGET_CAR, CITY_TARGET_PED, CITY_TARGET_SHOP, CITY_TARGET_DELIVERY, CITY_TARGET_HOME, CITY_TARGET_SITE, CITY_TARGET_BUILD };
 
 typedef struct {
     bool initialized;
@@ -68,7 +69,8 @@ typedef struct {
     char waypoint_name[64];
 
     float hour_override;
-    bool has_hour_override;
+    int weather_override;
+    bool has_hour_override, has_weather_override;
 
     ClMesh cars[8];
     ClMesh characters[CITY_CHAR_VARIANTS][CITY_CHAR_FRAMES];
