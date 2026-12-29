@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include "building_ui.h"
 #include "og/client_updates.h"
 #include "og/relay.h"
 #include <signal.h>
@@ -301,6 +302,7 @@ void process_input(App *a) {
             a->captured = true;
             in->mouse_dx = in->mouse_dy = 0;
         }
+        if (building_input(a)) return;
         if (key_pressed(a, CL_ACT_PAUSE) || in->pressed[OG_KEY_ESCAPE]) {
             app_screen(a, SCR_PAUSE); return;
         }
@@ -336,6 +338,7 @@ void process_input(App *a) {
         return;
     }
 
+    if (building_input(a)) return;
     if (city_input(a)) return;
     if (in->pressed[OG_KEY_ESCAPE] || key_pressed(a, CL_ACT_PAUSE)) {
         in->pressed[OG_KEY_ESCAPE] = false;
@@ -344,7 +347,8 @@ void process_input(App *a) {
             a->confirm = CONFIRM_NONE;
             app_screen(a, a->return_screen);
         } else if (a->screen == SCR_PAUSE || a->screen == SCR_CHAT || a->screen == SCR_INVENTORY ||
-                 a->screen == SCR_MAP || a->screen == SCR_PHONE || a->screen == SCR_DIALOGUE)
+                 a->screen == SCR_MAP || a->screen == SCR_PHONE || a->screen == SCR_DIALOGUE ||
+                 a->screen == SCR_CIV)
             app_screen(a, a->session ? SCR_PLAY : SCR_MAIN);
         else if (a->screen != SCR_MAIN)
             app_screen(a, a->session ? SCR_PAUSE : SCR_MAIN);

@@ -9,7 +9,7 @@ typedef enum {
     SCR_MAIN, SCR_CREATE, SCR_LOAD, SCR_PLAY, SCR_PAUSE, SCR_SETTINGS,
     SCR_CONTROLS, SCR_MULTIPLAYER, SCR_PLAYERS, SCR_RESOURCES, SCR_UPDATES,
     SCR_SAVES, SCR_IDENTITY, SCR_INVENTORY, SCR_CHAT, SCR_CONFIRM,
-    SCR_MAP, SCR_PHONE, SCR_DIALOGUE
+    SCR_MAP, SCR_PHONE, SCR_DIALOGUE, SCR_CIV, SCR_BUILDING
 } AppScreen;
 
 typedef struct {
@@ -79,6 +79,46 @@ typedef struct {
     uint64_t seed;
     bool valid;
 } SavedWorld;
+
+enum {
+    P_HOME, P_PROFILE, P_BANK, P_MARKET, P_WORK, P_BUSINESS, P_STOCKS, P_COUNTRIES,
+    P_GOVERNMENT, P_WAR, P_SPORTS, P_SOCIETY, P_PROPERTY, P_CRAFT, P_TRADE, P_NEWS,
+    P_CAREER, P_FAMILY, P_LIFESTYLE, P_GUILD, P_REALTY, P_FINANCE, P_LEISURE, P_CRIME,
+    P_STATE, P_GOALS, P_BUILD, P_POLITICS, P_ROUTES, P_MEDIA, P_WORLD, P_PLAYERS,
+    P_STATS, P_GUIDE, P_AUCTION, P_COUNT
+};
+
+typedef struct {
+    int page;
+    int country, good, company, industry, team, quantity, player, choice;
+    char name[24];
+    int travel_to;
+    double travel_since;
+    OgVec3 travel_from;
+    uint32_t seen_country;
+    char seen_news[80];
+    bool world_map;
+    ClMesh flags[OG_COUNTRIES];
+    ClMesh ball;
+    ClMesh props[16];
+    ClMesh builds[8];
+    OgVec3 pet_pos, police_pos;
+    float pet_yaw, police_yaw;
+    bool pet_placed, police_active;
+    double police_time;
+    int activity;      /* 0 none, otherwise activity kind + 1 */
+    int activity_step;
+    double activity_end;
+    OgVec3 activity_goal;
+    ClMesh wildlife[2];
+    bool battle;
+    OgVec3 foes[6];
+    int foe_hp[6];
+    double battle_hit, foe_attack;
+    bool soccer;
+    OgVec3 soccer_ball, soccer_vel;
+    bool meshes;
+} CivUI;
 
 enum { CONFIRM_NONE, CONFIRM_DELETE, CONFIRM_RESTORE_BACKUP, CONFIRM_BAN, CONFIRM_IDENTITY_RESTORE };
 
@@ -169,6 +209,8 @@ typedef struct {
     OgDiscovered discovered[OG_MAX_DISCOVERED];
     size_t discovered_count;
     CityGame city;
+    CivUI civ;
+    struct OgBuildUI *building;
 
     OgLocalRelease local;
     OgSessionCompat compat;
@@ -187,6 +229,15 @@ typedef struct {
     char join_address[512];
     bool join_was_public;
 } App;
+
+void civ_menu(App *a);
+void civ_tick(App *a, double dt);
+void civ_hud(App *a);
+bool civ_send(App *a, uint8_t op, int x, int y, uint32_t amount);
+void civ_open(App *a, int page);
+void civ_world_map(App *a);
+void civ_render(App *a, OgVec3 feet);
+void civ_free(App *a);
 
 void app_init_compat(App *a);
 void app_attach_asset_check(App *a);
@@ -208,9 +259,12 @@ void city_start(App *a);
 void city_tick(App *a, double dt);
 void city_camera(App *a, OgVec3 feet, ClCamera *cam);
 void city_render_entities(App *a, OgVec3 feet);
+bool city_destination(App *a, OgVec3 *out, char *name, size_t cap);
 void city_hud(App *a);
 void city_menu(App *a);
 bool city_input(App *a);
+bool app_shortcut_available(const App *a, int key);
+bool building_active(const App *a);
 float city_hour(App *a);
 OgMember *city_member(App *a);
 void city_sound(App *a, double dt);
@@ -218,6 +272,7 @@ void city_sound_stop(App *a);
 void city_radio(App *a, int direction);
 void city_radio_hud(App *a, int right, int bottom);
 bool app_quick_play(App *a);
+void app_submit_position(App *a);
 
 /* UI primitives */
 const uint8_t *cl_font_glyph(unsigned c);

@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include "building_ui.h"
 #include <stdarg.h>
 
 static char last_error[768];
@@ -444,6 +445,7 @@ cleanup:
     cl_stream_free(&a->stream, NULL);
     cl_renderer_free(&a->renderer);
     cl_mesh_free(&a->character);
+    building_free(a);
     city_free(a);
     cl_assets_free(&a->assets);
 

@@ -13,6 +13,19 @@
 #define OG_CAR_MAX_REVERSE 8.0
 #define OG_CITY_BOXES 24
 #define OG_CITY_PROPS 80
+/* The world holds nine countries on a 3x3 grid, each with one capital city. */
+#define OG_COUNTRIES 9
+#define OG_COUNTRY_BLOCKS 20
+#define OG_COUNTRY_SIZE (OG_COUNTRY_BLOCKS * OG_CITY_BLOCK)
+
+/* Landmark sites outside each capital, placed in the countryside. */
+enum { OG_SITE_FARM = 0, OG_SITE_MINE, OG_SITE_FACTORY, OG_SITE_STADIUM, OG_SITE_FORT, OG_SITE_COUNT };
+typedef struct {
+    int country;
+    int kind;
+    double x, z;
+    float half;
+} OgSite;
 
 typedef enum {
     OG_BLD_APARTMENT = 0,
@@ -61,6 +74,19 @@ typedef struct {
 } OgDrive;
 
 enum { OG_ITEM_COFFEE, OG_ITEM_MEAL, OG_ITEM_GROCERIES, OG_ITEM_FLOWERS };
+
+int og_country_at(double x, double z);
+void og_country_center(int country, double *x, double *z);
+/* Block coordinate of the nearest capital center along one axis. */
+int32_t og_city_origin(int32_t block);
+double og_city_center_axis(double coordinate);
+bool og_city_intersection(int32_t ix, int32_t iz);
+void og_site(int country, int kind, OgSite *out);
+bool og_site_near(double x, double z, double margin, OgSite *out);
+const char *og_site_name(int kind);
+#define OG_SITE_BOXES 12
+/* Solid structures of a site, in world coordinates. */
+int og_site_boxes(const OgSite *s, OgAABB out[OG_SITE_BOXES]);
 
 uint64_t og_city_hash(uint64_t seed, int32_t x, int32_t z, uint64_t salt);
 bool og_city_block(int32_t bx, int32_t bz);

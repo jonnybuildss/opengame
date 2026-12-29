@@ -70,11 +70,31 @@ Choose **Play** or **Continue** from the main menu. Single-player works offline 
 | Talk, shop, or deliver | E |
 | Enter or exit a car | F |
 | Switch camera | V |
-| Map / phone | M / Tab |
+| Map / phone | M / Tab or P |
+| World overview | O |
+| Jobs / markets / news | J / K / N |
 | Chat | T or Enter |
 | Diagnostics | F3 |
 | Save | F5 |
 | Pause menu | Escape |
+| Build mode | B |
+| Place building block / use block | G |
+| Break, dig or collect | X |
+| Rotate block | R |
+| Pick targeted block | Q |
+| Undo last build | Z |
+| Building, crafting, chest, claim and blueprint menu | C |
+| Select hotbar block / cycle blocks | 1-9 / mouse wheel |
+
+Custom key bindings take priority over shortcuts. Restore the default controls to free a shortcut you've reassigned.
+
+### Hand building and crafting
+
+Press **B** on foot to enter build mode. A see-through preview shows where the selected block will go; **G** places it (or uses a targeted door, switch, chest, workbench, lift, machine or chassis), **X** breaks it, **R** rotates it and **Z** undoes the last placement or removal. **C** opens the building menu for the 24 structural blocks, crafting recipes, creative/survival mode, nearby chest storage, land claims and blueprints.
+
+Survival players gather wood, stone, ore and plant fibre from trees, rocks, grass and flowers with **X**; tools and workbenches unlock better yields and recipes. Creative mode ignores material costs and lets you hover with gravity off while in build mode: hold **Space** to go up and **Shift** to go down (release both to hover). Buildable parts include connected walls, floors, stairs, roofs, doors, trapdoors, windows, furniture, beds, toggleable lights, fences, paths, switches, lifts and machines; a chassis with nearby wheels, a motor and a seat assembles into a working vehicle platform whose engine can be toggled on and off with **G**.
+
+Blueprints capture up to 256 blocks in a 32-block selection, can be rotated and placed again, and export/import as checksummed `.ogbp` files (default `blueprints/blueprint.ogbp` in the data directory). Claims protect builds from other players, and worlds now allow up to 24,576 edits. Building state lives in an optional extension record of the existing extensible save format and in replicated deltas, so saves from version 0.2.0 continue to open.
 
 Create a downloadable desktop package with:
 
@@ -97,9 +117,18 @@ The Release workflow takes the version from the tag, builds and tests all
 three platforms, then signs the universal Mac app on a separate runner. It
 waits for Apple to accept the app, staples the ticket and verifies the final
 ZIP after extraction. It then signs an update manifest for each platform.
-Publication requires all checks to pass. If a runner
-or Apple is temporarily unavailable, rerun the failed jobs for the same tag.
-Ordinary pushes to `main` run CI without publishing.
+Publication requires all checks to pass. If Apple is temporarily unavailable,
+the owner can rerun the failed jobs for the same tag. Ordinary pushes to `main`
+run CI without publishing.
+
+GitHub also stops a job that has waited 15 minutes for a free machine, which
+happens often with Macs. The workflow only accepts restarts by the repository
+owner, so this script restarts such jobs from the owner's computer until the
+release is public. It needs the [GitHub CLI](https://cli.github.com):
+
+```sh
+tools/watch-release.sh v0.2.1
+```
 
 Publishing also updates players: every copy since version 0.2.1 installs the
 release the next time it is opened. As a last step, the workflow opens an older
