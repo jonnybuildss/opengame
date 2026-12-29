@@ -6,6 +6,8 @@ function(og_add_test name source)
 endfunction()
 
 og_add_test(test_core test_core.c)
+og_add_test(test_controller test_controller.c)
+og_add_test(test_controller_play test_controller_play.c)
 
 foreach(fragment platform client multiplayer updates launch)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${fragment}.cmake")
@@ -22,4 +24,7 @@ if(WIN32)
 endif()
 
 og_add_test(test_city city_test.c)
+og_add_test(test_sound test_sound.c)
+og_add_test(test_city_sound test_city_sound.c)
 og_add_test(test_compat test_compat.c)
+og_add_test(building_test building_test.c)

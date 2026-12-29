@@ -8,7 +8,8 @@ OpenGame is a modular C17 application. Public interfaces are in `include/og/`; i
 | `platform` | Windows, Linux, and macOS windows, input, audio, files, sockets, threads, timing, randomness, and HTTP |
 | `world`, `procedural` | Seeded terrain, regions, procedural objects, persistent modifications |
 | `physics`, `entities` | Character movement, collision, ray casting, data-oriented entities |
-| `rendering`, `audio`, `input`, `ui` | Software 3D rendering, streaming, audio mixing, settings, native interface |
+| `rendering`, `input`, `ui` | Software 3D rendering, streaming, settings, native interface |
+| `audio` | Synthesized music, radio stations, engines and city sounds, mixed on a separate thread. See [sound](sound.md) |
 | `security`, `identity` | Cryptographic identities, signatures, encrypted identity backups |
 | `persistence` | Checkpoints, journals, recovery, import and export |
 | `networking`, `distributed` | Encrypted multiplayer, shared simulation sessions, regional authority, worker tasks |
@@ -69,7 +70,7 @@ The caller generally owns objects returned by creation functions and releases th
 
 ## Technical risks and current limits
 
-- The initial implementation supports up to 32 members and 8,192 world modifications per world. Every connected player receives world modifications, while movement updates are limited by distance.
+- The implementation supports up to 32 members and 24,576 world modifications per world. Every connected player receives world modifications, while movement updates are limited by distance.
 - Networking currently uses IPv4. Direct connections across restrictive NATs may require a community relay.
 - A coordinator is trusted by participants. The system does not provide Byzantine fault tolerance.
 - Signed release manifests identify a claimed release and do not prove the integrity of a remote client.

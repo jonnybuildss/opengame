@@ -1,5 +1,7 @@
 #include "../gameplay/app.h"
+#include "../gameplay/building_ui.h"
 #include "og/session_ext.h"
+#include "../gameplay/pad.h"
 #include <stdarg.h>
 
 static const char *access_names[] = {"Public", "Private", "Friends only", "Invite only"};
@@ -197,11 +199,15 @@ static void settings_menu(App *a) {
         break;
     case 1:
         setting(a, "volume", "Master volume (%)", 10);
+        setting(a, "music_volume", "Music volume (%)", 10);
+        setting(a, "effects_volume", "Effects volume (%)", 10);
         setting(a, "ambient_volume", "Ambient volume (%)", 10);
         setting(a, "ui_scale", "Interface scale (%)", 25);
         setting(a, "language", "Language", 1);
         setting(a, "high_contrast", "High contrast", 1);
         setting(a, "sensitivity", "Mouse sensitivity", 5);
+        setting(a, "pad_sensitivity", "Controller look speed", 5);
+        setting(a, "vibration", "Controller vibration", 1);
         setting(a, "invert_y", "Invert vertical look", 1);
         setting(a, "diagnostics", "Diagnostics overlay", 1);
         setting(a, "detailed_diagnostics", "Detailed diagnostics", 1);
@@ -241,13 +247,16 @@ static void controls_menu(App *a) {
     static const char *names[CL_ACT_COUNT] = {
         "Move forward / accelerate", "Move backward / brake / reverse", "Move / steer left",
         "Move / steer right", "Jump / handbrake", "Sprint",
-        "Enter / exit car", "", "Chat", "Talk / interact", "Diagnostics",
-        "Pause", "", "", "",
+        "Enter / exit car", "", "Chat", "Talk / interact / horn", "Diagnostics",
+        "Pause", "Previous radio station", "Next radio station", "",
         "Return to spawn", "Fullscreen"
     };
     char buf[160], key[32];
     ui_panel(a, "Controls");
+    if (a->pad.active) app_controller_help(a);
     ui_label(a, "V: switch camera. M: city map. Tab or P: phone. Mouse: look around.");
+    ui_label(a, "B toggles build mode and C opens the building menu. O opens the world overview, J jobs, K markets and N news.");
+    ui_label(a, "Custom bindings take priority over these shortcuts.");
     ui_label(a, "Choose an action, then press its new key. Assigning a used key swaps the two bindings.");
     for (int i = 0; i < CL_ACT_COUNT; i++) {
         if (!names[i][0]) continue;
@@ -255,6 +264,7 @@ static void controls_menu(App *a) {
           cl_key_name(a->settings.keys[i], key, sizeof(key)));
         if (ui_button(a, buf)) a->ui.binding = i;
     }
+    if (!a->pad.active) app_controller_help(a);
     back_button(a);
 }
 
@@ -800,11 +810,14 @@ void ui_draw(App *a) {
     case SCR_PLAY:
         if (!a->player_ready) hud(a);
         else {
-            city_hud(a);
+            if (building_active(a)) building_hud(a);
+            else city_hud(a);
             if (a->settings.diagnostics) diagnostics(a);
         }
         break;
     case SCR_MAP: case SCR_PHONE: case SCR_DIALOGUE: city_menu(a); break;
+    case SCR_BUILDING: building_menu(a); break;
+    case SCR_CIV: civ_menu(a); break;
     case SCR_PAUSE: pause_menu(a); break;
     case SCR_SETTINGS: settings_menu(a); break;
     case SCR_CONTROLS: controls_menu(a); break;

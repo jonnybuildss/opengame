@@ -26,6 +26,9 @@ typedef struct OgThread OgThread;
 typedef struct OgMutex OgMutex;
 OgThread *og_thread_start(void (*fn)(void *), void *arg);
 void og_thread_join(OgThread *thread);
+/* Let the calling thread go first when the computer is busy. Only for a thread that
+ * must be on time and does little, such as the one for sound. */
+void og_thread_urgent(void);
 OgMutex *og_mutex_create(void);
 void og_mutex_destroy(OgMutex *m);
 void og_mutex_lock(OgMutex *m);
