@@ -105,12 +105,12 @@ cmake --build build --config Release --target package-game
 ## Publish a desktop release
 
 After reviewing and testing the commit on `main`, the repository owner can push
-a new tag in the form `vMAJOR.MINOR.PATCH`. For example, to release 0.2.1 from
+a new tag in the form `vMAJOR.MINOR.PATCH`. For example, to release 0.3.0 from
 the current commit on `main`, run
 
 ```sh
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 The Release workflow takes the version from the tag, builds and tests all
@@ -127,12 +127,20 @@ owner, so this script restarts such jobs from the owner's computer until the
 release is public. It needs the [GitHub CLI](https://cli.github.com):
 
 ```sh
-tools/watch-release.sh v0.2.1
+tools/watch-release.sh v0.3.0
 ```
 
-Publishing also updates players: every copy since version 0.2.1 installs the
-release the next time it is opened. As a last step, the workflow opens an older
-copy on each platform and checks that it updates itself from GitHub.
+The README and release notes link to three player downloads. The Windows
+executable and both ZIP archives include signed update information. ZIP entries
+are stored uncompressed so a missing chunk can be requested by its byte range.
+
+Keep the separately labeled automatic update files on the latest release.
+Launchers from 0.2.1 use those files to install the newest version directly,
+even if several releases have passed. On each platform, the workflow checks
+both a build with a lower version number and the original 0.2.1 download,
+whose checksum is pinned before it is run. Once both paths pass for all
+three platforms, the workflow removes the files it labeled for automatic
+updates on the previous release. The three player downloads stay available.
 
 The `macos-signing` and `desktop-updates` GitHub Actions environments should
 allow release tags matching `v*.*.*`. Only trusted maintainers should be able to

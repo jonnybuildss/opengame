@@ -151,13 +151,34 @@ The default source is:
 https://api.github.com/repos/jonnybuildss/opengame/releases/latest
 ```
 
-The updater selects `opengame-<platform>.manifest` from the latest stable
-release. If the official API fails, it tries the configured mirror and then the
-official direct download URL:
+From 0.3.0 onward the game requests the last 65,535 bytes of the matching
+download (`opengame.exe`, `OpenGame-macos.zip` or `OpenGame-linux.zip`). The
+release tag must match the signed version. If the API fails the game tries
+the configured mirror, then the same download under
+`https://github.com/jonnybuildss/opengame/releases/latest/download/`.
+When the size is unknown or a server ignores ranges, the game reads the
+response with a bounded rolling buffer.
 
-```text
-https://github.com/jonnybuildss/opengame/releases/latest/download/opengame-<platform>.manifest
-```
+`og-release bundle` appends an index to the Windows executable or puts it
+in the comment of a ZIP containing stored files. It reads back each index
+and verifies the bytes of every file against its signed hash before writing
+the download. The last 12 bytes are four hex digits encoding the little-endian
+16-bit index length in bytes, followed by `OGPKG001`. The preceding index
+is hex encoded, with a one-byte count and one or two records. Each record
+has a 32-bit manifest length, the signed manifest and a 32-bit byte offset
+for each file in manifest order. A single Mac ZIP has both architectures.
+The packager fails if the index cannot fit in a ZIP comment.
+
+Offsets are untrusted hints, just like mirror URLs. The game reads ranges
+directly, validates each chunk and the complete staged files, and obtains
+all paths, file sizes and permissions from the verified manifest. No archive
+reader runs in the game. The cache also saves the range offsets so a partial
+download can resume after a restart. The installation format is unchanged.
+
+The 0.2.1 launcher requires a separate `opengame-<platform>.manifest` and
+content files on the latest release. Keep these assets available even when
+the release page links directly to the three player downloads. Newer clients
+can also read the separate manifests as a fallback.
 
 `source_url` can also be a direct URL ending in `.manifest` or a base URL.
 `mirror_url` is a base URL or a direct manifest URL. A mirror serves the same

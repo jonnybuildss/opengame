@@ -11,7 +11,7 @@
 #include <limits.h>
 
 #ifndef OG_VERSION
-#define OG_VERSION "0.2.0"
+#define OG_VERSION "0.3.0"
 #endif
 /* Protocol 2 is the legacy city protocol. Protocol 3 adds network identity and
  * release verification. Protocol 4 adds coordinated upgrades and policy gossip.

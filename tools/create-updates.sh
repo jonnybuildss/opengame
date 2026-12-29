@@ -52,4 +52,25 @@ rm "$work/signing.key"
 for manifest in "$work"/updates/opengame-*.manifest; do
     "$tool" verify --manifest "$manifest" --key "$public_key" --dist "$work/updates"
 done
+
+# Stored ZIP members let the game request a signed file or chunk directly by
+# byte range. Only the build machine needs to understand ZIP headers.
+mkdir "$work/updates/downloads" "$work/linux-package"
+tar -xzf "$downloads/OpenGame-linux.tar.gz" -C "$work/linux-package" opengame LICENSE README.txt
+(cd "$work/linux-package" && zip -X0q "$work/linux.zip" opengame LICENSE README.txt)
+(cd "$work/macos" && zip -X0qr "$work/mac.zip" OpenGame.app)
+bundle() {
+    local source=$1 platform=$2 name=$3
+    shift 3
+    "$tool" bundle --source "$source" --key "$public_key" \
+        --manifest "$work/updates/opengame-$platform.manifest" \
+        --out "$work/updates/downloads/$name" "$@"
+}
+bundle "$work/windows/opengame.exe" windows-x86_64 opengame.exe
+bundle "$work/linux.zip" linux-x86_64 OpenGame-linux.zip
+bundle "$work/mac.zip" macos-aarch64 OpenGame-macos.zip \
+    --second "$work/updates/opengame-macos-x86_64.manifest"
+for archive in "$work"/updates/downloads/*.zip; do
+    unzip -tqq "$archive"
+done
 mv "$work/updates" "$output"
