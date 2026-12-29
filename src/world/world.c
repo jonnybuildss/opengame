@@ -1,4 +1,5 @@
 #include "og/world.h"
+#include "og/building.h"
 #include "og/city.h"
 #include "og/civ.h"
 #include "og/platform.h"
@@ -7,8 +8,9 @@ bool og_world_alloc(OgWorld *w) {
     memset(w, 0, sizeof(*w));
     w->edits = (OgEdit *)og_calloc(OG_MAX_EDITS, sizeof(OgEdit));
     w->index = (uint16_t *)og_calloc(OG_EDIT_HASH, sizeof(uint16_t));
+    w->build = (OgBuild *)og_calloc(1, sizeof(OgBuild));
     w->civ = (OgCiv *)og_calloc(1, sizeof(OgCiv));
-    if (!w->edits || !w->index || !w->civ) {
+    if (!w->edits || !w->index || !w->build || !w->civ) {
         og_world_free(w);
         return false;
     }
@@ -19,6 +21,7 @@ void og_world_free(OgWorld *w) {
     if (!w) return;
     og_free(w->edits);
     og_free(w->index);
+    og_free(w->build);
     og_free(w->civ);
     memset(w, 0, sizeof(*w));
 }
@@ -59,6 +62,7 @@ int og_world_add_member(OgWorld *w, const uint8_t key[32], const char *name, uin
     m->inventory[OG_MAT_STONE] = 32;
     m->inventory[OG_MAT_BRICK] = 32;
     og_life_init(&m->life);
+    if (w->build) og_build_reset_member(w->build, i);
     if (w->civ && w->civ->rng) og_civ_ensure_players(w);
     w->revision++;
     return i;
@@ -80,6 +84,7 @@ bool og_world_init(OgWorld *w, const char *name, uint64_t seed, const OgIdentity
     w->default_permissions = OG_PERM_BUILD | OG_PERM_COLLECT | OG_PERM_TRADE;
     w->replication = 3;
     w->quorum = false;
+    og_build_init(w->build, seed);
     og_civ_init(w->civ, seed);
     if (og_world_add_member(w, owner->public_key, owner->name, OG_ROLE_OWNER) < 0) {
         og_world_free(w);
@@ -90,14 +95,18 @@ bool og_world_init(OgWorld *w, const char *name, uint64_t seed, const OgIdentity
 
 bool og_world_copy(OgWorld *dst, const OgWorld *src) {
     if (dst == src) return true;
-    if (!dst->edits || !dst->index || !src->edits || !src->index || !dst->civ || !src->civ) return false;
+    if (!dst->edits || !dst->index || !src->edits || !src->index ||
+        !dst->build || !src->build || !dst->civ || !src->civ) return false;
     OgEdit *edits = dst->edits;
     uint16_t *index = dst->index;
+    OgBuild *build = dst->build;
     OgCiv *civ = dst->civ;
     memcpy(dst, src, sizeof(*dst));
     dst->edits = edits;
     dst->index = index;
+    dst->build = build;
     dst->civ = civ;
+    memcpy(build, src->build, sizeof(OgBuild));
     memcpy(civ, src->civ, sizeof(OgCiv));
     memcpy(edits, src->edits, src->edit_count * sizeof(OgEdit));
     memcpy(index, src->index, OG_EDIT_HASH * sizeof(uint16_t));
@@ -219,10 +228,16 @@ bool og_world_validate(const OgWorld *w) {
         case OG_EDIT_OBJECT:
             if (e->y != 0 || e->value != 0) return false;
             break;
+        case OG_EDIT_BUILD:
+            if (e->y < -512 || e->y > 1024 || e->value >= OG_BLK_COUNT ||
+                (uint16_t)e->height > OG_BLK_META_MAX) return false;
+            break;
         default:
             return false;
         }
     }
+    if (w->build && w->build->initialized && !og_build_validate(w->build, w->member_count))
+        return false;
     if (w->civ && w->civ->rng && !og_civ_validate(w->civ, w->member_count)) return false;
     return true;
 }
@@ -256,11 +271,17 @@ static bool get_bool(OgReader *r) {
 
 #define EXT_CONTENT 1
 #define EXT_CIV 2
+#define EXT_BUILD 3
 #define EXT_REQUIRED 0x8000u
 
+uint16_t og_world_save_format(const OgWorld *w) {
+    if (w->extension_len || w->content_version || (w->civ && w->civ->rng) ||
+        (w->build && !og_build_is_default(w->build))) return OG_SAVE_EXTENDED;
+    return OG_SAVE_VERSION;
+}
+
 bool og_world_encode(const OgWorld *w, OgWriter *o) {
-    bool extended = w->extension_len || w->content_version || (w->civ && w->civ->rng);
-    return og_world_encode_format(w, o, extended ? OG_SAVE_EXTENDED : OG_SAVE_VERSION);
+    return og_world_encode_format(w, o, og_world_save_format(w));
 }
 
 bool og_world_encode_format(const OgWorld *w, OgWriter *o, uint16_t format) {
@@ -331,6 +352,17 @@ bool og_world_encode_format(const OgWorld *w, OgWriter *o, uint16_t format) {
             og_put(o, civ.data, civ.len);
             og_writer_free(&civ);
         }
+        if (w->build && w->build->initialized && !og_build_is_default(w->build)) {
+            OgWriter bw;
+            og_writer_init(&bw, 65535);
+            if (!og_build_encode(w->build, &bw) || bw.len > 65535) o->ok = false;
+            if (o->ok) {
+                og_put_u16(o, EXT_BUILD);
+                og_put_u16(o, (uint16_t)bw.len);
+                og_put(o, bw.data, bw.len);
+            }
+            og_writer_free(&bw);
+        }
         og_put(o, w->extensions, w->extension_len);
     }
     return o->ok;
@@ -338,7 +370,7 @@ bool og_world_encode_format(const OgWorld *w, OgWriter *o, uint16_t format) {
 
 /* Returns 1 ok, 0 malformed, -1 unsupported required extension. */
 static int decode_extensions(OgWorld *t, OgReader *r) {
-    bool content_seen = false, civ_seen = false;
+    bool content_seen = false, civ_seen = false, build_seen = false;
     while (r->ok && r->pos < r->len) {
         size_t start = r->pos;
         uint16_t tag = og_get_u16(r);
@@ -356,6 +388,13 @@ static int decode_extensions(OgWorld *t, OgReader *r) {
             civ_seen = true;
             OgReader sub = og_reader(r->data + r->pos, n);
             if (!og_civ_decode(t->civ, &sub) || !og_reader_done(&sub) || !t->civ->rng) return 0;
+            r->pos += n;
+        } else if (tag == EXT_BUILD) {
+            if (build_seen) return 0;
+            build_seen = true;
+            OgReader sub = og_reader(r->data + r->pos, n);
+            if (n < 16 || !t->build || !og_build_decode(t->build, &sub) || !og_reader_done(&sub))
+                return 0;
             r->pos += n;
         } else if (tag & EXT_REQUIRED) {
             return -1;
@@ -461,6 +500,7 @@ static int decode_world(OgWorld *w, const uint8_t *data, size_t len) {
         int ext = decode_extensions(t, &r);
         if (ext <= 0) { result = ext; goto fail; }
     }
+    if (t->build && !t->build->initialized) og_build_init(t->build, t->seed);
     if (!t->civ->rng) og_civ_init(t->civ, t->seed);
     og_civ_ensure_players(t);
     if (!og_reader_done(&r) || !og_world_validate(t) || !og_world_rebuild_index(t)) goto fail;

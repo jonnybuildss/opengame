@@ -1,4 +1,5 @@
 #include "../src/gameplay/runtime.h"
+#include "../src/gameplay/building_ui.h"
 #include "og/civ.h"
 #include "../src/networking/internal.h"
 
@@ -105,9 +106,26 @@ int main(void) {
     a->ui.in.mouse_pressed[1] = false;
     CHECK(w->edit_count == 0);
 
-    press(a, 'B'); CHECK(a->screen == SCR_CIV);
+    /* Exercise both menus through the shared input dispatcher. */
+    press(a, 'B'); CHECK(a->screen == SCR_PLAY && building_active(a));
     app_render(a, 1);
+    press(a, 'C'); CHECK(a->screen == SCR_BUILDING);
+    app_render(a, 1);
+    press(a, OG_KEY_ESCAPE); CHECK(a->screen == SCR_PLAY && building_active(a));
+    press(a, 'B'); CHECK(!building_active(a));
+    press(a, 'O'); CHECK(a->screen == SCR_CIV && a->civ.page == P_HOME);
+    app_render(a, 1);
+    press(a, 'O'); CHECK(a->screen == SCR_PLAY);
+    press(a, 'J'); CHECK(a->screen == SCR_CIV && a->civ.page == P_WORK);
     press(a, OG_KEY_ESCAPE); CHECK(a->screen == SCR_PLAY);
+    press(a, 'K'); CHECK(a->screen == SCR_CIV && a->civ.page == P_MARKET);
+    press(a, OG_KEY_ESCAPE); CHECK(a->screen == SCR_PLAY);
+    press(a, 'N'); CHECK(a->screen == SCR_CIV && a->civ.page == P_NEWS);
+    press(a, OG_KEY_ESCAPE); CHECK(a->screen == SCR_PLAY);
+    CHECK(cl_bind_key(&a->settings, CL_ACT_CHAT, 'B'));
+    press(a, 'B'); CHECK(a->screen == SCR_CHAT && !building_active(a));
+    press(a, OG_KEY_ESCAPE); CHECK(a->screen == SCR_PLAY);
+    CHECK(cl_bind_key(&a->settings, CL_ACT_CHAT, 'T'));
     press(a, 'V'); CHECK(a->city.first_person);
     press(a, 'V'); CHECK(!a->city.first_person);
     press(a, 'M'); CHECK(a->screen == SCR_MAP);
@@ -316,6 +334,7 @@ int main(void) {
     }
     og_world_free(&loaded);
 
+    building_free(a);
     city_free(a);
     cl_stream_free(&a->stream, NULL);
     cl_renderer_free(&a->renderer);

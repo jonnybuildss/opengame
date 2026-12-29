@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include "building_ui.h"
 #include "og/client_updates.h"
 #include "og/relay.h"
 #include <signal.h>
@@ -296,6 +297,7 @@ void process_input(App *a) {
             a->captured = true;
             in->mouse_dx = in->mouse_dy = 0;
         }
+        if (building_input(a)) return;
         if (key_pressed(a, CL_ACT_PAUSE) || in->pressed[OG_KEY_ESCAPE]) {
             app_screen(a, SCR_PAUSE); return;
         }
@@ -331,6 +333,7 @@ void process_input(App *a) {
         return;
     }
 
+    if (building_input(a)) return;
     if (city_input(a)) return;
     if (in->pressed[OG_KEY_ESCAPE] || key_pressed(a, CL_ACT_PAUSE)) {
         in->pressed[OG_KEY_ESCAPE] = false;

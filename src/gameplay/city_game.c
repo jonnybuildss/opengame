@@ -963,10 +963,12 @@ static void draw_minimap(App *a,int x,int y,int size) {
     centered(u,tx,ty-4,"N",0xffffff,1.25f);
 }
 
-/* Preserve existing custom controls, including those saved before world shortcuts. */
-static bool shortcut_available(const App *a,int key) {
-    for (int i=0;i<CL_ACT_COUNT;i++)
+/* Respect custom bindings but ignore the unused legacy actions hidden in Controls. */
+bool app_shortcut_available(const App *a,int key) {
+    for (int i=0;i<CL_ACT_COUNT;i++) {
+        if (i==CL_ACT_PLACE || i==CL_ACT_PREVIOUS || i==CL_ACT_NEXT || i==CL_ACT_PICK) continue;
         if (a->settings.keys[i]==key) return false;
+    }
     return true;
 }
 
@@ -1060,9 +1062,11 @@ void city_hud(App *a) {
     }
 
     char hint[160];
-    snprintf(hint,sizeof(hint),"%s   V Camera   M Map   Tab Phone%s",
+    snprintf(hint,sizeof(hint),"%s   V Camera   M Map   Tab Phone%s%s%s",
              c->driving?"W Accelerate   S Brake / reverse   A D Steer   F Exit":"WASD Move   E Interact   F Drive",
-             shortcut_available(a,'B')?"   B World":"");
+             app_shortcut_available(a,'O')?"   O World":"",
+             !c->driving && app_shortcut_available(a,'B')?"   B Build":"",
+             !c->driving && app_shortcut_available(a,'C')?"   C Craft":"");
     float hs=1.2f;
     int available=vw-(map+40);
     int tw=ui_text_width(u,hint,hs);
@@ -1474,18 +1478,19 @@ bool city_input(App *a) {
     CityGame *c=&a->city;
     if (a->screen==SCR_PLAY) {
         if (!a->player_ready) return false;
-        if (in->pressed['V']) { c->first_person=!c->first_person; in->pressed['V']=false; return true; }
-        if (in->pressed['M']) { in->pressed['M']=false; app_screen(a,SCR_MAP); return true; }
-        static const struct { int key, page; } shortcuts[]={{'B',P_HOME},{'J',P_WORK},{'K',P_MARKET},{'N',P_NEWS}};
+        if (in->pressed['V'] && app_shortcut_available(a,'V')) { c->first_person=!c->first_person; in->pressed['V']=false; return true; }
+        if (in->pressed['M'] && app_shortcut_available(a,'M')) { in->pressed['M']=false; app_screen(a,SCR_MAP); return true; }
+        static const struct { int key, page; } shortcuts[]={{'O',P_HOME},{'J',P_WORK},{'K',P_MARKET},{'N',P_NEWS}};
         for (size_t i=0;i<OG_ARRAY_LEN(shortcuts);i++) {
             int key=shortcuts[i].key;
-            if (in->pressed[key] && shortcut_available(a,key)) {
+            if (in->pressed[key] && app_shortcut_available(a,key)) {
                 in->pressed[key]=false;
                 civ_open(a,shortcuts[i].page);
                 return true;
             }
         }
-        if (in->pressed[OG_KEY_TAB] || in->pressed['P']) {
+        if ((in->pressed[OG_KEY_TAB] && app_shortcut_available(a,OG_KEY_TAB)) ||
+            (in->pressed['P'] && app_shortcut_available(a,'P'))) {
             in->pressed[OG_KEY_TAB]=in->pressed['P']=false;
             c->phone_tab=0;
             app_screen(a,SCR_PHONE);
@@ -1509,9 +1514,9 @@ bool city_input(App *a) {
     if (a->screen==SCR_MAP && in->pressed['M']) {
         in->pressed['M']=false; app_screen(a,SCR_PLAY); return true;
     }
-    if (a->screen==SCR_CIV && in->pressed['B'] && shortcut_available(a,'B') &&
+    if (a->screen==SCR_CIV && in->pressed['O'] && app_shortcut_available(a,'O') &&
         a->civ.page!=P_BUSINESS && a->civ.page!=P_GUILD) {
-        in->pressed['B']=false; app_screen(a,SCR_PLAY); return true;
+        in->pressed['O']=false; app_screen(a,SCR_PLAY); return true;
     }
     if (a->screen==SCR_PHONE && (in->pressed[OG_KEY_TAB] || in->pressed['P'])) {
         in->pressed[OG_KEY_TAB]=in->pressed['P']=false;

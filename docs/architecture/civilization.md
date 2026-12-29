@@ -16,4 +16,4 @@ Players send `OG_ACT_CIV` actions whose `material` field is a `CivOp`. The coord
 
 ## Interface
 
-Press B in game to open the world menu in `src/gameplay/civ_ui.c`.
+Press **O** in game to open the world overview in `src/gameplay/civ_ui.c`. **J** opens jobs, **K** markets and **N** news. Custom bindings take priority.

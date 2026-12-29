@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "og/building.h"
 #include "og/city.h"
 #include "og/civ.h"
 
@@ -130,17 +131,6 @@ static uint8_t terrain_material(const OgWorld *w, int32_t x, int32_t z, int heig
     if (height <= 0) return OG_MAT_SAND;
     if (height >= 21) return OG_MAT_STONE;
     return OG_MAT_SOIL;
-}
-
-static bool object_reward(uint8_t type, uint8_t *material, uint32_t *amount) {
-    switch (type) {
-    case OG_OBJ_TREE: *material = OG_MAT_WOOD; *amount = 4; return true;
-    case OG_OBJ_ROCK: *material = OG_MAT_STONE; *amount = 3; return true;
-    case OG_OBJ_GRASS: *material = OG_MAT_LEAVES; *amount = 1; return true;
-    case OG_OBJ_FLOWER: *material = OG_MAT_FLOWER; *amount = 1; return true;
-    case OG_OBJ_FURNITURE: *material = OG_MAT_WOOD; *amount = 1; return true;
-    default: return false;
-    }
 }
 
 #define FAIL(msg) do { *reason = (msg); return false; } while (0)
@@ -373,8 +363,11 @@ bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reas
     if (actor < 0 || actor >= w->member_count) FAIL("Unknown player");
     OgMember *m = &w->members[actor];
     if (m->banned || m->role == OG_ROLE_NONE) FAIL("Player has no access");
-    if (a->type < OG_ACT_PLACE || a->type > OG_ACT_CIV) FAIL("Unknown action");
+    if (a->type < OG_ACT_PLACE || a->type > OG_ACT_BLUEPRINT_DELETE) FAIL("Unknown action");
     if (!og_text_valid(a->text, sizeof(a->text), true)) FAIL("Invalid text");
+    if (a->type >= OG_ACT_BUILD_PLACE && a->type <= OG_ACT_BLUEPRINT_DELETE)
+        return og_build_validate_action(w, actor, a, reason);
+    if (a->type >= OG_ACT_ENTER_CAR && a->type <= OG_ACT_RETURN_HOME) return validate_life(s, actor, a, reason);
     if (a->type == OG_ACT_CIV) {
         if (m->role < OG_ROLE_MEMBER) FAIL("Visitors cannot take part in the economy");
         if (a->material < CIV_OP_JOIN || a->material >= CIV_OP_COUNT) FAIL("Unknown action");
@@ -390,7 +383,6 @@ bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reas
         og_world_delete(trial);
         return ok;
     }
-    if (a->type >= OG_ACT_ENTER_CAR) return validate_life(s, actor, a, reason);
 
     int target = og_world_member(w, a->target);
     OgMember *t = target >= 0 ? &w->members[target] : NULL;
@@ -404,6 +396,8 @@ bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reas
         const OgEdit *e = og_world_edit(w, OG_EDIT_BLOCK, a->x, a->y, a->z);
         if (e && e->value != OG_MAT_AIR) FAIL("Block position is occupied");
         if (!e && w->edit_count >= OG_MAX_EDITS) FAIL("World modification limit reached");
+        if (og_build_claimed_by_other(w, actor, a->x, a->y, a->z) && m->role < OG_ROLE_ADMIN)
+            FAIL("This area is protected");
         if (!m->inventory[a->material]) FAIL("Not enough material");
         double ground = og_world_height(w, a->x + .5, a->z + .5);
         if (a->y + 1 <= ground) FAIL("Block is below the terrain");
@@ -422,9 +416,18 @@ bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reas
         if (!permission(w, actor, OG_PERM_BUILD)) FAIL("Building is not permitted");
         if (!og_coord_valid(a->x, a->z) || a->y < -512 || a->y > 1024) FAIL("Invalid block coordinates");
         if (!in_reach(m, a->x + .5, a->y + .5, a->z + .5)) FAIL("Block is out of reach");
+        const OgEdit *be = og_world_edit(w, OG_EDIT_BUILD, a->x, a->y, a->z);
+        if (be && be->value != OG_BLK_AIR) {
+            if (be->value >= OG_BLK_COUNT) FAIL("Invalid building block");
+            if (!og_build_can_modify(w, actor, a->x, a->y, a->z))
+                FAIL("Block belongs to another player");
+            return true;
+        }
         const OgEdit *e = og_world_edit(w, OG_EDIT_BLOCK, a->x, a->y, a->z);
         if (!e || e->value == OG_MAT_AIR) FAIL("There is no block to remove");
         if (e->owner != actor && m->role < OG_ROLE_ADMIN) FAIL("Block belongs to another player");
+        if (og_build_claimed_by_other(w, actor, a->x, a->y, a->z) && m->role < OG_ROLE_ADMIN)
+            FAIL("This area is protected");
         if (!can_add(&w->members[e->owner], e->value, 1)) FAIL("Inventory is full");
         return true;
     }
@@ -446,9 +449,13 @@ bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reas
         if (!og_coord_valid(a->x, a->z) || !og_find_object(w, a->x, a->z, &o))
             FAIL("Object is not available");
         if (!in_reach(m, o.x + .5, o.y + .5, o.z + .5)) FAIL("Object is out of reach");
-        uint8_t mat; uint32_t amount;
-        if (!object_reward(o.type, &mat, &amount)) FAIL("This object cannot be collected");
+        uint8_t mat, extra = 0; uint32_t amount, extra_amount = 0;
+        if (!og_build_gather_reward(w, actor, o.type, &mat, &amount, &extra, &extra_amount))
+            FAIL("This object cannot be collected");
         if (!can_add(m, mat, amount)) FAIL("Inventory is full");
+        if (extra && extra_amount &&
+            w->build && w->build->members[actor].items[extra] > 1000000u - extra_amount)
+            FAIL("Inventory is full");
         if (w->edit_count >= OG_MAX_EDITS) FAIL("World modification limit reached");
         return true;
     }
@@ -647,6 +654,12 @@ bool game_execute(OgSession *s, int actor, const OgAction *a) {
         if (ok) m->inventory[a->material]--;
         break;
     case OG_ACT_REMOVE: {
+        const OgEdit *be = og_world_edit(w, OG_EDIT_BUILD, a->x, a->y, a->z);
+        if (be && be->value != OG_BLK_AIR) {
+            const char *why = "";
+            ok = og_build_remove_block(w, actor, a->x, a->y, a->z, &why);
+            break;
+        }
         e = *og_world_edit(w, OG_EDIT_BLOCK, a->x, a->y, a->z);
         uint8_t material = e.value;
         e.value = OG_MAT_AIR;
@@ -665,13 +678,17 @@ bool game_execute(OgSession *s, int actor, const OgAction *a) {
     }
     case OG_ACT_COLLECT: {
         OgObject o;
-        uint8_t mat = 0; uint32_t amount = 0;
-        ok = og_find_object(w, a->x, a->z, &o) && object_reward(o.type, &mat, &amount);
+        uint8_t mat = 0, extra = 0; uint32_t amount = 0, extra_amount = 0;
+        ok = og_find_object(w, a->x, a->z, &o) &&
+             og_build_gather_reward(w, actor, o.type, &mat, &amount, &extra, &extra_amount);
         if (ok) {
             e.x = a->x; e.z = a->z; e.kind = OG_EDIT_OBJECT; e.owner = (uint8_t)actor;
             ok = og_world_set_edit(w, &e);
         }
-        if (ok) m->inventory[mat] += amount;
+        if (ok) {
+            m->inventory[mat] += amount;
+            if (extra && extra_amount && !og_build_add_item(w, actor, extra, extra_amount)) ok = false;
+        }
         break;
     }
     case OG_ACT_TRANSFER:
@@ -724,6 +741,23 @@ bool game_execute(OgSession *s, int actor, const OgAction *a) {
         break;
     case OG_ACT_REVOKE_INVITES:
         for (int i = 0; i < w->invite_count; i++) w->invites[i].revoked = true;
+        break;
+    case OG_ACT_BUILD_PLACE:
+    case OG_ACT_BUILD_USE:
+    case OG_ACT_BUILD_CRAFT:
+    case OG_ACT_BUILD_MODE:
+    case OG_ACT_BUILD_CLAIM:
+    case OG_ACT_BUILD_UNCLAIM:
+    case OG_ACT_BUILD_DEPOSIT:
+    case OG_ACT_BUILD_WITHDRAW:
+    case OG_ACT_BLUEPRINT_PLACE:
+    case OG_ACT_BLUEPRINT_SAVE:
+    case OG_ACT_BLUEPRINT_DELETE:
+        ok = og_build_execute_action(w, actor, a);
+        if (ok && a->type == OG_ACT_BUILD_USE) {
+            PlayerRuntime *pr = &s->players[actor];
+            pr->from = pr->to = (OgVec3){m->x, m->y, m->z};
+        }
         break;
     default:
         ok = a->type >= OG_ACT_ENTER_CAR && a->type <= OG_ACT_RETURN_HOME;
