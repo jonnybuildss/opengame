@@ -1,4 +1,6 @@
 #include "../src/gameplay/app.h"
+#include "../src/gameplay/building_ui.h"
+#include "../include/og/building.h"
 
 static int failures, checks;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -383,6 +385,33 @@ static void test_game(void) {
     CHECK(placed);
     CHECK(member->inventory[OG_MAT_WOOD] + 1 == wood);
 
+    /* Build mode input: toggle on, open the building menu, close, toggle off. */
+    building_reset(a);
+    a->ui.in.pressed['B'] = true;
+    CHECK(building_input(a));
+    CHECK(a->building != NULL);
+    building_tick(a, 1.0 / 60);
+    a->ui.in.pressed['C'] = true;
+    CHECK(building_input(a));
+    CHECK(a->screen == SCR_BUILDING);
+    a->ui.in.pressed[OG_KEY_ESCAPE] = true;
+    CHECK(building_input(a));
+    CHECK(a->screen == SCR_PLAY);
+    /* Creative build mode allows flying up with jump held. */
+    int builder = og_world_member(w, a->identity.public_key);
+    CHECK(builder >= 0);
+    if (builder >= 0) {
+        w->build->members[builder].mode = OG_BUILD_MODE_CREATIVE;
+        double before_y = a->body.position.y;
+        a->ui.in.down[a->settings.keys[CL_ACT_JUMP]] = true;
+        for (int i = 0; i < 20; i++) app_tick(a, 1.0 / 60);
+        a->ui.in.down[a->settings.keys[CL_ACT_JUMP]] = false;
+        CHECK(a->body.position.y > before_y + .5);
+        w->build->members[builder].mode = OG_BUILD_MODE_SURVIVAL;
+    }
+    a->ui.in.pressed['B'] = true;
+    CHECK(building_input(a));
+
     uint64_t revision = w->revision;
     cl_stream_update(&a->stream, a->session, &a->assets, a->body.position, 2, 100, true);
     CHECK(a->stream.revision == revision);
@@ -417,6 +446,7 @@ static void test_game(void) {
 
 done:
     if (a->session) app_close_world(a);
+    building_free(a);
     cl_stream_free(&a->stream, a->session);
     cl_assets_free(&a->assets);
     og_free(a);

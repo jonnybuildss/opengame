@@ -27,13 +27,58 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOG_BUILD_TESTS=ON -DOG_WERROR=ON
       - name: Build
         run: cmake --build build --config Release --parallel
+      - name: Allow virtual controllers
+        # The test creates controllers in the kernel and reads them like a player's.
+        if: runner.os == 'Linux'
+        run: |
+          sudo modprobe uinput || echo "::warning::This kernel cannot create virtual controllers"
+          sudo chmod 0666 /dev/uinput || true
+          echo 'SUBSYSTEM=="input", ATTRS{name}=="OpenGame test controller", MODE="0666"' | sudo tee /etc/udev/rules.d/99-opengame-test.rules
+          sudo udevadm control --reload
+      - name: Install OpenGL without a graphics card
+        # Mesa runs the programs for graphics cards on the processor.
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -q -y libgl1 libglx-mesa0 libgl1-mesa-dri
       - name: Test
         # Linux runners have no display. Give the window tests a virtual one.
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ctest --test-dir build -C Release --output-on-failure
+        env:
+          OG_TEST_PICTURES: ${{ github.workspace }}/pictures
+        run: |
+          mkdir pictures
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ctest --test-dir build -C Release --output-on-failure
       - name: Show skipped checks
         if: always()
         shell: bash
         run: grep -h skipping build/Testing/Temporary/LastTest.log || echo "None"
+      - name: Test the pictures on Windows
+        # The tests above found no OpenGL 3.3 there and used the processor. Mesa is registered like a
+        # graphics card's driver and translates OpenGL into Direct3D, as on computers with ARM processors.
+        if: runner.os == 'Windows'
+        env:
+          GALLIUM_DRIVER: d3d12
+          MESA: https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z
+          MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+          OG_TEST_PICTURES: ${{ github.workspace }}/pictures
+        run: |
+          Invoke-WebRequest $env:MESA -OutFile mesa.7z -MaximumRetryCount 5 -RetryIntervalSec 5
+          if ((Get-FileHash mesa.7z -Algorithm SHA256).Hash -ne $env:MESA_SHA256) { throw "This is not the expected Mesa" }
+          7z x mesa.7z -omesa x64/libgallium_wgl.dll x64/dxil.dll
+          Copy-Item mesa/x64/libgallium_wgl.dll $env:windir/System32/mesadrv.dll
+          Copy-Item mesa/x64/dxil.dll $env:windir/System32
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\MSOGL"
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key DLL mesadrv.dll
+          foreach ($name in "DriverVersion", "Flags") { Set-ItemProperty $key $name 1 -Type DWord }
+          Set-ItemProperty $key Version 2 -Type DWord
+          ctest --test-dir build -C Release --verbose -R "test_graphics|planted_libraries"
+      - name: Keep the pictures of the graphics test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures-${{ matrix.os }}
+          path: pictures/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Package desktop game
         run: cmake --build build --config Release --target package-game
       - name: Upload Windows game

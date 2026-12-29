@@ -27,6 +27,9 @@ void og_persistence_set_limit(OgPersistence *p, uint64_t disk_limit);
 
 bool og_world_export(const OgWorld *world, const char *path);
 bool og_world_import(OgWorld *out, const char *path); /* out allocated */
+/* Keep another version of the world next to the save, in a file that
+ * og_world_import reads. Old copies are removed as needed. */
+bool og_persistence_set_aside(OgPersistence *p, const OgWorld *world);
 /* Remove only files belonging to this world's persistence store. */
 bool og_persistence_delete(const char *directory);
 

@@ -18,8 +18,8 @@ void sample_diagnostics(App *a);
 bool read_passphrase(char *out, size_t cap);
 int run_relay(App *a);
 bool resize_renderer(App *a);
+void lower_quality(App *a);
 bool active_release(App *a, OgUpdateRelease *release);
-void app_reload(App *a, bool force);
 
 typedef enum {
     LAUNCH_CONTINUE, /* run the version that is already here */

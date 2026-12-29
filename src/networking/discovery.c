@@ -35,6 +35,7 @@ static bool announce_message(OgSession *s, OgWriter *w) {
     og_put(w, s->world->id, 16);
     og_put_str(w, s->world->name);
     og_put_u16(w, og_udp_port(s->socket));
+    if (players > OG_MAX_MEMBERS) players = OG_MAX_MEMBERS;
     og_put_u8(w, (uint8_t)players);
     og_put_u8(w, OG_ACCESS_PUBLIC);
     if (s->release.protocol_max >= OG_PROTOCOL_NETWORK) {
@@ -157,7 +158,7 @@ void og_discovery_poll(OgDiscovery *d) {
 size_t og_discovery_list(OgDiscovery *d, OgDiscovered *out, size_t cap) {
     if (!d || !out) return 0;
     size_t n = OG_MIN(cap, d->count);
-    memcpy(out, d->entries, n * sizeof(*out));
+    if (n) memcpy(out, d->entries, n * sizeof(*out));
     return n;
 }
 

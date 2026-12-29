@@ -104,7 +104,7 @@ static void send_packet(unsigned home, bool street, OgAddr from, OgAddr to, cons
     uint16_t dice;
     og_random(&dice, sizeof(dice));
     unsigned homes_involved = 1u << home | 1u << (from.ip - FIRST_HOME) % HOMES;
-    if (!street || (dice % 100 >= lost && (now >= broken.until || !(broken.homes & homes_involved))))
+    if (!street || (dice % 100u >= lost && (now >= broken.until || !(broken.homes & homes_involved))))
         add_packet(&flying, &p);
 }
 

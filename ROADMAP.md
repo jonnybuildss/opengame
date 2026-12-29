@@ -24,7 +24,7 @@ See [docs/architecture/README.md](docs/architecture/README.md) for the current i
 
 ## Future rendering work
 
-The initial renderer is a single software backend. Future work may add a GPU backend behind the rendering boundary, occlusion culling, GPU instancing, shader caching, and scalable shadows. Add another backend only when measurements justify it.
+The game draws with OpenGL 3.3 or, without a usable graphics card, with the processor. Future work may add occlusion culling, single trees in the distant landscape, and shader caching. Add another backend only when measurements justify it.
 
 ## Future optional payments
 

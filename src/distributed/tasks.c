@@ -349,6 +349,18 @@ static void send_worker_result(OgSession *s, WorkerJob *j) {
     og_writer_free(&w);
 }
 
+/* Moves a finished job out of its place, so that the workers can use it again. */
+static bool take_finished(Workers *ws, WorkerJob *j, WorkerJob *out) {
+    og_mutex_lock(ws->mutex);
+    bool finished = j->id && j->done;
+    if (finished) {
+        *out = *j;
+        memset(j, 0, sizeof(*j));
+    }
+    og_mutex_unlock(ws->mutex);
+    return finished;
+}
+
 void tasks_update(OgSession *s) {
     Workers *ws = &s->workers;
     double now = og_time();
@@ -356,16 +368,7 @@ void tasks_update(OgSession *s) {
     if (ws->mutex) {
         for (int i = 0; i < WORKER_JOBS; i++) {
             WorkerJob done;
-            bool have = false;
-            og_mutex_lock(ws->mutex);
-            WorkerJob *j = &ws->jobs[i];
-            if (j->id && j->done) {
-                done = *j;
-                memset(j, 0, sizeof(*j));
-                have = true;
-            }
-            og_mutex_unlock(ws->mutex);
-            if (!have || done.cancelled) continue;
+            if (!take_finished(ws, &ws->jobs[i], &done) || done.cancelled) continue;
 
             if (done.requester) {
                 if (s->contribution.contribute_compute) send_worker_result(s, &done);

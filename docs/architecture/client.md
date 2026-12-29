@@ -51,8 +51,9 @@ the most recently played world.
 | Look | Mouse |
 | Jump / car handbrake | Space |
 | Sprint | Shift |
-| Talk, shop, deliver, rest | E |
+| Talk, shop, deliver, rest / car horn | E |
 | Enter / exit car | F |
+| Previous / next radio station, in a car | Q / R |
 | Switch third-person / first-person camera | V |
 | City map | M |
 | Phone | Tab or P |
@@ -63,8 +64,52 @@ the most recently played world.
 | Fullscreen | F11 |
 | Pause | Escape |
 
-Movement, interaction, vehicle, chat and other main controls can be changed in
-Settings > Controls. Menus support mouse, arrow keys, Tab, Enter and Escape.
+Movement, interaction, vehicle, radio, chat and other main controls can be changed
+in Settings > Controls. Menus support mouse, arrow keys, Tab, Enter and Escape.
+
+Settings > Audio and interface has separate volumes for effects, music and ambient
+sound. The radio, music and sounds are described in [sound](sound.md).
+
+### Controllers
+
+Controllers can be connected at any time and need no setup. These are the names on
+an Xbox controller. PlayStation and Nintendo controllers use the buttons in the
+same places, and the game shows the names that are printed on them.
+
+| Action | Controller |
+| --- | --- |
+| Walk / steer | Left stick |
+| Accelerate / brake and reverse | Right trigger / left trigger |
+| Look | Right stick |
+| Jump / car handbrake | A |
+| Sprint | Press the left stick |
+| Talk, shop, deliver, rest / car horn | X |
+| Enter / exit car | Y |
+| Previous / next radio station, in a car | D-pad left / D-pad right |
+| Start / stop building | Right shoulder button |
+| Choose blocks, craft | Left shoulder button |
+| Place or use / break or collect | Right trigger / left trigger |
+| Previous / next block, while building | D-pad left / D-pad right |
+| Rotate / undo / pick block, while building | B / X / Y |
+| Fly up / down, while building in creative mode | A / press the left stick |
+| Switch camera | Press the right stick |
+| City map / pause | View / Menu |
+| Phone / chat | D-pad up / D-pad down |
+
+`app_controller` in `src/gameplay/pad.c` reads the controller once per frame, before
+the game looks at its input. `cl_pad_update` in `src/input/controller.c` then
+presses the keys from the settings and fills in the sticks and triggers as numbers.
+Menus, text fields and new features that use these keys therefore work without code
+of their own.
+
+- A button that is down while the screen changes is ignored until it is released.
+- In a text field, A opens a keyboard on the screen. On the map, the left stick
+  moves a pointer.
+- Hints show the buttons while the controller is in use, and the keys as soon as
+  the keyboard or mouse is used again.
+- If the controller in use is disconnected during play, the game pauses.
+- Settings has the speed of looking and vibration. Inverted look applies to both
+  the mouse and the controller.
 
 ## City life
 
@@ -85,15 +130,63 @@ the full map to set a waypoint. A full day and night cycle lasts 48 minutes.
 Up to 32 pedestrians and 16 traffic cars are simulated near each client. These
 ambient characters are local to each client; player characters and player-driven
 cars are replicated.
-## Rendering and streaming
 
-The software renderer uses camera-relative coordinates, so large world
-coordinates retain floating-point precision. It clips triangles against the
-near, far and side planes, tests depth using reciprocal camera depth, and culls
-back faces and chunks outside the view frustum. Distance fog, directional
-lighting, generated textures and translucent water are applied in software.
-The 3D image is scaled to the presentation framebuffer before the UI is drawn
-at full presentation resolution.
+## Rendering
+
+The functions `cl_renderer_*` in `include/og/client.h` draw with OpenGL 3.3 or with
+the processor. `cl_renderer_attach_window` chooses OpenGL; if it fails, everything
+continues with the processor. **Use the graphics card** in the settings changes
+between them while the game runs. If the graphics card fails later, the game changes
+to the processor by itself.
+
+In both cases the processor draws the interface into `pixels`, at the full resolution
+of the window. All positions are relative to the camera, so they stay exact far away
+from the center of the world.
+
+### With OpenGL
+
+`gl_render.c` collects what the game draws in a frame and then goes through these steps:
+
+1. **The view from above.** It shows what lies under a roof: no rain falls there, and it
+   is darker. It is only drawn again when chunks were loaded or the player has moved on.
+2. **Shadows** of the sun or the moon, in up to three pictures from fine to coarse, and
+   of the nearest street lamps.
+3. **The mirrored world** that water reflects, only while water can be seen.
+4. **The world** from near to far, then the distant landscape and the sky.
+5. **Water, previews** of what would be built, rain or snow, and lightning.
+6. **The finish:** darker corners, the glow of bright places, sunbeams, colors, and
+   smooth edges.
+7. **The interface** on top.
+
+| File | Contents |
+| --- | --- |
+| `gl_render.c` | The order above, quality, weather, and time of day |
+| `gl_shaders.c` | The programs that run on the graphics card |
+| `gl_mesh.c` | Meshes in the memory of the graphics card, and the lamps in them |
+| `gl_textures.c` | All surfaces, computed by several threads when the renderer starts |
+| `gl_landscape.c` | Hills, sea, and cities beyond the loaded chunks |
+| `gl_loader.c`, `gl_procs.h` | The functions of OpenGL, taken from the system |
+
+The table `qualities` lists what **Graphics quality** changes. With **Dynamic
+resolution**, the 3D picture becomes smaller when the graphics card needs more time than
+60 frames per second allow. If it is far too slow even then, the game lowers the quality
+once and says so. OpenGL that runs on the processor is not used, because the game's own
+renderer is faster there.
+
+To look at a scene without playing or touching your worlds, use for example:
+
+```text
+opengame --data-dir pictures --create Test --seed 7 --preview street --weather rain --screenshot street.ppm
+```
+
+### With the processor
+
+The software renderer clips triangles against the near, far and side planes, tests
+depth using reciprocal camera depth, and culls back faces and chunks outside the view
+frustum. It applies distance fog, directional lighting, generated textures and
+translucent water. The 3D image is scaled to the window before the interface is drawn.
+
+## Streaming
 
 Chunks are requested nearest first through `og_session_terrain`. Nearby chunks
 fall back to local deterministic generation after 150 ms; other chunks fall back
@@ -158,7 +251,8 @@ Asset files:
 - `materials.ogmat`
 - `canopy.ogmesh`, `grass.ogmesh`, `flower.ogmesh`, `vehicle.ogmesh`
 - `step.ogsnd`, `jump.ogsnd`, `land.ogsnd`, `place.ogsnd`, `collect.ogsnd`,
-  `dig.ogsnd`, `click.ogsnd`, `ambient.ogsnd`, `error.ogsnd`
+  `dig.ogsnd`, `click.ogsnd`, `ambient.ogsnd`, `error.ogsnd`, `crash.ogsnd`,
+  `door.ogsnd`
 
 An invalid override is rejected and the previous asset remains active. Only
 data is hot-reloaded; executable updates require a restart.
@@ -272,13 +366,14 @@ accounted across saved worlds, replicas, backups and asset cache when opening a
 world. Contribution settings are passed to the session, and computing, storage,
 relaying and peer updates are disabled by default.
 
-Diagnostics report GPU timing and VRAM as unavailable because rendering is
-performed in software.
+Diagnostics show the time that the graphics card needs for a frame, and in detail its
+name and the size of the 3D picture. OpenGL does not tell how much video memory is used.
 
 ## Limitations
 
-- The renderer is single-threaded and has no occlusion culling or terrain
+- The software renderer is single-threaded and has no occlusion culling or terrain
   level-of-detail system.
+- Beyond the loaded chunks, forests are a pattern on the ground, not single trees.
 - Vegetation and other decorative geometry may differ from collision geometry.
 - The built-in bitmap font folds accented Latin characters to base letters;
   other scripts are displayed as question marks.

@@ -14,12 +14,16 @@
 #define OG_VERSION "0.2.0"
 #endif
 /* Protocol 2 is the legacy city protocol. Protocol 3 adds network identity and
- * release verification. Protocol 4 adds coordinated upgrades and policy gossip. */
+ * release verification. Protocol 4 adds coordinated upgrades and policy gossip.
+ * Protocol 5 adds civilization state. Protocol 6 adds hand building, crafting
+ * and blueprint actions. */
 #define OG_PROTOCOL_LEGACY 2
 #define OG_PROTOCOL_NETWORK 3
 #define OG_PROTOCOL_UPGRADE 4
+#define OG_PROTOCOL_CIV 5
+#define OG_PROTOCOL_BUILDING 6
 #define OG_PROTOCOL_MIN OG_PROTOCOL_LEGACY
-#define OG_PROTOCOL_MAX OG_PROTOCOL_UPGRADE
+#define OG_PROTOCOL_MAX OG_PROTOCOL_BUILDING
 #define OG_CONTENT_MIN 2
 #define OG_CONTENT_VERSION 2
 /* Default save format written to disk. Newer extensible formats can be read. */
@@ -37,6 +41,7 @@
 #endif
 
 #define OG_ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+/* These use their arguments more than once, so an argument must not change anything. */
 #define OG_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define OG_MAX(a, b) ((a) > (b) ? (a) : (b))
 #define OG_CLAMP(a, lo, hi) OG_MIN(OG_MAX((a), (lo)), (hi))

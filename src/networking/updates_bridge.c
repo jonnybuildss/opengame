@@ -194,16 +194,27 @@ void updates_receive(OgSession *s, Conn *c, uint8_t type, OgReader *reader) {
             s->stats.packets_rejected++;
             return;
         }
-        uint8_t *data = (uint8_t *)og_alloc(OG_UPDATE_CHUNK);
+        OgSessionUpdateServe serve = NULL;
+        void *user = NULL;
+        if (u && s->contribution.peer_updates) {
+            og_mutex_lock(u->mutex);
+            serve = u->serve;
+            user = u->user;
+            og_mutex_unlock(u->mutex);
+        }
+        uint8_t *data = NULL;
         size_t len = 0;
         bool ok = false;
-        if (data && u && s->contribution.peer_updates && u->serve) {
-            ok = u->serve(u->user, hash, data, OG_UPDATE_CHUNK, &len);
-            if (ok && len == length) {
-                uint8_t actual[32];
-                og_hash(actual, data, len);
-                ok = og_equal(actual, hash, 32);
-            } else ok = false;
+        if (serve) {
+            data = (uint8_t *)og_alloc(OG_UPDATE_CHUNK);
+            if (data) {
+                ok = serve(user, hash, data, OG_UPDATE_CHUNK, &len);
+                if (ok && len == length) {
+                    uint8_t actual[32];
+                    og_hash(actual, data, len);
+                    ok = og_equal(actual, hash, 32);
+                } else ok = false;
+            }
         }
         OgWriter w;
         msg_init(&w, M_UPDATE_RESPONSE);

@@ -68,9 +68,12 @@ bool up_copy_file(const char *from, const char *to, const OgReleaseFile *f);
 bool up_release_path(char *out, const char *root, const char *id, const char *file);
 bool up_verify_directory(const char *dir, const OgReleaseManifest *m);
 
-/* Returns 1 if loaded, 0 if absent, -1 if invalid. */
+/* Returns 1 if loaded, 0 if absent or damaged, -1 if it cannot be read now. */
 int up_state_read(const char *root, UpState *s);
 bool up_state_write(const char *root, const UpState *s);
+/* Whether all program files are there. Virus scanners and cleaning tools remove
+ * some. Their content was verified when they were installed. */
+bool up_program_present(const char *root, const UpRelease *r);
 bool up_load_installed(const char *root, const char *id, const uint8_t hash[32],
                        const uint8_t key[32], UpRelease *out);
 bool up_prepare_root(const char *root);

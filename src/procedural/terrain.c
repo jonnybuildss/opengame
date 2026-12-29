@@ -1,4 +1,5 @@
 #include "og/world.h"
+#include "og/building.h"
 #include "og/city.h"
 
 static uint64_t cell_hash(uint64_t seed, int32_t x, int32_t z, uint64_t salt) {
@@ -24,14 +25,41 @@ static int noise(uint64_t seed, int32_t x, int32_t z, int32_t scale, uint64_t sa
     return ab + (cd - ab) * tz / 1024;
 }
 
+/* 0 temperate, 1 snow, 2 desert, 3 forest, 4 lakes, 5 highlands. */
+static int biome(double x, double z) {
+    static const uint8_t b[OG_COUNTRIES] = {0, 1, 4, 2, 3, 0, 4, 5, 2};
+    return b[og_country_at(x, z)];
+}
+
 int og_base_height(uint64_t seed, int32_t x, int32_t z) {
-    int64_t ax = x < 0 ? -(int64_t)x : x;
-    int64_t az = z < 0 ? -(int64_t)z : z;
+    int64_t ax = llabs((int64_t)x - (int64_t)og_city_center_axis(x));
+    int64_t az = llabs((int64_t)z - (int64_t)og_city_center_axis(z));
     int64_t d = OG_MAX(ax, az);
     int edge = OG_CITY_EDGE + 14;
     if (d <= edge) return OG_CITY_GROUND;
     int n = noise(seed, x, z, 128, 1) * 5 + noise(seed, x, z, 48, 2) * 2;
     int h = 4 + n * 18 / (7 * 1023);
+    int bio = biome(x, z);
+    /* Fade regional relief in from the country border. */
+    int64_t inner = OG_MAX((int64_t)0, (int64_t)(OG_COUNTRY_SIZE / 2) - d);
+    int fade = (int)OG_MIN(inner, (int64_t)200);
+    if (bio == 5) h += noise(seed, x, z, 256, 11) * 30 / 1023 * fade / 200;
+    if (bio == 1) h += noise(seed, x, z, 256, 12) * 20 / 1023 * fade / 200;
+    if (bio == 4) h -= noise(seed, x, z, 192, 13) * 14 / 1023 * fade / 200;
+    if (bio == 2) h = 4 + (h - 4) * (200 - fade / 2) / 200;
+    /* Distant wilderness rises into hills and mountains. */
+    int64_t far = OG_MAX(llabs((int64_t)x), llabs((int64_t)z)) - (OG_COUNTRY_SIZE * 3 / 2);
+    if (far > 0) {
+        int ridge = noise(seed, x, z, 512, 7);
+        int lift = (int)OG_MIN(far, (int64_t)1500) * ridge / (1500 * 8);
+        h += lift;
+    }
+    OgSite site;
+    if (og_site_near(x, z, 32, &site)) {
+        double sd = OG_MAX(fabs(x - site.x), fabs(z - site.z)) - site.half;
+        if (sd <= 0) return OG_CITY_GROUND;
+        h = OG_CITY_GROUND + (int)((h - OG_CITY_GROUND) * sd / 32);
+    }
     /* Gentle countryside, with level ground along the two outgoing avenues. */
     int64_t road = OG_MIN(ax, az);
     if (road < 24) {
@@ -41,6 +69,24 @@ int og_base_height(uint64_t seed, int32_t x, int32_t z) {
     if (d < edge + 64)
         h = OG_CITY_GROUND + (int)((h - OG_CITY_GROUND) * (d - edge) / 64);
     return h;
+}
+
+uint8_t og_base_material(uint64_t seed, double x, double z, int height) {
+    if (og_city_contains(x, z)) {
+        double rx = fabs(og_city_road_offset(x)), rz = fabs(og_city_road_offset(z));
+        if (rx < OG_ROAD_HALF || rz < OG_ROAD_HALF) return OG_MAT_ROAD;
+        if (rx < OG_SIDEWALK_OUTER || rz < OG_SIDEWALK_OUTER) return OG_MAT_STONE;
+        return og_city_park(seed, og_floor_div((int32_t)floor(x), OG_CITY_BLOCK),
+                            og_floor_div((int32_t)floor(z), OG_CITY_BLOCK)) ? OG_MAT_GRASS : OG_MAT_STONE;
+    }
+    if (og_city_country_road(x, z)) return OG_MAT_ROAD;
+    if (height > 70) return OG_MAT_SNOW;
+    if (height > 40) return OG_MAT_STONE;
+    switch (biome(x, z)) {
+    case 1: return OG_MAT_SNOW;
+    case 2: return OG_MAT_SAND;
+    default: return height < 2 ? OG_MAT_SAND : OG_MAT_GRASS;
+    }
 }
 
 static void add_object(OgTerrain *t, int32_t x, int32_t z, uint8_t type, uint8_t variant) {
@@ -62,16 +108,8 @@ void og_generate_terrain(OgTerrain *t, uint64_t seed, int32_t cx, int32_t cz) {
 
     for (int z = 0; z < OG_CHUNK_SIZE; z++) {
         for (int x = 0; x < OG_CHUNK_SIZE; x++) {
-            int32_t wx = bx + x, wz = bz + z;
-            uint8_t m = OG_MAT_GRASS;
-            double px = wx + .5, pz = wz + .5;
-            if (og_city_contains(px, pz)) {
-                double rx = fabs(og_city_road_offset(px)), rz = fabs(og_city_road_offset(pz));
-                if (rx < OG_ROAD_HALF || rz < OG_ROAD_HALF) m = OG_MAT_ROAD;
-                else if (rx < OG_SIDEWALK_OUTER || rz < OG_SIDEWALK_OUTER) m = OG_MAT_STONE;
-                else if (!og_city_park(seed, og_floor_div(wx, 80), og_floor_div(wz, 80))) m = OG_MAT_STONE;
-            } else if (og_city_country_road(px, pz)) m = OG_MAT_ROAD;
-            t->materials[z * OG_CHUNK_SIZE + x] = m;
+            t->materials[z * OG_CHUNK_SIZE + x] =
+                og_base_material(seed, bx + x + .5, bz + z + .5, t->heights[z * (OG_CHUNK_SIZE + 1) + x]);
         }
     }
 
@@ -81,11 +119,26 @@ void og_generate_terrain(OgTerrain *t, uint64_t seed, int32_t cx, int32_t cz) {
             int32_t x = bx + gx * 4 + (int32_t)(h % 4);
             int32_t z = bz + gz * 4 + (int32_t)((h >> 4) % 4);
             double px = x + .5, pz = z + .5;
-            if (fabs(px) < OG_CITY_EDGE + 17 && fabs(pz) < OG_CITY_EDGE + 17) continue;
-            if (fabs(px) < 6 || fabs(pz) < 6) continue;
+            double lx = fabs(px - og_city_center_axis(px)), lz = fabs(pz - og_city_center_axis(pz));
+            if (lx < OG_CITY_EDGE + 17 && lz < OG_CITY_EDGE + 17) continue;
+            if (lx < 6 || lz < 6) continue;
+            if (og_site_near(px, pz, 4, NULL)) continue;
             unsigned pick = (unsigned)((h >> 12) % 100);
             int forest = noise(seed, x, z, 64, 5);
             uint8_t variant = (uint8_t)((h >> 24) & 255);
+            int bio = biome(px, pz);
+            if (og_base_height(seed, x, z) < 1) continue;
+            if (bio == 2) {
+                if (pick < 3) add_object(t, x, z, OG_OBJ_ROCK, variant);
+                else if (pick < 4) add_object(t, x, z, OG_OBJ_TREE, variant);
+                continue;
+            }
+            if (bio == 3 && pick < 60) { add_object(t, x, z, OG_OBJ_TREE, variant); continue; }
+            if (bio == 1) {
+                if (pick < 8) add_object(t, x, z, OG_OBJ_TREE, variant);
+                else if (pick < 11) add_object(t, x, z, OG_OBJ_ROCK, variant);
+                continue;
+            }
             if (pick < (unsigned)(10 + forest / 40))
                 add_object(t, x, z, OG_OBJ_TREE, variant);
             else if (pick < 45)
@@ -125,7 +178,9 @@ OgVec3 og_world_spawn(const OgWorld *w) {
 
 bool og_world_solid(const OgWorld *w, int32_t x, int32_t y, int32_t z) {
     const OgEdit *e = og_world_edit(w, OG_EDIT_BLOCK, x, y, z);
-    return e && e->value != OG_MAT_AIR && e->value != OG_MAT_WATER;
+    if (e && e->value != OG_MAT_AIR && e->value != OG_MAT_WATER) return true;
+    const OgEdit *b = og_world_edit(w, OG_EDIT_BUILD, x, y, z);
+    return og_build_block_solid(b);
 }
 
 bool og_terrain_encode(const OgTerrain *t, OgWriter *w) {

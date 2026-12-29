@@ -1,4 +1,5 @@
 #include "../gameplay/app.h"
+#include "../gameplay/pad.h"
 #include <stdarg.h>
 
 static const struct { const char *en, *es, *fr; } translations[] = {
@@ -13,6 +14,14 @@ static const struct { const char *en, *es, *fr; } translations[] = {
     {"Save and return to main menu", "Guardar y volver al menú", "Enregistrer et quitter le monde"},
     {"Inventory", "Inventario", "Inventaire"},
     {"Controls", "Controles", "Commandes"},
+    {"Controller", "Mando", "Manette"},
+    {"Controller look speed", "Velocidad de cámara del mando", "Vitesse de vue à la manette"},
+    {"Controller vibration", "Vibración del mando", "Vibration de la manette"},
+    {"Controllers work as soon as you connect them.", "Los mandos funcionan al conectarlos.", "Les manettes fonctionnent dès leur connexion."},
+    {"The controller was disconnected.", "El mando se ha desconectado.", "La manette a été déconnectée."},
+    {"Select", "Elegir", "Choisir"},
+    {"Type", "Escribir", "Écrire"},
+    {"Set waypoint", "Marcar destino", "Fixer un repère"},
     {"Identity", "Identidad", "Identité"},
     {"Resource contribution", "Contribución de recursos", "Contribution de ressources"},
     {"Save management", "Gestión de partidas", "Gestion des sauvegardes"},
@@ -131,6 +140,29 @@ void ui_load_locale(App *a) {
 
 static int sx(const AppUI *ui, int x) { return (int)lroundf((float)x * ui->scale); }
 
+static inline void ui_put(uint32_t *dst, uint32_t color, unsigned alpha, bool premul) {
+    if (alpha >= 256) {
+        *dst = premul ? (0xff000000u | (color & 0xffffffu)) : color;
+        return;
+    }
+    if (!alpha) return;
+    unsigned inv = 256 - alpha;
+    uint32_t p = *dst;
+    if (premul) {
+        unsigned sr = (color >> 16) & 255u, sg = (color >> 8) & 255u, sb = color & 255u;
+        unsigned da = (p >> 24) & 255u, dr = (p >> 16) & 255u, dg = (p >> 8) & 255u, db = p & 255u;
+        unsigned oa = OG_MIN(255u, alpha + ((da * inv) >> 8));
+        unsigned or_ = OG_MIN(255u, ((sr * alpha) >> 8) + ((dr * inv) >> 8));
+        unsigned og_ = OG_MIN(255u, ((sg * alpha) >> 8) + ((dg * inv) >> 8));
+        unsigned ob = OG_MIN(255u, ((sb * alpha) >> 8) + ((db * inv) >> 8));
+        *dst = (oa << 24) | (or_ << 16) | (og_ << 8) | ob;
+    } else {
+        uint32_t rb = (((p & 0xff00ffu) * inv + (color & 0xff00ffu) * alpha) >> 8) & 0xff00ffu;
+        uint32_t g = (((p & 0x00ff00u) * inv + (color & 0x00ff00u) * alpha) >> 8) & 0x00ff00u;
+        *dst = rb | g;
+    }
+}
+
 void ui_rect(AppUI *ui, int x, int y, int w, int h, uint32_t color, unsigned alpha) {
     ClRenderer *r = ui->r;
     if (!r || !r->pixels || w <= 0 || h <= 0) return;
@@ -141,18 +173,10 @@ void ui_rect(AppUI *ui, int x, int y, int w, int h, uint32_t color, unsigned alp
         y1 = OG_MIN(y1, sx(ui, ui->clip_bottom));
     }
     if (alpha > 256) alpha = 256;
+    bool premul = r->gpu != NULL;
     for (int yy = y0; yy < y1; yy++) {
         uint32_t *row = r->pixels + (size_t)yy * (size_t)r->width;
-        for (int xx = x0; xx < x1; xx++) {
-            if (alpha == 256) row[xx] = color;
-            else {
-                uint32_t p = row[xx];
-                unsigned inv = 256 - alpha;
-                uint32_t rb = (((p & 0xff00ff)*inv + (color & 0xff00ff)*alpha) >> 8) & 0xff00ff;
-                uint32_t g = (((p & 0x00ff00)*inv + (color & 0x00ff00)*alpha) >> 8) & 0xff00;
-                row[xx] = rb | g;
-            }
-        }
+        for (int xx = x0; xx < x1; xx++) ui_put(&row[xx], color, alpha, premul);
     }
 }
 
@@ -185,13 +209,7 @@ void ui_round(AppUI *ui, int x, int y, int w, int h, int radius, uint32_t color,
             }
             if (!a) continue;
             uint32_t *dst = &r->pixels[(size_t)yy * (size_t)r->width + (size_t)xx];
-            if (a >= 256) *dst = color;
-            else {
-                unsigned inv = 256 - a;
-                uint32_t p = *dst;
-                *dst = ((((p & 0xff00ff) * inv + (color & 0xff00ff) * a) >> 8) & 0xff00ff) |
-                       ((((p & 0x00ff00) * inv + (color & 0x00ff00) * a) >> 8) & 0x00ff00);
-            }
+            ui_put(dst, color, a, r->gpu != NULL);
         }
     }
 }
@@ -325,14 +343,7 @@ void ui_text(AppUI *ui, int x, int y, const char *text, uint32_t color, float si
                     unsigned alpha = g->alpha[yy * g->width + xx];
                     if (!alpha || x0 < 0 || x0 >= r->width) continue;
                     uint32_t *dst = &r->pixels[(size_t)y0 * (size_t)r->width + (size_t)x0];
-                    if (alpha == 255) *dst = color;
-                    else {
-                        unsigned a = alpha + 1, inv = 256 - a;
-                        uint32_t p = *dst;
-                        uint32_t rb = (((p & 0xff00ff) * inv + (color & 0xff00ff) * a) >> 8) & 0xff00ff;
-                        uint32_t gg = (((p & 0x00ff00) * inv + (color & 0x00ff00) * a) >> 8) & 0x00ff00;
-                        *dst = rb | gg;
-                    }
+                    ui_put(dst, color, alpha == 255 ? 256 : alpha + 1, r->gpu != NULL);
                 }
             }
         }
@@ -356,6 +367,7 @@ void ui_begin(App *a) {
     u->consumed_click = false;
     u->adjust = 0;
     u->keyboard_activate = false;
+    u->field_focused = false;
 
     /* Generate repeats for navigation and text deletion. */
     int held = 0;
@@ -373,7 +385,7 @@ void ui_begin(App *a) {
         u->repeat_time = a->now + .07;
     }
 
-    if (a->screen != SCR_PLAY && u->binding < 0) {
+    if (a->screen != SCR_PLAY && u->binding < 0 && !u->typing) {
         int n = u->previous_count;
         if (n > 0) {
             bool back = nav(u, OG_KEY_UP) || (nav(u, OG_KEY_TAB) && u->in.down[OG_KEY_SHIFT]);
@@ -392,6 +404,7 @@ void ui_end(App *a) {
     u->clip_top = u->clip_bottom = 0;
     if (u->count > 0 && u->focus >= u->count) u->focus = u->count - 1;
     if (u->focus < 0) u->focus = 0;
+    app_controller_menu(a);
 }
 
 void ui_panel(App *a, const char *title) {
@@ -432,6 +445,7 @@ void ui_panel(App *a, const char *title) {
     u->clip_bottom = u->panel_y + h - 12;
     if (a->screen != SCR_PLAY && a->notice[0] && a->now < a->notice_until)
         u->clip_bottom = OG_MIN(u->clip_bottom, vh - 48);
+    if (u->typing) u->clip_bottom = OG_MIN(u->clip_bottom, vh - APP_KEYBOARD_HEIGHT);
     if (u->in.wheel) {
         u->scroll -= u->in.wheel * 48;
         u->follow_focus = false;
@@ -589,6 +603,7 @@ bool ui_field(App *a, const char *label, char *value, size_t cap, bool secret) {
     frame(u, box, w.focused ? 0x65c3df : 0x527066);
     bool changed = false;
     if (w.focused && u->binding < 0) {
+        u->field_focused = true;
         bool ctrl = u->in.down[OG_KEY_CTRL];
         if (ctrl && u->in.pressed['A']) u->selected_field = value;
         else if (w.clicked || u->in.pressed[OG_KEY_LEFT] || u->in.pressed[OG_KEY_RIGHT] ||

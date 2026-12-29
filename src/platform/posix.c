@@ -150,6 +150,7 @@ bool og_executable_path(char *out, size_t cap) {
 }
 
 static void copy_truncated(char *dst, size_t cap, const char *src) {
+    if (!dst || !cap || !src) return;
     size_t n = strlen(src);
     if (n >= cap) {
         n = cap - 1;
@@ -252,6 +253,13 @@ void og_thread_join(OgThread *t) {
     if (!t) return;
     if (pthread_join(t->thread, NULL) != 0) return;
     og_free(t);
+}
+
+void og_thread_urgent(void) {
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+    /* Linux lets threads that mostly sleep run at once anyway. */
 }
 
 OgMutex *og_mutex_create(void) {
@@ -814,6 +822,7 @@ static char *resolve_executable(const char *executable) {
     for (;;) {
         const char *end = strchr(path, ':');
         size_t n = end ? (size_t)(end - path) : strlen(path);
+        if (n > (size_t)INT_MAX || n > SIZE_MAX - elen - 3) return NULL;
         char *candidate = og_alloc(n + elen + 3);
         if (!candidate) return NULL;
         if (n == 0) snprintf(candidate, n + elen + 3, "./%s", executable);

@@ -26,6 +26,9 @@ typedef struct OgThread OgThread;
 typedef struct OgMutex OgMutex;
 OgThread *og_thread_start(void (*fn)(void *), void *arg);
 void og_thread_join(OgThread *thread);
+/* Let the calling thread go first when the computer is busy. Only for a thread that
+ * must be on time and does little, such as the one for sound. */
+void og_thread_urgent(void);
 OgMutex *og_mutex_create(void);
 void og_mutex_destroy(OgMutex *m);
 void og_mutex_lock(OgMutex *m);
@@ -143,7 +146,8 @@ typedef struct {
 } OgInput;
 
 typedef struct OgWindow OgWindow;
-OgWindow *og_window_create(const char *title, int width, int height);
+/* Tests and screenshots use a window that is not shown. */
+OgWindow *og_window_create(const char *title, int width, int height, bool shown);
 void og_window_destroy(OgWindow *w);
 void og_window_poll(OgWindow *w, OgInput *input);
 /* Pixels are 0x00RRGGBB. The framebuffer is scaled to the window. */
@@ -166,6 +170,9 @@ void og_audio_write(const int16_t *samples, int frames);
 typedef bool (*OgHttpCallback)(void *user, int status, const uint8_t *data, size_t len);
 bool og_http_get(const char *url, uint64_t offset, OgHttpCallback cb, void *user);
 
+/* Take system libraries only from the system from now on. Windows would prefer files
+ * next to the game, which may be in a downloads folder. Call this first. */
+void og_trust_system_only(void);
 /* Connect optional command-line use to an existing parent console. */
 void og_console_attach(void);
 /* Replace the arguments of main() with UTF-8 ones. Windows passes them in a

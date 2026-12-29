@@ -36,7 +36,8 @@ hashes, and the highest version ever installed.
 The game resolves the active release with `og_update_active_release()` or
 `og_update_active_executable()`. The former returns the payload directory,
 executable, `assets`, `shaders`, and `config` directories, plus compatibility
-and migration metadata. The updater itself never launches release files. The
+and migration metadata. Both fail unless every program file is present with the
+size that the manifest states. The updater itself never launches release files. The
 client does so when the game is opened; see
 [updates and managed launching](client.md#updates-and-managed-launching).
 
@@ -234,6 +235,12 @@ its baseline. `og_update_rollback()` is an explicit user action that switches
 to the retained previous release. It does not reduce the highest recorded
 version, so automatic checks will not reinstall the release that was rolled
 back. Only a still newer release is offered afterward.
+
+If `active`, the manifest of the active release, or one of its program files is
+damaged or missing, the updater treats the installation as unmanaged. The copy that
+was opened runs, and the next check downloads the newest release again and replaces
+what was damaged. This also forgets the highest recorded version, so a release that
+was rolled back can return.
 
 ## Optional peer sharing
 

@@ -23,6 +23,7 @@ struct OgRelay {
     OgSocket *socket;
     OgRelayConfig config;
     RelayClient clients[RELAY_CLIENTS];
+    unsigned used_count;
     uint8_t secret[32];
     Bucket bandwidth;
     OgRelayStats stats;
@@ -56,13 +57,21 @@ OgRelay *og_relay_open(const OgRelayConfig *config) {
 }
 
 static RelayClient *by_addr(OgRelay *r, OgAddr a) {
-    for (int i = 0; i < RELAY_CLIENTS; i++)
-        if (r->clients[i].used && og_addr_equal(r->clients[i].addr, a)) return &r->clients[i];
+    unsigned seen = 0;
+    for (int i = 0; i < RELAY_CLIENTS && seen < r->used_count; i++) {
+        if (!r->clients[i].used) continue;
+        seen++;
+        if (og_addr_equal(r->clients[i].addr, a)) return &r->clients[i];
+    }
     return NULL;
 }
 static RelayClient *by_key(OgRelay *r, const uint8_t key[32]) {
-    for (int i = 0; i < RELAY_CLIENTS; i++)
-        if (r->clients[i].used && same_key(r->clients[i].key, key)) return &r->clients[i];
+    unsigned seen = 0;
+    for (int i = 0; i < RELAY_CLIENTS && seen < r->used_count; i++) {
+        if (!r->clients[i].used) continue;
+        seen++;
+        if (same_key(r->clients[i].key, key)) return &r->clients[i];
+    }
     return NULL;
 }
 
@@ -96,15 +105,19 @@ static void handle_register(OgRelay *relay, OgAddr from, OgReader *r, bool unreg
     }
     RelayClient *c = by_key(relay, key);
     if (unregister) {
-        if (c && og_addr_equal(c->addr, from)) memset(c, 0, sizeof(*c));
+        if (c && og_addr_equal(c->addr, from)) {
+            memset(c, 0, sizeof(*c));
+            relay->used_count--;
+        }
         return;
     }
     RelayClient *other = by_addr(relay, from);
-    if (other && other != c) memset(other, 0, sizeof(*other));
+    if (other && other != c) {
+        memset(other, 0, sizeof(*other));
+        relay->used_count--;
+    }
     if (!c) {
-        unsigned count = 0;
-        for (int i = 0; i < RELAY_CLIENTS; i++) if (relay->clients[i].used) count++;
-        if (count >= relay->config.max_clients) {
+        if (relay->used_count >= relay->config.max_clients) {
             relay->stats.rejected_packets++;
             return;
         }
@@ -113,6 +126,7 @@ static void handle_register(OgRelay *relay, OgAddr from, OgReader *r, bool unreg
         if (!c) return;
         memset(c, 0, sizeof(*c));
         bucket_init(&c->rate, 1000, 2000);
+        relay->used_count++;
     }
     c->used = true;
     memcpy(c->key, key, 32);
@@ -125,9 +139,16 @@ static void handle_register(OgRelay *relay, OgAddr from, OgReader *r, bool unreg
 void og_relay_poll(OgRelay *relay) {
     if (!relay) return;
     double now = og_time();
-    for (int i = 0; i < RELAY_CLIENTS; i++)
-        if (relay->clients[i].used && now - relay->clients[i].seen > 60)
+    unsigned seen = 0;
+    for (int i = 0; i < RELAY_CLIENTS && seen < relay->used_count; i++) {
+        if (!relay->clients[i].used) continue;
+        if (now - relay->clients[i].seen > 60) {
             memset(&relay->clients[i], 0, sizeof(relay->clients[i]));
+            relay->used_count--;
+        } else {
+            seen++;
+        }
+    }
 
     for (int i = 0; i < 512; i++) {
         uint8_t data[NET_PACKET + 1];
@@ -172,8 +193,7 @@ void og_relay_stats(const OgRelay *r, OgRelayStats *out) {
     memset(out, 0, sizeof(*out));
     if (!r) return;
     *out = r->stats;
-    out->clients = 0;
-    for (int i = 0; i < RELAY_CLIENTS; i++) if (r->clients[i].used) out->clients++;
+    out->clients = r->used_count;
 }
 
 void og_relay_close(OgRelay *r) {
@@ -211,7 +231,7 @@ void net_relay_register(OgSession *s, bool force) {
 }
 
 bool relay_wrap_send(OgSession *s, const uint8_t destination[32], const void *data, size_t len) {
-    if (!s->config.use_relay || len + 35 > NET_PACKET) return false;
+    if (!s->config.use_relay || (!data && len) || len > NET_PACKET - 35) return false;
     uint8_t out[NET_PACKET];
     out[0] = 'O'; out[1] = 'R'; out[2] = R_SEND;
     memcpy(out + 3, destination, 32);

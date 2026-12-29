@@ -3,6 +3,7 @@
  * separate object file of og_engine, so defining them here replaces them. */
 #include "og/platform.h"
 #include "og/updates.h"
+#include "../src/platform/gl_context.h"
 #include <stdlib.h>
 
 struct OgWindow {
@@ -26,9 +27,10 @@ bool og_update_trusted_key(uint8_t key[32]) {
     return hex && og_hex_decode(hex, key, 32);
 }
 
-OgWindow *og_window_create(const char *title, int width, int height) {
+OgWindow *og_window_create(const char *title, int width, int height, bool shown) {
     OgWindow *w = og_calloc(1, sizeof(*w));
     if (!w) return NULL;
+    (void)shown;
     w->kind = strstr(title, "Update") ? "update" : strstr(title, "Error") ? "error" : "game";
     w->width = width;
     w->height = height;
@@ -69,3 +71,9 @@ void og_window_capture(OgWindow *w, bool captured) { (void)w; (void)captured; }
 void og_window_fullscreen(OgWindow *w, bool fullscreen) { (void)w; (void)fullscreen; }
 bool og_clipboard_get(char *out, size_t cap) { if (cap) out[0] = 0; return false; }
 bool og_clipboard_set(const char *text) { (void)text; return false; }
+
+bool og_window_gl_create(OgWindow *w) { (void)w; return false; }
+void og_window_gl_destroy(OgWindow *w) { (void)w; }
+bool og_window_gl_make_current(OgWindow *w) { (void)w; return false; }
+void og_window_gl_swap(OgWindow *w) { (void)w; }
+void *og_window_gl_proc(OgWindow *w, const char *name) { (void)w; (void)name; return NULL; }

@@ -1,5 +1,7 @@
 #include "../gameplay/app.h"
+#include "../gameplay/building_ui.h"
 #include "og/session_ext.h"
+#include "../gameplay/pad.h"
 #include <stdarg.h>
 
 static const char *access_names[] = {"Public", "Private", "Friends only", "Invite only"};
@@ -74,6 +76,9 @@ static void setting(App *a, const char *name, const char *label, int step) {
     else if (!strcmp(name, "language")) {
         static const char *langs[] = {"English", "Espanol", "Francais"};
         og_copy(value, sizeof(value), langs[OG_CLAMP(*p, 0, 2)]);
+    } else if (!strcmp(name, "graphics_quality")) {
+        static const char *tiers[] = {"Low", "Medium", "High", "Ultra"};
+        og_copy(value, sizeof(value), tiers[OG_CLAMP(*p, 0, 3)]);
     } else snprintf(value, sizeof(value), "%d", *p);
     int change = ui_choice(a, label, value);
     if (!change) return;
@@ -83,10 +88,13 @@ static void setting(App *a, const char *name, const char *label, int step) {
     *p = OG_CLAMP(next, d->min, d->max);
     if (!strcmp(name, "low_spec") && *p) {
         a->settings.textures = 0;
+        a->settings.graphics_quality = CL_QUALITY_LOW;
         if (a->settings.render_distance > 3) a->settings.render_distance = 3;
         if (a->settings.resolution > 60) a->settings.resolution = 60;
     } else if (!strcmp(name, "low_spec") && !*p) {
         a->settings.textures = 1;
+        if (a->settings.graphics_quality == CL_QUALITY_LOW)
+            a->settings.graphics_quality = CL_QUALITY_HIGH;
     }
     if (!cl_settings_validate(&a->settings)) {
         a->settings = old;
@@ -194,23 +202,29 @@ static void settings_menu(App *a) {
     if (change) a->settings_tab = (a->settings_tab + change + 3) % 3;
     switch (a->settings_tab) {
     case 0:
+        setting(a, "use_opengl", "Use the graphics card (OpenGL)", 1);
+        if (a->renderer.gpu) setting(a, "graphics_quality", "Graphics quality", 1);
         setting(a, "render_distance", "Render distance (chunks)", 1);
-        setting(a, "resolution", "3D resolution (%)", 5);
+        if (!a->renderer.gpu) setting(a, "resolution", "3D resolution (%)", 5);
         setting(a, "dynamic_resolution", "Dynamic resolution", 1);
         setting(a, "low_spec", "Low-spec mode", 1);
         setting(a, "fps_limit", "Frame rate limit", 15);
         setting(a, "fov", "Field of view", 5);
-        setting(a, "textures", "Surface textures", 1);
+        if (!a->renderer.gpu) setting(a, "textures", "Surface textures", 1);
         setting(a, "fullscreen", "Fullscreen", 1);
         setting(a, "head_bob", "Head movement", 1);
         break;
     case 1:
         setting(a, "volume", "Master volume (%)", 10);
+        setting(a, "music_volume", "Music volume (%)", 10);
+        setting(a, "effects_volume", "Effects volume (%)", 10);
         setting(a, "ambient_volume", "Ambient volume (%)", 10);
         setting(a, "ui_scale", "Interface scale (%)", 25);
         setting(a, "language", "Language", 1);
         setting(a, "high_contrast", "High contrast", 1);
         setting(a, "sensitivity", "Mouse sensitivity", 5);
+        setting(a, "pad_sensitivity", "Controller look speed", 5);
+        setting(a, "vibration", "Controller vibration", 1);
         setting(a, "invert_y", "Invert vertical look", 1);
         setting(a, "diagnostics", "Diagnostics overlay", 1);
         setting(a, "detailed_diagnostics", "Detailed diagnostics", 1);
@@ -249,13 +263,16 @@ static void controls_menu(App *a) {
     static const char *names[CL_ACT_COUNT] = {
         "Move forward / accelerate", "Move backward / brake / reverse", "Move / steer left",
         "Move / steer right", "Jump / handbrake", "Sprint",
-        "Enter / exit car", "", "Chat", "Talk / interact", "Diagnostics",
-        "Pause", "", "", "",
+        "Enter / exit car", "", "Chat", "Talk / interact / horn", "Diagnostics",
+        "Pause", "Previous radio station", "Next radio station", "",
         "Return to spawn", "Fullscreen"
     };
     char buf[160], key[32];
     ui_panel(a, "Controls");
+    if (a->pad.active) app_controller_help(a);
     ui_label(a, "V: switch camera. M: city map. Tab or P: phone. Mouse: look around.");
+    ui_label(a, "B toggles build mode and C opens the building menu. O opens the world overview, J jobs, K markets and N news.");
+    ui_label(a, "Custom bindings take priority over these shortcuts.");
     ui_label(a, "Choose an action, then press its new key. Assigning a used key swaps the two bindings.");
     for (int i = 0; i < CL_ACT_COUNT; i++) {
         if (!names[i][0]) continue;
@@ -263,6 +280,7 @@ static void controls_menu(App *a) {
           cl_key_name(a->settings.keys[i], key, sizeof(key)));
         if (ui_button(a, buf)) a->ui.binding = i;
     }
+    if (!a->pad.active) app_controller_help(a);
     back_button(a);
 }
 
@@ -530,7 +548,6 @@ static void updates_menu(App *a) {
     ui_field(a, "Alternative update mirror", a->settings.update_mirror, sizeof(a->settings.update_mirror), false);
     if (ui_button(a, "Save update sources")) app_apply_settings(a, true);
     if (ui_button(a, "Reload live assets and configuration")) {
-        extern void app_reload(App *, bool);
         app_reload(a, true);
     }
     if (ui_button(a, "Export current assets to live directory")) {
@@ -582,7 +599,6 @@ static void saves_menu(App *a) {
                 size_t needed = encoded.len;
                 og_writer_free(&encoded);
                 if (ok) {
-                    extern uint64_t app_disk_remaining(App *a);
                     if (needed > app_disk_remaining(a)) {
                         app_notice(a, "Backup would exceed the disk budget.");
                         ok = false;
@@ -757,8 +773,9 @@ static void diagnostics(App *a) {
     snprintf(lines[n++], 192, "Frame %.2f ms (%.0f FPS)  Render %.2f ms", a->frame_ms,
              a->frame_ms > 0 ? 1000/a->frame_ms : 0, a->render_ms);
     snprintf(lines[n++], 192, "Simulation %.3f ms  Tick %d Hz", a->sim_ms, a->settings.tick_rate);
-    snprintf(lines[n++], 192, "CPU %.1f%%  GPU timing: unavailable (software)", a->cpu_percent);
-    snprintf(lines[n++], 192, "RAM %.1f / %.1f MB  Process %.1f MB  VRAM: unavailable",
+    if (r->gpu) snprintf(lines[n++], 192, "CPU %.1f%%  Graphics card %.2f ms", a->cpu_percent, (double)r->gpu_ms);
+    else snprintf(lines[n++], 192, "CPU %.1f%%  Graphics card not used", a->cpu_percent);
+    snprintf(lines[n++], 192, "RAM %.1f / %.1f MB  Process %.1f MB",
              (double)mem.current/1048576, (double)mem.limit/1048576,
              (double)a->hardware.process_ram/1048576);
     snprintf(lines[n++], 192, "Allocations %llu total, %llu live, %llu failed",
@@ -784,6 +801,8 @@ static void diagnostics(App *a) {
         snprintf(lines[n++], 192, "3D %dx%d  triangles %llu  visible chunks %u  culled %u",
                  r->scene_width, r->scene_height, (unsigned long long)r->stats.drawn,
                  r->stats.chunks_visible, r->stats.chunks_culled);
+        if (r->gpu)
+            snprintf(lines[n++], 192, "%.64s  scale %.0f%%", r->gpu_name, (double)r->dynamic_scale * 100);
         snprintf(lines[n++], 192, "Mesh memory %.2f MB  allocations/s %llu",
                  (double)a->stream.mesh_bytes/1048576, (unsigned long long)a->allocations_per_second);
         snprintf(lines[n++], 192, "Terrain session %llu  fallback %llu  rejected tasks %llu",
@@ -834,11 +853,14 @@ void ui_draw(App *a) {
     case SCR_PLAY:
         if (!a->player_ready) hud(a);
         else {
-            city_hud(a);
+            if (building_active(a)) building_hud(a);
+            else city_hud(a);
             if (a->settings.diagnostics) diagnostics(a);
         }
         break;
     case SCR_MAP: case SCR_PHONE: case SCR_DIALOGUE: city_menu(a); break;
+    case SCR_BUILDING: building_menu(a); break;
+    case SCR_CIV: civ_menu(a); break;
     case SCR_PAUSE: pause_menu(a); break;
     case SCR_SETTINGS: settings_menu(a); break;
     case SCR_CONTROLS: controls_menu(a); break;

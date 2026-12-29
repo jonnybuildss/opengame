@@ -23,7 +23,8 @@ enum {
     CL_TRI_WATER = 2,
     CL_TRI_DETAIL = 4,
     CL_TRI_EMISSIVE = 8,
-    CL_TRI_NIGHT = 16
+    CL_TRI_NIGHT = 16,
+    CL_TRI_SHOP = 32      /* a window with light behind it by day as well */
 };
 
 typedef struct {
@@ -37,6 +38,8 @@ typedef struct {
     uint32_t vertex_count, tri_count;
     uint32_t vertex_cap, tri_cap;
     float min[3], max[3];
+    uint32_t id; /* set by cl_mesh_bounds(); no two different meshes share one */
+    bool car;    /* its paint shines, and its lamps light the street */
     bool failed;
 } ClMesh;
 
@@ -96,6 +99,8 @@ typedef enum {
     CL_SND_CLICK,
     CL_SND_AMBIENT,
     CL_SND_ERROR,
+    CL_SND_CRASH,
+    CL_SND_DOOR,
     CL_SND_COUNT
 } ClSoundId;
 
@@ -166,6 +171,8 @@ void cl_assets_free(ClAssets *a);
 /* Returns true if any active asset changed. */
 bool cl_assets_reload(ClAssets *a, bool force);
 bool cl_assets_export(const ClAssets *a, const char *directory);
+/* Whether a player or an update has provided this sound. */
+bool cl_assets_replaced(const ClAssets *a, ClSoundId sound);
 const char *cl_material_name(unsigned material);
 
 /* Data-oriented entity storage. IDs are stable 64-bit values; zero is invalid. */
@@ -225,14 +232,18 @@ typedef enum {
 typedef struct {
     int render_distance, resolution, dynamic_resolution, low_spec, fps_limit;
     int fov, sensitivity, invert_y, textures, fullscreen;
-    int volume, ambient_volume, ui_scale, language, high_contrast;
+    int volume, effects_volume, music_volume, ambient_volume;
+    int radio_station; /* 0 is off */
+    int ui_scale, language, high_contrast;
     int diagnostics, detailed_diagnostics, head_bob;
+    int pad_sensitivity, vibration; /* of the controller */
     int ram_mb, disk_mb, autosave_seconds, tick_rate;
     int port, discovery, loopback_only, internet;
     int contribute_compute, contribute_storage, relay;
     int cpu_percent, contribution_memory, contribution_storage;
     int upload_kbps, download_kbps, worker_threads;
     int auto_update, auto_download, peer_updates, update_poll;
+    int graphics_quality, use_opengl;
     int keys[CL_ACT_COUNT];
     char update_source[512];
     char update_mirror[512];
@@ -270,17 +281,17 @@ typedef struct {
         double cursor;
         float left, right, pitch;
     } voices[16];
-    float master, ambient;
-    bool ambient_enabled;
+    float master, effects, music, ambient; /* volumes from 0 to 1 */
+    bool ambient_enabled; /* repeat the ambient sound */
     double ambient_cursor;
     uint32_t random;
     uint64_t mixed_frames;
+    struct ClMixer *mixer; /* radio, vehicles and surroundings; see og/sound.h */
 } ClAudio;
 
 void cl_audio_init(ClAudio *a, ClSound *sounds);
 void cl_audio_play(ClAudio *a, ClSoundId sound, float volume, float pan);
 void cl_audio_mix(ClAudio *a, int16_t *out, int frames);
-void cl_audio_pump(ClAudio *a);
 
 typedef struct {
     uint32_t *pixels;
@@ -301,6 +312,15 @@ typedef struct {
         uint64_t triangles, drawn, pixels;
         unsigned chunks_visible, chunks_culled;
     } stats;
+    /* Set while OpenGL draws. Without it the processor does. */
+    struct ClGL *gpu;
+    bool copy; /* have the next finished frame copied into pixels */
+    int quality;
+    int weather;
+    float hour;
+    uint64_t seed; /* the landscape beyond the loaded chunks; 0 draws none */
+    float gpu_ms; /* time the graphics card needed for a recent frame */
+    char gpu_name[128];
 } ClRenderer;
 
 typedef struct {
@@ -308,14 +328,49 @@ typedef struct {
     float yaw, pitch, fov;
 } ClCamera;
 
+/* In the order of og_civ_weather(). */
+typedef enum {
+    CL_WEATHER_CLEAR = 0,
+    CL_WEATHER_CLOUDY,
+    CL_WEATHER_RAIN,
+    CL_WEATHER_STORM,
+    CL_WEATHER_HEATWAVE,
+    CL_WEATHER_SNOW,
+    CL_WEATHER_COUNT
+} ClWeather;
+
+typedef enum {
+    CL_QUALITY_LOW = 0,
+    CL_QUALITY_MEDIUM,
+    CL_QUALITY_HIGH,
+    CL_QUALITY_ULTRA,
+    CL_QUALITY_COUNT
+} ClQuality;
+
+struct OgWindow;
 bool cl_renderer_resize(ClRenderer *r, int width, int height, float scale);
 void cl_renderer_free(ClRenderer *r);
+/* Have OpenGL draw into this window, or the processor again. Only between two frames. The
+ * materials must stay where they are. Meshes with other ones are shown as transparent. */
+bool cl_renderer_attach_window(ClRenderer *r, struct OgWindow *window, const ClMaterials *materials);
+void cl_renderer_detach_window(ClRenderer *r);
+/* A frame is either one of these or everything from begin to end. The interface is drawn
+ * into pixels after ui_begin, and present shows both. It returns false if the graphics
+ * card has failed. */
+void cl_renderer_menu_backdrop(ClRenderer *r, double time);
+void cl_renderer_ui_begin(ClRenderer *r);
+bool cl_renderer_present(ClRenderer *r);
 void cl_renderer_begin(ClRenderer *r, const ClCamera *camera, float distance, double time);
 void cl_renderer_mesh(ClRenderer *r, const ClMesh *m, OgVec3 offset, float yaw,
                       const ClMaterials *materials, bool water);
+/* The same for the mesh of a loaded chunk, which the distant landscape then leaves out. */
+void cl_renderer_chunk(ClRenderer *r, const ClMesh *m, int32_t cx, int32_t cz,
+                       const ClMaterials *materials, bool water);
 void cl_renderer_end(ClRenderer *r);
 bool cl_renderer_visible(const ClRenderer *r, const ClMesh *m, OgVec3 offset);
-void cl_renderer_dynamic(ClRenderer *r, double frame_ms, int target_fps);
+/* Adapt the size of the 3D picture to the time that frames take. Returns whether even the
+ * smallest one takes a graphics card far too long. */
+bool cl_renderer_dynamic(ClRenderer *r, double frame_ms, int target_fps);
 bool cl_renderer_project(const ClRenderer *r, OgVec3 world, float *x, float *y);
 bool cl_write_image(const char *path, const uint32_t *pixels, int width, int height);
 OgVec3 cl_direction(float yaw, float pitch);

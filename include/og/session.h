@@ -34,7 +34,19 @@ typedef enum {
     OG_ACT_COMPLETE_DELIVERY,
     OG_ACT_CANCEL_DELIVERY,
     OG_ACT_REST,          /* rest inside an apartment lobby */
-    OG_ACT_RETURN_HOME    /* return to the starting sidewalk */
+    OG_ACT_RETURN_HOME,   /* return to the starting sidewalk */
+    OG_ACT_CIV,           /* material = CivOp; x, y, z, amount and text are arguments */
+    OG_ACT_BUILD_PLACE,   /* x,y,z; material = block kind; amount = metadata */
+    OG_ACT_BUILD_USE,     /* x,y,z building block interaction */
+    OG_ACT_BUILD_CRAFT,   /* material = recipe index; amount = times */
+    OG_ACT_BUILD_MODE,    /* amount = 0 survival, 1 creative */
+    OG_ACT_BUILD_CLAIM,   /* x,y,z centre; amount = radius */
+    OG_ACT_BUILD_UNCLAIM, /* x,y,z inside a claim */
+    OG_ACT_BUILD_DEPOSIT, /* x,y,z chest; material = stock id; amount = count */
+    OG_ACT_BUILD_WITHDRAW,/* x,y,z chest; material = stock id; amount = count */
+    OG_ACT_BLUEPRINT_PLACE, /* x,y,z anchor; material = slot; amount = rotation */
+    OG_ACT_BLUEPRINT_SAVE,  /* x,y,z min corner; amount = packed dims; text = name */
+    OG_ACT_BLUEPRINT_DELETE /* material = slot */
 } OgActionType;
 
 typedef struct {
@@ -63,6 +75,7 @@ typedef struct {
     uint16_t port;          /* 0 = ephemeral */
     bool loopback_only;
     bool discovery;         /* LAN discovery */
+    bool unattended;        /* a server on which nobody plays */
     uint64_t disk_limit;
     unsigned tick_rate;
     OgAddr relay;           /* optional community relay */
