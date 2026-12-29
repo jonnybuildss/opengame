@@ -126,16 +126,15 @@ int up_state_read(const char *root, UpState *s) {
     if (!up_exists(path)) return 0;
     uint8_t *data = NULL;
     size_t len = 0;
+    uint64_t size = 0;
+    if (!og_file_size(path, &size)) return -1;
+    if (size < 40 || size > 1024) return 0;
     if (!up_read(path, &data, &len, 1024)) return -1;
-    if (len < 40) {
+    uint8_t hash[32] = {0};
+    if (len >= 40) og_hash(hash, data, len - 32);
+    if (len < 40 || !og_equal(hash, data + len - 32, 32)) {
         up_free(data);
-        return -1;
-    }
-    uint8_t hash[32];
-    og_hash(hash, data, len - 32);
-    if (!og_equal(hash, data + len - 32, 32)) {
-        up_free(data);
-        return -1;
+        return 0;
     }
     OgReader r = og_reader(data, len - 32);
     char magic[8];
@@ -149,11 +148,8 @@ int up_state_read(const char *root, UpState *s) {
               id_valid(s->current) && (!s->previous[0] || id_valid(s->previous)) &&
               up_version_valid(s->highest);
     up_free(data);
-    if (!ok) {
-        memset(s, 0, sizeof(*s));
-        return -1;
-    }
-    return 1;
+    if (!ok) memset(s, 0, sizeof(*s));
+    return ok;
 }
 
 bool up_state_write(const char *root, const UpState *s) {
@@ -195,6 +191,18 @@ bool up_load_installed(const char *root, const char *id, const uint8_t hash[32],
         ok = false;
     }
     return ok;
+}
+
+bool up_program_present(const char *root, const UpRelease *r) {
+    for (uint32_t i = 0; i < r->m.file_count; i++) {
+        const OgReleaseFile *f = &r->m.files[i];
+        char path[UP_PATH];
+        uint64_t size = 0;
+        if (f->kind == OG_RELEASE_RUNTIME &&
+            (!up_release_path(path, root, r->id, f->path) || !og_file_size(path, &size) ||
+             size != f->size)) return false;
+    }
+    return true;
 }
 
 bool up_fill_release(const char *root, const UpState *s, const UpRelease *r, OgUpdateRelease *out) {
@@ -255,13 +263,7 @@ bool og_update_active_release(const char *install_dir, const uint8_t *public_key
     UpRelease r;
     if (up_state_read(install_dir, &s) != 1) return false;
     if (!up_load_installed(install_dir, s.current, s.current_hash, key, &r)) return false;
-    bool ok = up_fill_release(install_dir, &s, &r, out);
-    uint64_t size = 0;
-    if (ok) {
-        char path[UP_PATH];
-        ok = up_release_path(path, install_dir, s.current, r.m.executable) &&
-             og_file_size(path, &size);
-    }
+    bool ok = up_program_present(install_dir, &r) && up_fill_release(install_dir, &s, &r, out);
     up_release_free(&r);
     if (!ok) memset(out, 0, sizeof(*out));
     return ok;

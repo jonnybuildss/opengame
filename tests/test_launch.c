@@ -37,6 +37,7 @@ typedef socklen_t TestLength;
 #else
 #define PAYLOAD "opengame"
 #endif
+#define LIBRARY "library.bin"
 
 static char events[64]; /* log written by launch_stubs.c */
 
@@ -65,12 +66,12 @@ typedef struct {
 typedef struct {
     uint8_t *manifest;
     size_t manifest_len;
-    Download files[2];
+    Download files[3];
     uint8_t key[32];
 } Release;
 
 static Release make_release(const char *game) {
-    static const char *const paths[] = {PAYLOAD, "padding.bin"};
+    static const char *const paths[] = {PAYLOAD, "padding.bin", LIBRARY};
     Release r;
     memset(&r, 0, sizeof(r));
     CHECK(og_file_read(game, &r.files[0].data, &r.files[0].len, OG_UPDATE_MAX_SIZE));
@@ -79,7 +80,9 @@ static Release make_release(const char *game) {
     cl_settings_defaults(&defaults);
     r.files[1].len = (size_t)defaults.download_kbps * 1024 * 20;
     r.files[1].data = og_calloc(r.files[1].len, 1);
-    CHECK(r.files[1].data);
+    r.files[2].len = 1000;
+    r.files[2].data = og_calloc(r.files[2].len, 1);
+    CHECK(r.files[1].data && r.files[2].data);
 
     OgReleaseManifest *m = og_calloc(1, sizeof(*m));
     CHECK(m);
@@ -97,7 +100,7 @@ static Release make_release(const char *game) {
         Download *d = &r.files[m->file_count];
         OgReleaseFile *f = &m->files[m->file_count];
         og_copy(f->path, sizeof(f->path), paths[m->file_count]);
-        f->kind = m->file_count ? OG_RELEASE_DATA : OG_RELEASE_RUNTIME;
+        f->kind = m->file_count == 1 ? OG_RELEASE_DATA : OG_RELEASE_RUNTIME;
         f->size = d->len;
         m->total_size += d->len;
         og_hash(f->hash, d->data, d->len);
@@ -389,6 +392,59 @@ static void test_updates(const Release *r, const char *data, const char *install
     CHECK(up_exists(keep));
 }
 
+static void overwrite(const char *path, size_t from, size_t to, uint8_t value) {
+    uint8_t *old = NULL;
+    size_t len = 0;
+    CHECK(og_file_read(path, &old, &len, 1u << 26));
+    uint8_t *data = og_calloc(OG_MAX(len, to), 1);
+    CHECK(data);
+    memcpy(data, old, len);
+    memset(data + from, value, to - from);
+    CHECK(og_file_write_atomic(path, data, OG_MAX(len, to), false));
+    og_free(old);
+    og_free(data);
+}
+
+/* Whatever happened to the installed version, opening the game repairs it. Until
+ * that is possible, the copy that was opened runs. */
+static void test_repair(const Release *r, const char *data, const char *install) {
+    static const char *const damage[] = {
+        "the record of the installed version is damaged", "the record is empty", "the record is too long",
+        "the list of files is damaged", "the program is cut off", "the program is gone",
+        "another program file is gone", "all versions are gone"};
+    Server s;
+    char record[UP_PATH], versions[UP_PATH], version[UP_PATH], list[UP_PATH], file[UP_PATH];
+    OgUpdateRelease now;
+    CHECK(up_join(record, sizeof(record), install, "active") && up_join(versions, sizeof(versions), install, "versions"));
+    test_available(r, data, install);
+    for (size_t i = 0; i < OG_ARRAY_LEN(damage); i++) {
+        CHECK(og_update_active_release(install, r->key, &now));
+        CHECK(up_release_path(version, install, now.id, NULL) && up_join(list, sizeof(list), version, "manifest.ogm"));
+        puts(damage[i]);
+        switch (i) {
+        case 0: overwrite(record, 20, 21, 'x'); break;
+        case 1: CHECK(og_file_write_atomic(record, "", 0, false)); break;
+        case 2: overwrite(record, 0, 5000, 'x'); break;
+        case 3: overwrite(list, 40, 41, 'x'); break;
+        case 4: CHECK(og_file_write_atomic(now.executable, "MZ", 2, false)); break;
+        case 5: CHECK(og_file_remove(now.executable)); break;
+        case 6: CHECK(up_join(file, sizeof(file), now.directory, LIBRARY) && og_file_remove(file)); break;
+        default: CHECK(up_remove_tree(versions)); break;
+        }
+        CHECK(!installed(install, r));
+        expect_version(data, install, false);
+        server_start(&s, r, SERVER_WORKS, data);
+        expect_version(data, install, true);
+        CHECK(installed(install, r));
+        server_stop(&s);
+        CHECK(s.downloads);
+    }
+    puts("repaired, then offline and without a data file");
+    CHECK(og_update_active_release(install, r->key, &now));
+    CHECK(up_join(file, sizeof(file), now.directory, "padding.bin") && og_file_remove(file));
+    expect_version(data, install, true);
+}
+
 /* Without a usable update the copy that was opened still runs. */
 static void test_unavailable(const Release *r, const char *data, const char *install) {
     Server s;
@@ -472,7 +528,7 @@ static void test_player(const Release *r, const char *data, const char *install)
 
 int main(int argc, char **argv) {
     if (argc != 3) {
-        fprintf(stderr, "Usage: test_launch <game> updates|relative|unavailable|late|settings|player\n");
+        fprintf(stderr, "Usage: test_launch <game> updates|relative|repair|unavailable|late|settings|player\n");
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -508,6 +564,7 @@ int main(int argc, char **argv) {
     test_setenv("OG_TEST_LOG", events);
     if (relative) test_available(&r, data, install);
     else if (!strcmp(argv[2], "updates")) test_updates(&r, data, install);
+    else if (!strcmp(argv[2], "repair")) test_repair(&r, data, install);
     else if (!strcmp(argv[2], "unavailable")) test_unavailable(&r, data, install);
     else if (!strcmp(argv[2], "late")) test_late(&r, data, install);
     else if (!strcmp(argv[2], "settings")) test_settings(&r, data, install);
