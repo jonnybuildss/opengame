@@ -561,7 +561,7 @@ static void simulate_government(OgWorld *w, int ci) {
     if (n->laws & CIV_LAW_PUBLIC_SCHOOLS && rnd(c, 4) == 0) n->education = adj(n->education, 1);
     if (n->laws & CIV_LAW_WELFARE && rnd(c, 4) == 0) n->health = adj(n->health, 1);
     if (n->laws & CIV_LAW_CONSCRIPTION) n->army = OG_MIN(n->army + 20, 200000u);
-    if (rnd(c, 100) < n->education / 4) n->tech = adj(n->tech, 1);
+    if (rnd(c, 100) < n->education / 4u) n->tech = adj(n->tech, 1);
     if (n->stock[CIV_MEDICINE] > 1000 && rnd(c, 5) == 0) n->health = adj(n->health, 1);
 
     int mood = 50 + (int)n->health / 5 + (int)n->culture_level / 5 - (int)n->tax + 10 -

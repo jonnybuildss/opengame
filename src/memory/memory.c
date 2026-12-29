@@ -1,16 +1,10 @@
 #include "og/platform.h"
 
+/* Stands before every allocation. malloc() aligns memory to 16 bytes, and so what
+ * follows these 16 bytes is aligned the same way. */
 typedef union {
     size_t size;
-    long double align_float;
-    long long align_int;
-    void *align_ptr;
-    void (*align_fn)(void);
-#if defined(_MSC_VER)
-    __declspec(align(16)) unsigned char alignment[16];
-#else
-    _Alignas(16) unsigned char alignment[16];
-#endif
+    unsigned char bytes[16];
 } Header;
 
 static OgAtomic64 current, peak, allocations, frees, failures;
@@ -18,14 +12,18 @@ static OgAtomic64 limit = {512LL * 1024 * 1024};
 
 static bool reserve(size_t size) {
     int64_t lim = og_atomic64_load(&limit);
+    if (size > (size_t)INT64_MAX - sizeof(Header)) {
+        og_atomic64_add(&failures, 1);
+        return false;
+    }
+    int64_t need = (int64_t)(size + sizeof(Header));
     for (;;) {
         int64_t cur = og_atomic64_load(&current);
-        if (size > (size_t)INT64_MAX - sizeof(Header) ||
-            (lim > 0 && (cur + (int64_t)(size + sizeof(Header)) > lim))) {
+        if (cur > INT64_MAX - need || (lim > 0 && (cur > lim || need > lim - cur))) {
             og_atomic64_add(&failures, 1);
             return false;
         }
-        int64_t next = cur + (int64_t)(size + sizeof(Header));
+        int64_t next = cur + need;
         if (og_atomic64_cas(&current, cur, next)) {
             for (;;) {
                 int64_t p = og_atomic64_load(&peak);

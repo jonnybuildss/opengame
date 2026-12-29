@@ -83,11 +83,14 @@ bool og_identity_load(OgIdentity *id, const char *path, const char *default_name
 }
 
 static bool derive(const char *passphrase, const uint8_t salt[16], uint8_t key[32]) {
-    if (!passphrase || strlen(passphrase) < 8 || strlen(passphrase) > 1024) return false;
+    if (!passphrase) return false;
+    size_t plen = 0;
+    while (plen <= 1024 && passphrase[plen]) plen++;
+    if (plen < 8 || plen > 1024) return false;
     crypto_argon2_config cfg = {CRYPTO_ARGON2_ID, 32768, 3, 1};
     crypto_argon2_inputs in = {
         (const uint8_t *)passphrase, salt,
-        (uint32_t)strlen(passphrase), 16
+        (uint32_t)plen, 16
     };
     void *work = og_alloc((size_t)cfg.nb_blocks * 1024);
     if (!work) return false;
@@ -134,24 +137,31 @@ done:
     return ok;
 }
 
-static void domain_hash(uint8_t out[32], const char *domain, const void *data, size_t len) {
+static bool domain_hash(uint8_t out[32], const char *domain, const void *data, size_t len) {
+    if (!domain || (!data && len)) return false;
+    size_t n = 0;
+    while (n <= UINT16_MAX && domain[n]) n++;
+    if (n > UINT16_MAX) return false;
     crypto_blake2b_ctx c;
     crypto_blake2b_init(&c, 32);
-    size_t n = strlen(domain);
     uint8_t prefix[2] = {(uint8_t)n, (uint8_t)(n >> 8)};
     crypto_blake2b_update(&c, (const uint8_t *)"opengame-signature-v1", 21);
     crypto_blake2b_update(&c, prefix, 2);
     crypto_blake2b_update(&c, (const uint8_t *)domain, n);
-    crypto_blake2b_update(&c, (const uint8_t *)data, len);
+    if (len) crypto_blake2b_update(&c, (const uint8_t *)data, len);
     crypto_blake2b_final(&c, out);
+    return true;
 }
 void og_sign(const OgIdentity *id, const char *domain, const void *data, size_t len, uint8_t sig[64]) {
     uint8_t h[32];
-    domain_hash(h, domain, data, len);
+    if (!id || !sig || !domain_hash(h, domain, data, len)) {
+        if (sig) memset(sig, 0, 64);
+        return;
+    }
     crypto_ed25519_sign(sig, id->secret, h, sizeof(h));
 }
 bool og_verify(const uint8_t public_key[32], const char *domain, const void *data, size_t len, const uint8_t sig[64]) {
     uint8_t h[32];
-    domain_hash(h, domain, data, len);
+    if (!public_key || !sig || !domain_hash(h, domain, data, len)) return false;
     return crypto_ed25519_check(sig, public_key, h, sizeof(h)) == 0;
 }

@@ -307,7 +307,7 @@ void radio_render(Radio *r, int station, double clock, bool dial, DspBus *out) {
         /* Fade out, then search for the next station. */
         r->volume = r->station < 0 ? 0 : r->volume - block * 20;
         if (r->volume <= 0) {
-            r->hiss = dial && station >= 0;
+            r->hiss = dial && station >= 0 ? 1.0f : 0.0f;
             tune_in(r, station, clock);
         }
     } else {

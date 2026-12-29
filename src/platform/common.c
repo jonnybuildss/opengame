@@ -158,6 +158,7 @@ bool ogp_temp_path(const char *path, char *out, size_t cap) {
         if (path[i] == '\\' || (i == 1 && path[i] == ':')) dir = i + 1;
 #endif
     }
+    if (dir > (size_t)INT_MAX) return false;
     int r = snprintf(out, cap, "%.*s.og-%s.tmp", (int)dir, path, hex);
     return r >= 0 && (size_t)r < cap;
 }
@@ -406,6 +407,7 @@ bool ogp_url_parse(const char *text, OgpUrl *out) {
 }
 
 bool ogp_url_format(const OgpUrl *u, char *out, size_t cap) {
+    if (!u || !out || !cap) return false;
     bool v6 = strchr(u->host, ':') != NULL;
     bool default_port = u->port == (u->https ? 443 : 80);
     char port[8] = "";
@@ -459,7 +461,7 @@ static bool normalize_path(const char *in, char *out, size_t cap) {
         const char *q = p;
         while (*p && *p != '#') p++;
         size_t qn = (size_t)(p - q);
-        if (n + qn >= cap) return false;
+        if (qn >= cap - n) return false;
         memcpy(out + n, q, qn);
         n += qn;
     }

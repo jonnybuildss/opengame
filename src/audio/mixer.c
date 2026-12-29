@@ -20,7 +20,7 @@ static void add_music(ClMixer *m, const ClMusic *music, double clock, float volu
     glide(&m->music_volume, volume * OG_CLAMP(music->volume, 0.0f, 1.0f), .06f);
     glide(&m->pan, OG_CLAMP(music->pan, -1.0f, 1.0f), .06f);
     glide(&m->muffled, OG_CLAMP(music->muffled, 0.0f, 1.0f), .1f);
-    glide(&m->small, music->small ? 1 : 0, .1f);
+    glide(&m->small, music->small ? 1.0f : 0.0f, .1f);
     if (m->radio.station < 0) return;
 
     DspTuning wall = dsp_tune(210 * powf(90, 1 - m->muffled), .7f), speaker = dsp_tune(1350, .55f);

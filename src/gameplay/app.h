@@ -307,6 +307,8 @@ void ui_load_locale(App *a);
 
 /* Application */
 void app_notice(App *a, const char *fmt, ...);
+void app_reload(App *a, bool force);
+uint64_t app_disk_remaining(App *a);
 void app_screen(App *a, AppScreen screen);
 bool app_create(App *a, const char *name, uint64_t seed);
 bool app_load(App *a, const char *which);
