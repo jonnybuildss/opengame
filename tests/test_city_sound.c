@@ -1,4 +1,5 @@
 #include "../src/gameplay/runtime.h"
+#include "../src/gameplay/building_ui.h"
 #include "../src/networking/internal.h"
 #include "../src/audio/mixer.h"
 
@@ -335,6 +336,7 @@ int main(void) {
     /* The sound took no more memory while playing, and gives all of it back. */
     CHECK(sound > 0 && before - og_mem_stats().current == sound);
 
+    building_free(a);
     city_free(a);
     cl_stream_free(&a->stream, NULL);
     cl_renderer_free(&a->renderer);
