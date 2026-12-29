@@ -386,6 +386,7 @@ struct OgSession {
     bool upgrade_local_done;
     uint8_t successor[32];
     OgAddr successor_addr;
+    double last_civ_day;
 };
 
 /* Common utilities */

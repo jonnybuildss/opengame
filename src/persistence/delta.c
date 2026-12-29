@@ -1,5 +1,6 @@
 #include "delta.h"
 #include "og/city.h"
+#include "og/civ.h"
 
 OgWorld *og_world_new(void) {
     OgWorld *w = (OgWorld *)og_alloc(sizeof(OgWorld));
@@ -82,7 +83,7 @@ static bool same_region(const OgRegion *a, const OgRegion *b) {
 
 enum {
     D_ID = 1, D_AUTHORITY = 2, D_SEQUENCE = 4, D_TICK = 8, D_SETTINGS = 16,
-    D_MEMBERS = 32, D_INVITES = 64, D_REGIONS = 128, D_EDITS = 256
+    D_MEMBERS = 32, D_INVITES = 64, D_REGIONS = 128, D_EDITS = 256, D_CIV = 512
 };
 
 bool og_delta_encode(const OgWorld *a, const OgWorld *b, OgWriter *out, bool *changed) {
@@ -116,8 +117,10 @@ bool og_delta_encode(const OgWorld *a, const OgWorld *b, OgWriter *out, bool *ch
         if (i >= a->edit_count || !same_edit(&a->edits[i], &b->edits[i])) edits++;
     if (edits || a->edit_count != b->edit_count) flags |= D_EDITS;
 
+    if (a->civ && b->civ && b->civ->rng && memcmp(a->civ, b->civ, sizeof(OgCiv))) flags |= D_CIV;
+
     if (changed) *changed = flags != 0;
-    og_put_u8(out, 2);
+    og_put_u8(out, (flags & D_CIV) ? 3 : 2);
     og_put_u16(out, flags);
     if (flags & D_ID) {
         og_put(out, b->id, 16); og_put_str(out, b->name); og_put_u64(out, b->seed);
@@ -158,6 +161,7 @@ bool og_delta_encode(const OgWorld *a, const OgWorld *b, OgWriter *out, bool *ch
             og_put_u64(out, g->epoch); og_put_u64(out, g->lease_tick);
         }
     }
+    if (flags & D_CIV) og_civ_encode(b->civ, out);
     if (flags & D_EDITS) {
         og_put_u32(out, b->edit_count);
         og_put_u32(out, edits);
@@ -207,8 +211,9 @@ bool og_delta_apply(OgWorld *w, const uint8_t *data, size_t len) {
     OgEdit *removed = NULL;
     uint32_t removed_count = 0;
     bool rebuild = false;
+    OgCiv *old_civ = NULL;
 
-    if ((version != 1 && version != 2) || (flags & ~511u)) goto fail;
+    if (version < 1 || version > 3 || (flags & ~(version == 3 ? 1023u : 511u))) goto fail;
     if (flags & D_ID) {
         og_get(&r, w->id, 16); og_get_str(&r, w->name, sizeof(w->name)); w->seed = og_get_u64(&r);
     }
@@ -260,6 +265,12 @@ bool og_delta_apply(OgWorld *w, const uint8_t *data, size_t len) {
             g->epoch = og_get_u64(&r); g->lease_tick = og_get_u64(&r);
         }
         w->region_count = count;
+    }
+    if (flags & D_CIV) {
+        old_civ = (OgCiv *)og_alloc(sizeof(OgCiv));
+        if (!old_civ || !w->civ) goto fail;
+        memcpy(old_civ, w->civ, sizeof(OgCiv));
+        if (!og_civ_decode(w->civ, &r) || !og_civ_validate(w->civ, w->member_count)) goto fail;
     }
     if (flags & D_EDITS) {
         uint32_t count = og_get_u32(&r);
@@ -315,7 +326,11 @@ bool og_delta_apply(OgWorld *w, const uint8_t *data, size_t len) {
         for (uint32_t i = before->edit_count; i < w->edit_count; i++)
             if (!edit_valid(w, &w->edits[i])) goto fail;
     }
+    /* Older journals add members without a civilization record. Wait until
+     * validation succeeds so a rejected delta never changes player state. */
+    if (flags & D_MEMBERS) og_civ_ensure_players(w);
     if (flags) w->revision = before->revision + 1;
+    og_free(old_civ);
     og_free(undo); og_free(removed); og_free(before);
     return true;
 
@@ -324,6 +339,10 @@ fail:
     if (removed) memcpy(w->edits + (before->edit_count - removed_count), removed,
                         (size_t)removed_count * sizeof(OgEdit));
     memcpy(w, before, sizeof(*w));
+    if (old_civ) {
+        if (w->civ) memcpy(w->civ, old_civ, sizeof(OgCiv));
+        og_free(old_civ);
+    }
     if (flags & D_EDITS) og_world_rebuild_index(w);
     og_free(undo); og_free(removed); og_free(before);
     return false;

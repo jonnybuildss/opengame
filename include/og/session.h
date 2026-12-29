@@ -33,7 +33,8 @@ typedef enum {
     OG_ACT_COMPLETE_DELIVERY,
     OG_ACT_CANCEL_DELIVERY,
     OG_ACT_REST,          /* rest inside an apartment lobby */
-    OG_ACT_RETURN_HOME    /* return to the starting sidewalk */
+    OG_ACT_RETURN_HOME,   /* return to the starting sidewalk */
+    OG_ACT_CIV            /* material = CivOp; x, y, z, amount and text are arguments */
 } OgActionType;
 
 typedef struct {

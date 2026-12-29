@@ -552,6 +552,7 @@ bool app_host(App *a) {
 }
 
 static void submit_position(App *a) {
+    if (a->civ.travel_to) return;
     if (a->city.returning) {
         OgMember *m = city_member(a);
         OgWorld *w = a->session ? og_session_world(a->session) : NULL;
@@ -1148,7 +1149,7 @@ void app_tick(App *a, double dt) {
         }
     }
     if (a->city.returning) a->city.return_time += dt;
-    if (a->player_ready && !a->opt.dedicated && !a->city.pending_vehicle && !a->city.returning) {
+    if (a->player_ready && !a->opt.dedicated && !a->city.pending_vehicle && !a->city.returning && !a->civ.travel_to) {
         /* Recover if the authority rejected movement, without fighting normal
          * network latency. */
         OgMember *m = local_member(a);

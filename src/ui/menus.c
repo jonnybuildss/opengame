@@ -805,6 +805,7 @@ void ui_draw(App *a) {
         }
         break;
     case SCR_MAP: case SCR_PHONE: case SCR_DIALOGUE: city_menu(a); break;
+    case SCR_CIV: civ_menu(a); break;
     case SCR_PAUSE: pause_menu(a); break;
     case SCR_SETTINGS: settings_menu(a); break;
     case SCR_CONTROLS: controls_menu(a); break;

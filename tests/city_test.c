@@ -1,4 +1,5 @@
 #include "../src/gameplay/runtime.h"
+#include "og/civ.h"
 #include "../src/networking/internal.h"
 
 static int failures, checks;
@@ -104,6 +105,9 @@ int main(void) {
     a->ui.in.mouse_pressed[1] = false;
     CHECK(w->edit_count == 0);
 
+    press(a, 'B'); CHECK(a->screen == SCR_CIV);
+    app_render(a, 1);
+    press(a, OG_KEY_ESCAPE); CHECK(a->screen == SCR_PLAY);
     press(a, 'V'); CHECK(a->city.first_person);
     press(a, 'V'); CHECK(!a->city.first_person);
     press(a, 'M'); CHECK(a->screen == SCR_MAP);
@@ -257,6 +261,19 @@ int main(void) {
     app_render(a, 1);
     press(a, OG_KEY_ESCAPE);
 
+    /* Reject an overdraft without changing the wallet, then persist a real deposit. */
+    int country = og_civ_player_country(w, 0);
+    uint32_t balance = w->civ->players[0].wallet[country];
+    OgAction deposit = act(OG_ACT_CIV, 0, 0, 0, m->life.cash + 1);
+    deposit.material = CIV_OP_DEPOSIT;
+    cash = m->life.cash;
+    CHECK(!og_session_action(a->session, &deposit));
+    CHECK(m->life.cash == cash && w->civ->players[0].wallet[country] == balance);
+    deposit.amount = 10;
+    CHECK(og_session_action(a->session, &deposit));
+    CHECK(m->life.cash == cash - 10 && w->civ->players[0].wallet[country] > balance);
+    balance = w->civ->players[0].wallet[country];
+
     /* Persist economy and vehicle state. */
     cash = m->life.cash;
     CHECK(app_save(a));
@@ -265,6 +282,7 @@ int main(void) {
     app_tick(a, 1.0 / 60);
     m = city_member(a);
     CHECK(m && m->life.cash == cash && m->life.deliveries == 1 && m->life.has_car);
+    CHECK(og_session_world(a->session)->civ->players[0].wallet[country] == balance);
     CHECK(app_close_world(a));
 
     /* A saved player inside a new building is moved to a safe location. */

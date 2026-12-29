@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "og/city.h"
+#include "og/civ.h"
 
 void put_vec(OgWriter *w, OgVec3 v) {
     og_put_f64(w, v.x); og_put_f64(w, v.y); og_put_f64(w, v.z);
@@ -155,8 +156,11 @@ static bool choose_delivery(const OgWorld *w, int actor, OgBuilding *out, uint16
     double best = 1e30;
     bool found = false;
     uint64_t salt = og_mix64((uint64_t)m->life.deliveries * 7919u + (uint64_t)actor * 131u + 17u);
-    for (int32_t bx = OG_CITY_MIN; bx <= OG_CITY_MAX; bx++) {
-        for (int32_t bz = OG_CITY_MIN; bz <= OG_CITY_MAX; bz++) {
+    double ccx, ccz;
+    og_country_center(og_country_at(m->x, m->z), &ccx, &ccz);
+    int32_t ox = (int32_t)(ccx / OG_CITY_BLOCK), oz = (int32_t)(ccz / OG_CITY_BLOCK);
+    for (int32_t bx = ox + OG_CITY_MIN; bx <= ox + OG_CITY_MAX; bx++) {
+        for (int32_t bz = oz + OG_CITY_MIN; bz <= oz + OG_CITY_MAX; bz++) {
             for (int slot = 0; slot < 4; slot++) {
                 OgBuilding b;
                 if (!og_city_building(w->seed, bx, bz, slot, &b) || !og_city_business(&b)) continue;
@@ -214,7 +218,7 @@ static bool validate_life(OgSession *s, int actor, const OgAction *a, const char
             FAIL("Move closer to the shopkeeper");
         int item = og_city_business_item(&b, (int)a->amount);
         if (item < 0) FAIL("Unknown item");
-        if (l->cash < (uint32_t)og_city_item_price(item)) FAIL("Not enough cash");
+        if (l->cash < (uint32_t)og_civ_shop_price(w, actor, item)) FAIL("Not enough cash");
         if (l->items[item] >= 99) FAIL("You cannot carry any more of this item");
         return true;
     }
@@ -293,14 +297,26 @@ static void execute_life(OgSession *s, int actor, const OgAction *a) {
         OgBuilding b;
         og_city_building(w->seed, a->x, a->z, a->y, &b);
         int item = og_city_business_item(&b, (int)a->amount);
-        l->cash -= (uint32_t)og_city_item_price(item);
+        uint32_t price = (uint32_t)og_civ_shop_price(w, actor, item);
+        l->cash -= price;
         l->items[item]++;
+        if (w->civ && w->civ->rng) {
+            CivCountry *n = &w->civ->countries[og_civ_player_country(w, actor)];
+            n->treasury = OG_MIN(n->treasury + price * n->tax / 100, 2000000000u);
+        }
         break;
     }
     case OG_ACT_USE_ITEM: {
         static const int restore[OG_LIFE_ITEMS] = {25, 60, 40, 0};
         l->items[a->amount]--;
         l->energy = (uint8_t)OG_MIN(100, l->energy + restore[a->amount]);
+        if (w->civ && w->civ->rng && w->civ->players[actor].active) {
+            CivPlayer *cp = &w->civ->players[actor];
+            if (a->amount == OG_ITEM_FLOWERS) {
+                if (cp->friends < 200) cp->friends++;
+                cp->happiness = (uint8_t)OG_MIN(100, cp->happiness + 3);
+            } else cp->hunger = (uint8_t)OG_MIN(100, cp->hunger + restore[a->amount]);
+        }
         break;
     }
     case OG_ACT_START_DELIVERY: {
@@ -317,12 +333,21 @@ static void execute_life(OgSession *s, int actor, const OgAction *a) {
         l->reward = 0;
         if (l->deliveries < 10000000) l->deliveries++;
         l->energy = (uint8_t)(l->energy > 8 ? l->energy - 8 : 0);
+        if (w->civ && w->civ->rng && w->civ->players[actor].active) {
+            CivPlayer *cp = &w->civ->players[actor];
+            cp->reputation = (uint8_t)OG_MIN(100, cp->reputation + 1);
+            cp->skills[CIV_SKILL_TRADE] = (uint8_t)OG_MIN(100, cp->skills[CIV_SKILL_TRADE] + 1);
+        }
         break;
     case OG_ACT_CANCEL_DELIVERY:
         l->delivery = 0;
         l->reward = 0;
         break;
     case OG_ACT_REST:
+        if (l->energy < 50 && w->civ && w->civ->rng && w->civ->players[actor].active) {
+            CivPlayer *cp = &w->civ->players[actor];
+            cp->stress = (uint8_t)OG_MAX(0, cp->stress - 5);
+        }
         l->energy = 100;
         break;
     case OG_ACT_RETURN_HOME: {
@@ -334,6 +359,11 @@ static void execute_life(OgSession *s, int actor, const OgAction *a) {
     }
 }
 
+static CivAction civ_action(const OgWorld *w, const OgAction *a) {
+    CivAction c = {a->material, a->x, a->y, a->z, a->amount, a->text, og_world_member(w, a->target)};
+    return c;
+}
+
 bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reason) {
     const char *dummy;
     if (!reason) reason = &dummy;
@@ -343,8 +373,23 @@ bool game_validate(OgSession *s, int actor, const OgAction *a, const char **reas
     if (actor < 0 || actor >= w->member_count) FAIL("Unknown player");
     OgMember *m = &w->members[actor];
     if (m->banned || m->role == OG_ROLE_NONE) FAIL("Player has no access");
-    if (a->type < OG_ACT_PLACE || a->type > OG_ACT_RETURN_HOME) FAIL("Unknown action");
+    if (a->type < OG_ACT_PLACE || a->type > OG_ACT_CIV) FAIL("Unknown action");
     if (!og_text_valid(a->text, sizeof(a->text), true)) FAIL("Invalid text");
+    if (a->type == OG_ACT_CIV) {
+        if (m->role < OG_ROLE_MEMBER) FAIL("Visitors cannot take part in the economy");
+        if (a->material < CIV_OP_JOIN || a->material >= CIV_OP_COUNT) FAIL("Unknown action");
+        OgWorld *trial = og_world_new();
+        if (!trial) FAIL("Out of memory");
+        og_world_copy(trial, w);
+        CivAction ca = civ_action(trial, a);
+        bool ok = og_civ_apply(trial, actor, &ca, reason);
+        if (ok && !og_civ_validate(trial->civ, trial->member_count)) {
+            ok = false;
+            *reason = "That action is not possible right now";
+        }
+        og_world_delete(trial);
+        return ok;
+    }
     if (a->type >= OG_ACT_ENTER_CAR) return validate_life(s, actor, a, reason);
 
     int target = og_world_member(w, a->target);
@@ -585,6 +630,16 @@ bool game_execute(OgSession *s, int actor, const OgAction *a) {
     }
 
     switch (a->type) {
+    case OG_ACT_CIV: {
+        CivAction ca = civ_action(w, a);
+        const char *why = "";
+        ok = og_civ_apply(w, actor, &ca, &why) && og_civ_validate(w->civ, w->member_count);
+        if (ok && (ca.op == CIV_OP_TRAVEL || ca.op == CIV_OP_GO_HOME || ca.op == CIV_OP_TAXI || ca.op == CIV_OP_SITE_TRIP)) {
+            PlayerRuntime *p = &s->players[actor];
+            p->from = p->to = (OgVec3){m->x, m->y, m->z};
+        }
+        break;
+    }
     case OG_ACT_PLACE:
         e.x = a->x; e.y = a->y; e.z = a->z;
         e.kind = OG_EDIT_BLOCK; e.value = a->material; e.owner = (uint8_t)actor;
@@ -716,6 +771,7 @@ bool game_move(OgSession *s, int actor, OgVec3 pos, float yaw, float pitch) {
     p->last_move = now;
     bool driving = m->life.driving != 0;
     double rate = driving ? 36.0 : 12.0;
+    if (driving && w->civ && w->civ->rng) rate *= 1.0 + .12 * w->civ->players[actor].car_model;
     double capacity = driving ? 30.0 : 12.0;
     p->move_budget = OG_MIN(capacity, p->move_budget + elapsed * rate);
 

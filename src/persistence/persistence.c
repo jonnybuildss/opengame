@@ -1,4 +1,5 @@
 #include "delta.h"
+#include "og/civ.h"
 #include "monocypher.h"
 #include "../updates/internal.h"
 
@@ -221,7 +222,7 @@ static bool pack_format(const OgWorld *world, const char magic[4], OgWriter *out
 }
 
 static bool pack(const OgWorld *world, const char magic[4], OgWriter *out) {
-    return pack_format(world, magic, out, OG_SAVE_VERSION);
+    return pack_format(world, magic, out, world->civ && world->civ->rng ? OG_SAVE_EXTENDED : OG_SAVE_VERSION);
 }
 
 static uint16_t read_version(const uint8_t *data, size_t len, const char magic[4]) {
@@ -425,7 +426,7 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
         uint8_t h[32];
         record_hash(h, js->head, data + pos, RECORD_HEADER + n);
         if (!og_equal(h, data + pos + RECORD_HEADER + n, 32)) { js->damaged = true; break; }
-        if (n && data[pos + RECORD_HEADER] > 2) {
+        if (n && data[pos + RECORD_HEADER] > 3) {
             js->future = true;
             og_free(data);
             return false;
@@ -481,7 +482,8 @@ static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
     og_writer_init(&journal, 128);
     bool ok = false;
     uint16_t format = p->format;
-    if (mode != CP_CONVERT && world->extension_len) format = OG_SAVE_EXTENDED;
+    if (mode != CP_CONVERT && (world->extension_len || (world->civ && world->civ->rng)))
+        format = OG_SAVE_EXTENDED;
     if (!pack_format(world, "OGCP", &packed, format)) goto done;
 
     uint8_t hash[32];

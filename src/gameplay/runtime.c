@@ -339,7 +339,8 @@ void process_input(App *a) {
             a->confirm = CONFIRM_NONE;
             app_screen(a, a->return_screen);
         } else if (a->screen == SCR_PAUSE || a->screen == SCR_CHAT || a->screen == SCR_INVENTORY ||
-                 a->screen == SCR_MAP || a->screen == SCR_PHONE || a->screen == SCR_DIALOGUE)
+                 a->screen == SCR_MAP || a->screen == SCR_PHONE || a->screen == SCR_DIALOGUE ||
+                 a->screen == SCR_CIV)
             app_screen(a, a->session ? SCR_PLAY : SCR_MAIN);
         else if (a->screen != SCR_MAIN)
             app_screen(a, a->session ? SCR_PAUSE : SCR_MAIN);

@@ -1,5 +1,6 @@
 #include "app.h"
 #include "../rendering/city_render.h"
+#include "og/civ.h"
 
 #define PI_C 3.14159265358979323846f
 
@@ -111,7 +112,7 @@ static void spawn_traffic(App *a, CityTraffic *t, bool initial) {
         int d=(int)(rnd(c)%4);
         int32_t bx=(int32_t)floor((me.x+(rndf(c)-.5)*150)/80.0+.5);
         int32_t bz=(int32_t)floor((me.z+(rndf(c)-.5)*150)/80.0+.5);
-        if (bx<OG_CITY_MIN || bx>OG_CITY_MAX+1 || bz<OG_CITY_MIN || bz>OG_CITY_MAX+1) continue;
+        if (!og_city_intersection(bx,bz)) continue;
         t->ix=bx; t->iz=bz; t->direction=d;
         double x,z;
         traffic_lane(t,&x,&z);
@@ -136,7 +137,7 @@ static void spawn_traffic(App *a, CityTraffic *t, bool initial) {
 }
 
 static bool intersection_valid(int32_t x,int32_t z) {
-    return x>=OG_CITY_MIN && x<=OG_CITY_MAX+1 && z>=OG_CITY_MIN && z<=OG_CITY_MAX+1;
+    return og_city_intersection(x,z);
 }
 
 static void update_traffic(App *a, CityTraffic *t, double dt) {
@@ -321,6 +322,27 @@ static void find_target(App *a) {
         }
     }
 
+    OgSite site;
+    if (c->target_type==CITY_TARGET_NONE && w->civ && w->civ->rng && og_site_near(p.x,p.z,10,&site)) {
+        static const char *const use[OG_SITE_COUNT]={"Harvest crops","Mine resources","Manufacture goods",
+                                                     "Play sports","Join military operations"};
+        c->target_type=CITY_TARGET_SITE;
+        c->target_index=site.kind;
+        snprintf(c->prompt,sizeof(c->prompt),"E  %s",use[site.kind]);
+    }
+
+    if (c->target_type==CITY_TARGET_NONE && w->civ && w->civ->rng) {
+        int me=member_index(a);
+        for (int i=0;i<CIV_BUILDS;i++) {
+            const CivBuild *b=&w->civ->builds[i];
+            if (!b->active || b->owner!=me || hypot(b->x-p.x,b->z-p.z)>og_civ_build_half(b->kind)+5) continue;
+            c->target_type=CITY_TARGET_BUILD;
+            c->target_index=i;
+            snprintf(c->prompt,sizeof(c->prompt),"E  Use your %s",og_civ_build(b->kind));
+            break;
+        }
+    }
+
     double best=3.0;
     for (int i=0;i<CITY_PEDESTRIANS;i++) {
         CityPedestrian *ped=&c->pedestrians[i];
@@ -361,6 +383,35 @@ static void open_dialogue(App *a) {
         }
         return;
     }
+    if (c->target_type==CITY_TARGET_BUILD) {
+        OgWorld *w=og_session_world(a->session);
+        int kind=w->civ->builds[c->target_index].kind;
+        if (kind==1 || kind==3) {
+            if (civ_send(a,CIV_OP_GATHER,0,0,0)) app_notice(a,"You gathered resources.");
+        } else if (kind==2) {
+            if (civ_send(a,CIV_OP_CHOP,0,0,0)) app_notice(a,"You cut timber.");
+        } else if (kind==5) civ_open(a,P_CRAFT);
+        else if (kind==6) {
+            if (civ_send(a,CIV_OP_HEAL,0,0,0)) app_notice(a,"You were treated at your clinic.");
+        } else if (kind==0) {
+            if (civ_send(a,CIV_OP_CABIN_REST,0,0,0)) app_notice(a,"You rested in your cabin.");
+        } else civ_open(a,P_BUILD);
+        return;
+    }
+    if (c->target_type==CITY_TARGET_SITE) {
+        switch (c->target_index) {
+        case OG_SITE_FARM: case OG_SITE_MINE:
+            if (civ_send(a,CIV_OP_GATHER,0,0,0)) {
+                app_notice(a,c->target_index==OG_SITE_FARM?"You harvested food.":"You mined resources.");
+                cl_audio_play(&a->audio,CL_SND_COLLECT,.5f,0);
+            }
+            break;
+        case OG_SITE_FACTORY: civ_open(a,P_CRAFT); break;
+        case OG_SITE_STADIUM: civ_open(a,P_SPORTS); break;
+        default: civ_open(a,P_WAR); break;
+        }
+        return;
+    }
     if (c->target_type==CITY_TARGET_HOME) {
         if (simple(a,OG_ACT_REST,0)) app_notice(a,"You rested in the lobby and recovered your energy.");
         return;
@@ -392,6 +443,28 @@ static void open_dialogue(App *a) {
             "There are cars parked along the street if you need to get across town."
         };
         og_copy(c->dialogue,sizeof(c->dialogue),lines[rnd(c)%5]);
+        OgWorld *w=og_session_world(a->session);
+        if (w && w->civ && w->civ->rng) {
+            int country=og_country_at(p->position.x,p->position.z);
+            CivCountry *n=&w->civ->countries[country];
+            CivPlayer *me=&w->civ->players[member_index(a)];
+            char first[16],last[16];
+            int id=(int)(p->bx*31+p->bz*17+c->dialogue_index*7);
+            og_civ_word(w->seed,country,id,first,sizeof(first));
+            og_civ_word(w->seed,country,id+1000,last,sizeof(last));
+            first[0]=(char)(first[0]-32); last[0]=(char)(last[0]-32);
+            snprintf(c->speaker,sizeof(c->speaker),"%s %s",first,last);
+            if (me->languages[country]<40) {
+                char phrase[80];
+                og_civ_phrase(w,country,c->dialogue_index,phrase,sizeof(phrase));
+                snprintf(c->dialogue,sizeof(c->dialogue),"%s (They are speaking %s. Learn the language to understand them.)",
+                         phrase,n->language);
+            } else if (n->festival) {
+                snprintf(c->dialogue,sizeof(c->dialogue),"Welcome to the %s festival! Come and celebrate with us.",n->capital);
+            } else if (w->civ->news_count && (rnd(c)&1)) {
+                snprintf(c->dialogue,sizeof(c->dialogue),"Did you hear the news? %s",w->civ->news[0].text);
+            }
+        }
         p->talk_until=c->time+30;
         p->yaw=(float)atan2(a->body.position.x-p->position.x,a->body.position.z-p->position.z);
         c->body_yaw=(float)atan2(p->position.x-a->body.position.x,p->position.z-a->body.position.z);
@@ -433,6 +506,7 @@ void city_free(App *a) {
         for (int j=0;j<CITY_CHAR_FRAMES;j++) cl_mesh_free(&c->characters[i][j]);
     for (int i=0;i<3;i++) cl_mesh_free(&c->signals[i]);
     c->meshes_ready=false;
+    civ_free(a);
 }
 
 void city_reset(App *a) {
@@ -449,6 +523,16 @@ void city_reset(App *a) {
     c->animation=0;
     memset(c->pedestrians,0,sizeof(c->pedestrians));
     memset(c->traffic,0,sizeof(c->traffic));
+    a->civ.travel_to=0;
+    a->civ.activity=0;
+    a->civ.soccer=false;
+    a->civ.battle=false;
+    a->civ.pet_placed=false;
+    a->civ.police_active=false;
+    a->civ.seen_news[0]=0;
+    a->civ.seen_country=0;
+    a->civ.page=0;
+    a->civ.world_map=false;
 }
 
 void city_start(App *a) {
@@ -478,6 +562,7 @@ void city_tick(App *a,double dt) {
     OgWorld *w=a->session?og_session_world(a->session):NULL;
     if (!w || !a->player_ready) return;
     if (!c->initialized) city_start(a);
+    civ_tick(a,dt);
     sync_vehicle(a);
     c->time+=dt;
     if (c->pending_vehicle && c->time-c->pending_since>3) c->pending_vehicle=false;
@@ -656,7 +741,10 @@ void city_render_entities(App *a,OgVec3 feet) {
         OgVec3 p=feet;
         if (og_city_contains(p.x,p.z) && fabs(og_city_road_offset(p.x))>=10 &&
             fabs(og_city_road_offset(p.z))>=10 && fabs(p.y-OG_CITY_GROUND)<.1) p.y+=.04;
-        draw_character(a,0,c->animation,p,c->body_yaw);
+        static const unsigned outfits[5]={0,2,3,6,7};
+        unsigned look=0;
+        if (w->civ && w->civ->rng && me>=0) look=outfits[OG_MIN(w->civ->players[me].outfit,4)];
+        draw_character(a,look,c->animation,p,c->body_yaw);
     }
     ClEntities *e=&a->entities;
     for (uint32_t i=0;i<e->count;i++) {
@@ -669,7 +757,13 @@ void city_render_entities(App *a,OgVec3 feet) {
             unsigned color=0;
             if (og_city_parked_car(w->seed,l->car_x,l->car_z,l->car_slot,&car)) color=car.color;
             cl_renderer_mesh(r,&c->cars[color%8],e->position[i],e->yaw[i],&a->assets.materials,false);
-        } else draw_character(a,(unsigned)(e->id[i]%8),e->animation[i],e->position[i],e->yaw[i]);
+        } else {
+            static const unsigned outfits[5]={0,2,3,6,7};
+            unsigned look=(unsigned)(e->id[i]%8);
+            if (idx>=0 && w->civ && w->civ->rng && w->civ->players[idx].outfit)
+                look=outfits[OG_MIN(w->civ->players[idx].outfit,4)];
+            draw_character(a,look,e->animation[i],e->position[i],e->yaw[i]);
+        }
     }
 
     int32_t bx=(int32_t)floor(feet.x/80),bz=(int32_t)floor(feet.z/80);
@@ -677,6 +771,8 @@ void city_render_entities(App *a,OgVec3 feet) {
         for (int s=0;s<4;s++) {
             OgCar car;
             if (!og_city_car(w,bx+dx,bz+dz,s,&car)) continue;
+            if (car.owner>=0 && w->civ && w->civ->rng && w->civ->players[car.owner].car_model)
+                car.color=(uint8_t)(w->civ->players[car.owner].car_model*2%8);
             if (car.driving) {
                 if (car.owner==me)
                     cl_renderer_mesh(r,&c->cars[car.color%8],feet,c->car_yaw,&a->assets.materials,false);
@@ -711,6 +807,8 @@ void city_render_entities(App *a,OgVec3 feet) {
         if (abs(l->car_x-bx)<=2 && abs(l->car_z-bz)<=2) continue;
         OgCar car;
         if (!og_city_car(w,l->car_x,l->car_z,l->car_slot,&car)) continue;
+        if (w->civ && w->civ->rng && w->civ->players[i].car_model)
+            car.color=(uint8_t)(w->civ->players[i].car_model*2%8);
         if (car.driving) {
             if (i==me) cl_renderer_mesh(r,&c->cars[car.color%8],feet,c->car_yaw,&a->assets.materials,false);
         } else if (dist2(car.position,feet)<=range)
@@ -727,6 +825,7 @@ void city_render_entities(App *a,OgVec3 feet) {
         if (t->active && dist2(t->position,feet)<range)
             cl_renderer_mesh(r,&c->cars[t->color%8],t->position,t->yaw,&a->assets.materials,false);
     }
+    civ_render(a,feet);
 }
 
 /* ---------- City interface ---------- */
@@ -738,7 +837,16 @@ static void centered(AppUI *u,int x,int y,const char *text,uint32_t color,float 
 static uint32_t map_color(const OgWorld *w,double x,double z) {
     if (!og_city_contains(x,z)) {
         if (og_city_country_road(x,z)) return 0x777d82;
-        return 0x526f4b;
+        OgSite site;
+        if (og_site_near(x,z,0,&site)) {
+            static const uint32_t colors[OG_SITE_COUNT]={0xa89a4a,0x7a6a5a,0x8a6a60,0x3f8f4f,0x6a6f5a};
+            return colors[site.kind];
+        }
+        static const uint32_t land[OG_COUNTRIES]={0x526f4b,0xc8d0d8,0x4f7a5a,0xc2a86a,0x3d5e3a,
+                                                  0x526f4b,0x4f7a5a,0x6a7058,0xc2a86a};
+        int country=og_country_at(x,z);
+        if ((country==2 || country==6) && og_base_height(w->seed,(int32_t)floor(x),(int32_t)floor(z))<0) return 0x3a6a9a;
+        return land[country];
     }
     double rx=fabs(og_city_road_offset(x)),rz=fabs(og_city_road_offset(z));
     if (rx<10 || rz<10) return 0x8b9298;
@@ -769,7 +877,13 @@ static void marker(AppUI *u,int x,int y,int size,uint32_t color) {
     ui_rect(u,x-size,y-size,size*2+1,size*2+1,color,256);
 }
 
-static bool destination(App *a,OgVec3 *out,char *name,size_t cap) {
+bool city_destination(App *a,OgVec3 *out,char *name,size_t cap) {
+    if (a->civ.activity) {
+        static const char *const names[]={"Taxi destination","Race checkpoint","","Patrol point","Rush drop-off","Freight destination"};
+        *out=a->civ.activity_goal;
+        if (name) og_copy(name,cap,names[a->civ.activity-1]);
+        return true;
+    }
     OgWorld *w=og_session_world(a->session);
     OgMember *m=city_member(a);
     if (w && m && m->life.delivery) {
@@ -809,7 +923,7 @@ static void draw_minimap(App *a,int x,int y,int size) {
         }
     }
     OgVec3 dest;
-    bool has=destination(a,&dest,NULL,0);
+    bool has=city_destination(a,&dest,NULL,0);
     if (has) {
         double dx=dest.x-p.x,dz=dest.z-p.z;
         double mx=(dx*rx+dz*rz)/scale, my=-(dx*fx+dz*fz)/scale;
@@ -827,6 +941,15 @@ static void draw_minimap(App *a,int x,int y,int size) {
             ui_rect(u,x+size/2+mx-1,y+size/2+my-1,3,3,0xe8e8e8,256);
     }
     int cx=x+size/2,cy=y+size/2;
+    if (w->civ && w->civ->rng) {
+        for (int i=0;i<CIV_BUILDS;i++) {
+            const CivBuild *b=&w->civ->builds[i];
+            if (!b->active) continue;
+            double dx=b->x-p.x,dz=b->z-p.z;
+            int mx=(int)((dx*rx+dz*rz)/scale),my=(int)(-(dx*fx+dz*fz)/scale);
+            if (abs(mx)<size/2-3 && abs(my)<size/2-3) ui_rect(u,cx+mx-2,cy+my-2,5,5,0xff9f40,256);
+        }
+    }
     ui_rect(u,cx-4,cy-4,9,9,0x101820,256);
     ui_rect(u,cx-2,cy-3,5,6,0x45c8ff,256);
     ui_rect(u,cx-1,cy-6,3,4,0xffffff,256);
@@ -838,6 +961,13 @@ static void draw_minimap(App *a,int x,int y,int size) {
     int tx=cx+(int)(north_right*(size/2-10));
     int ty=cy-(int)(north_up*(size/2-10));
     centered(u,tx,ty-4,"N",0xffffff,1.25f);
+}
+
+/* Preserve existing custom controls, including those saved before world shortcuts. */
+static bool shortcut_available(const App *a,int key) {
+    for (int i=0;i<CL_ACT_COUNT;i++)
+        if (a->settings.keys[i]==key) return false;
+    return true;
 }
 
 void city_hud(App *a) {
@@ -901,9 +1031,9 @@ void city_hud(App *a) {
     }
 
     OgVec3 dest; char name[80];
-    if (destination(a,&dest,name,sizeof(name))) {
+    if (city_destination(a,&dest,name,sizeof(name))) {
         double d=dist2(dest,a->body.position);
-        if (m->life.delivery)
+        if (m->life.delivery && !a->civ.activity)
             snprintf(buf,sizeof(buf),"Delivery: %.60s  |  %.0f m  |  $%u",name,d,(unsigned)m->life.reward);
         else snprintf(buf,sizeof(buf),"%.60s  |  %.0f m",name,d);
         int tw=ui_text_width(u,buf,1.4f);
@@ -929,9 +1059,10 @@ void city_hud(App *a) {
         centered(u,vw/2,y+9,c->prompt,0xffffff,1.5f);
     }
 
-    const char *hint=c->driving?
-        "W Accelerate   S Brake / reverse   A D Steer   F Exit   V Camera   M Map   Tab Phone":
-        "WASD Move   E Talk   F Drive   V Camera   M Map   Tab Phone";
+    char hint[160];
+    snprintf(hint,sizeof(hint),"%s   V Camera   M Map   Tab Phone%s",
+             c->driving?"W Accelerate   S Brake / reverse   A D Steer   F Exit":"WASD Move   E Interact   F Drive",
+             shortcut_available(a,'B')?"   B World":"");
     float hs=1.2f;
     int available=vw-(map+40);
     int tw=ui_text_width(u,hint,hs);
@@ -959,6 +1090,7 @@ void city_hud(App *a) {
         ui_round(u,vw-width-24,70,16+width,23,6,0x111b26,200);
         ui_text(u,vw-width-16,77,buf,0xffffff,1.25f);
     }
+    civ_hud(a);
 }
 
 static void full_map(App *a) {
@@ -968,23 +1100,28 @@ static void full_map(App *a) {
     int vh=(int)((float)a->renderer.height/u->scale);
     ui_rect(u,0,0,vw,vh,0x0d141d,245);
     if (!w) return;
+    if (a->civ.world_map && w->civ && w->civ->rng) { civ_world_map(a); return; }
+    int country=og_country_at(a->body.position.x,a->body.position.z);
+    double ox,oz;
+    og_country_center(country,&ox,&oz);
+    int32_t obx=(int32_t)(ox/80),obz=(int32_t)(oz/80);
     int size=OG_MIN(vh-100,vw-300);
-    if (size<180) size=OG_MIN(vh-80,vw-24);
+    if (size<180) size=OG_MAX(1,OG_MIN(vh-150,vw-48));
     int x=24,y=60;
     if (vw<size+300) x=(vw-size)/2;
     double extent=OG_CITY_EDGE+50;
     double scale=2*extent/size;
-    ui_text(u,x,20,"City map",0xffffff,3);
+    ui_text(u,x,20,w->civ&&w->civ->rng?w->civ->countries[country].capital:"City map",0xffffff,3);
 
     /* Draw blocks as filled rectangles; roads are the background. */
     ui_rect(u,x,y,size,size,0x526f4b,256);
-#define MAPX(wx) (x+(int)((extent-(wx))/scale))
-#define MAPY(wz) (y+(int)((extent-(wz))/scale))
-    int left=MAPX(OG_CITY_EDGE+14),right=MAPX(-OG_CITY_EDGE-14);
-    int top=MAPY(OG_CITY_EDGE+14),bottom=MAPY(-OG_CITY_EDGE-14);
+#define MAPX(wx) (x+(int)((extent-((wx)-ox))/scale))
+#define MAPY(wz) (y+(int)((extent-((wz)-oz))/scale))
+    int left=MAPX(ox+OG_CITY_EDGE+14),right=MAPX(ox-OG_CITY_EDGE-14);
+    int top=MAPY(oz+OG_CITY_EDGE+14),bottom=MAPY(oz-OG_CITY_EDGE-14);
     ui_rect(u,left,top,right-left,bottom-top,0x9aa1a6,256);
-    for (int32_t bx=OG_CITY_MIN;bx<=OG_CITY_MAX;bx++) {
-        for (int32_t bz=OG_CITY_MIN;bz<=OG_CITY_MAX;bz++) {
+    for (int32_t bx=obx+OG_CITY_MIN;bx<=obx+OG_CITY_MAX;bx++) {
+        for (int32_t bz=obz+OG_CITY_MIN;bz<=obz+OG_CITY_MAX;bz++) {
             int x0=MAPX(bx*80+70),x1=MAPX(bx*80+10);
             int y0=MAPY(bz*80+70),y1=MAPY(bz*80+10);
             bool park=og_city_park(w->seed,bx,bz);
@@ -1006,14 +1143,15 @@ static void full_map(App *a) {
         }
     }
     /* Outgoing country roads. */
-    ui_rect(u,MAPX(4),y,OG_MAX(2,MAPX(-4)-MAPX(4)),OG_MAX(0,top-y),0x8b9298,256);
-    ui_rect(u,MAPX(4),bottom,OG_MAX(2,MAPX(-4)-MAPX(4)),OG_MAX(0,y+size-bottom),0x8b9298,256);
-    ui_rect(u,x,MAPY(4),OG_MAX(0,left-x),OG_MAX(2,MAPY(-4)-MAPY(4)),0x8b9298,256);
-    ui_rect(u,right,MAPY(4),OG_MAX(0,x+size-right),OG_MAX(2,MAPY(-4)-MAPY(4)),0x8b9298,256);
+    int road=OG_MAX(2,(int)(8/scale));
+    ui_rect(u,MAPX(ox+4),y,road,OG_MAX(0,top-y),0x8b9298,256);
+    ui_rect(u,MAPX(ox+4),bottom,road,OG_MAX(0,y+size-bottom),0x8b9298,256);
+    ui_rect(u,x,MAPY(oz+4),OG_MAX(0,left-x),road,0x8b9298,256);
+    ui_rect(u,right,MAPY(oz+4),OG_MAX(0,x+size-right),road,0x8b9298,256);
 
     float mx=(float)u->in.mouse_x/u->scale,my=(float)u->in.mouse_y/u->scale;
     if (mx>=x && my>=y && mx<x+size && my<y+size) {
-        double wx=extent-(mx-x)*scale,wz=extent-(my-y)*scale;
+        double wx=ox+extent-(mx-x)*scale,wz=oz+extent-(my-y)*scale;
         int32_t bx=(int32_t)floor(wx/80),bz=(int32_t)floor(wz/80);
         const char *label=og_city_district(wx,wz);
         OgBuilding chosen;
@@ -1041,7 +1179,7 @@ static void full_map(App *a) {
     }
 
     OgVec3 dest;
-    if (destination(a,&dest,NULL,0)) {
+    if (city_destination(a,&dest,NULL,0)) {
         int dx=OG_CLAMP(MAPX(dest.x),x,x+size),dy=OG_CLAMP(MAPY(dest.z),y,y+size);
         marker(u,dx,dy,5,0xffd34f);
     }
@@ -1058,9 +1196,9 @@ static void full_map(App *a) {
         u->x=x; u->y=y+size+8; u->width=size;
         u->panel_x=x; u->panel_y=u->y; u->panel_w=size; u->panel_h=40;
     }
-    u->clip_top=0; u->clip_bottom=0;
+    u->clip_top=0; u->clip_bottom=vh;
     u->content_height=0;
-    if (side+180<vw) {
+    if (side+180<vw && vh>=560) {
         ui_label_color(a,"Legend",0xffffff);
         static const struct { const char *name; uint32_t color; } legend[]={
             {"You",0x45c8ff},{"Destination",0xffd34f},{"Offices",0x426f91},
@@ -1073,7 +1211,10 @@ static void full_map(App *a) {
             u->y+=24;
         }
         u->y+=12;
-        ui_label(a,"Click the map to set a waypoint. An active delivery always shows its destination.");
+        ui_label(a,"Click the map to set a waypoint. Timed activities and deliveries take priority.");
+    }
+    if (ui_button(a,"World map")) { a->civ.world_map=true; return; }
+    if (side+180<vw) {
         if (ui_button(a,"Clear waypoint")) a->city.waypoint=false;
         if (ui_button(a,"Phone")) { app_screen(a,SCR_PHONE); return; }
     }
@@ -1082,16 +1223,25 @@ static void full_map(App *a) {
 #undef MAPY
 }
 
+static void city_origin(App *a,int32_t *ox,int32_t *oz) {
+    double x,z;
+    og_country_center(og_country_at(a->body.position.x,a->body.position.z),&x,&z);
+    *ox=(int32_t)(x/80); *oz=(int32_t)(z/80);
+}
+
 static bool nearest_business(App *a,int type,OgBuilding *out) {
     OgWorld *w=og_session_world(a->session);
     if (!w) return false;
     double best=1e30;
     bool found=false;
-    for (int32_t bx=OG_CITY_MIN;bx<=OG_CITY_MAX;bx++)
-        for (int32_t bz=OG_CITY_MIN;bz<=OG_CITY_MAX;bz++)
+    int32_t ox,oz;
+    city_origin(a,&ox,&oz);
+    for (int32_t bx=ox+OG_CITY_MIN;bx<=ox+OG_CITY_MAX;bx++)
+        for (int32_t bz=oz+OG_CITY_MIN;bz<=oz+OG_CITY_MAX;bz++)
             for (int s=0;s<4;s++) {
                 OgBuilding b;
                 if (!og_city_building(w->seed,bx,bz,s,&b) || b.type!=type) continue;
+                if (type==OG_BLD_APARTMENT && !b.enterable) continue;
                 double d=dist2(og_city_point(&b,0,0),a->body.position);
                 if (d<best) { best=d; *out=b; found=true; }
             }
@@ -1116,6 +1266,13 @@ static void phone(App *a) {
     switch (c->phone_tab) {
     case 0:
         if (ui_button(a,"Map")) { app_screen(a,SCR_MAP); return; }
+        if (w->civ && w->civ->rng) {
+            static const struct { const char *label; int page; } apps[]={
+                {"Bank",P_BANK},{"Markets",P_MARKET},{"Jobs",P_WORK},{"Business",P_BUSINESS},{"Countries",P_COUNTRIES},{"All world apps",P_HOME}
+            };
+            for (size_t i=0;i<OG_ARRAY_LEN(apps);i++)
+                if (ui_button(a,apps[i].label)) { civ_open(a,apps[i].page); return; }
+        }
         if (ui_button(a,"Contacts and chat")) { c->phone_tab=1; a->ui.focus=0; return; }
         if (ui_button(a,"Activities and deliveries")) { c->phone_tab=2; a->ui.focus=0; return; }
         if (ui_button(a,"Belongings")) { c->phone_tab=3; a->ui.focus=0; return; }
@@ -1130,19 +1287,7 @@ static void phone(App *a) {
         static const char *const labels[]={"Nearest cafe","Nearest restaurant","Nearest shop","Nearest apartments"};
         for (int i=0;i<4;i++) {
             OgBuilding b;
-            if (i==3) {
-                bool found=false; double best=1e30;
-                for (int32_t bx=OG_CITY_MIN;bx<=OG_CITY_MAX;bx++)
-                    for (int32_t bz=OG_CITY_MIN;bz<=OG_CITY_MAX;bz++)
-                        for (int s=0;s<4;s++) {
-                            OgBuilding q;
-                            if (og_city_building(w->seed,bx,bz,s,&q) && q.type==OG_BLD_APARTMENT && q.enterable) {
-                                double d=dist2(og_city_point(&q,0,0),a->body.position);
-                                if (d<best) { best=d; b=q; found=true; }
-                            }
-                        }
-                if (!found) continue;
-            } else if (!nearest_business(a,types[i],&b)) continue;
+            if (!nearest_business(a,types[i],&b)) continue;
             snprintf(buf,sizeof(buf),"%s: %.50s",labels[i],b.name);
             if (ui_button(a,buf)) {
                 set_waypoint(a,&b);
@@ -1191,8 +1336,10 @@ static void phone(App *a) {
         ui_label(a,"Explore the city, visit cafes, restaurants and shops, and talk to residents. Apartment lobbies are places to rest.");
         if (ui_button(a,"Navigate to a park")) {
             double best=1e30;
-            for (int32_t bx=OG_CITY_MIN;bx<=OG_CITY_MAX;bx++)
-                for (int32_t bz=OG_CITY_MIN;bz<=OG_CITY_MAX;bz++)
+            int32_t ox,oz;
+            city_origin(a,&ox,&oz);
+            for (int32_t bx=ox+OG_CITY_MIN;bx<=ox+OG_CITY_MAX;bx++)
+                for (int32_t bz=oz+OG_CITY_MIN;bz<=oz+OG_CITY_MAX;bz++)
                     if (og_city_park(w->seed,bx,bz)) {
                         OgVec3 p={bx*80.0+40,OG_CITY_GROUND,bz*80.0+20};
                         double d=dist2(p,a->body.position);
@@ -1233,7 +1380,7 @@ static void dialogue(App *a) {
         OgBuilding *b=&c->dialogue_building;
         for (int choice=0;choice<2;choice++) {
             int item=og_city_business_item(b,choice);
-            int price=og_city_item_price(item);
+            int price=og_civ_shop_price(og_session_world(a->session),member_index(a),item);
             snprintf(buf,sizeof(buf),"Buy %s - $%d",og_city_item_name(item),price);
             if (ui_button_enabled(a,buf,m->life.cash>=(uint32_t)price)) {
                 OgAction act;
@@ -1248,6 +1395,7 @@ static void dialogue(App *a) {
                 return;
             }
         }
+        if (ui_button(a,"Browse the commodity market")) { civ_open(a,P_MARKET); return; }
         if (!m->life.delivery && ui_button(a,"Ask for a delivery job")) {
             if (simple(a,OG_ACT_START_DELIVERY,0)) app_screen(a,SCR_PLAY);
             return;
@@ -1262,6 +1410,31 @@ static void dialogue(App *a) {
             };
             og_copy(c->dialogue,sizeof(c->dialogue),info[(unsigned)(c->dialogue_line++)%4]);
             return;
+        }
+        OgWorld *w=og_session_world(a->session);
+        if (w && w->civ && w->civ->rng) {
+            int country=og_country_at(a->body.position.x,a->body.position.z);
+            CivCountry *n=&w->civ->countries[country];
+            if (ui_button(a,"Ask about politics")) {
+                snprintf(c->dialogue,sizeof(c->dialogue),"%s leads %s. %s",n->leader,n->name,
+                         n->approval>60?"Most of us think they're doing well.":n->approval<40?"People are unhappy with the government.":"Opinions are mixed.");
+                return;
+            }
+            if (ui_button(a,"Ask about the economy")) {
+                snprintf(c->dialogue,sizeof(c->dialogue),"Food costs %u %s these days. Unemployment is %.1f%%.",
+                         (unsigned)og_civ_price(w->civ,country,CIV_FOOD),n->code,n->unemployment/10.0);
+                return;
+            }
+            if (ui_button(a,"Ask about sports")) {
+                CivTeam *t=&w->civ->teams[country];
+                snprintf(c->dialogue,sizeof(c->dialogue),"I support %s. They've won %u matches this season.",t->name,t->wins);
+                return;
+            }
+            if (ui_button(a,"Make friends")) {
+                if (civ_send(a,CIV_OP_SOCIALIZE,0,0,0))
+                    og_copy(c->dialogue,sizeof(c->dialogue),"It was great talking with you. Let's meet again.");
+                return;
+            }
         }
         if (m->life.items[OG_ITEM_FLOWERS]>0 && ui_button(a,"Give flowers")) {
             if (simple(a,OG_ACT_USE_ITEM,OG_ITEM_FLOWERS))
@@ -1303,6 +1476,15 @@ bool city_input(App *a) {
         if (!a->player_ready) return false;
         if (in->pressed['V']) { c->first_person=!c->first_person; in->pressed['V']=false; return true; }
         if (in->pressed['M']) { in->pressed['M']=false; app_screen(a,SCR_MAP); return true; }
+        static const struct { int key, page; } shortcuts[]={{'B',P_HOME},{'J',P_WORK},{'K',P_MARKET},{'N',P_NEWS}};
+        for (size_t i=0;i<OG_ARRAY_LEN(shortcuts);i++) {
+            int key=shortcuts[i].key;
+            if (in->pressed[key] && shortcut_available(a,key)) {
+                in->pressed[key]=false;
+                civ_open(a,shortcuts[i].page);
+                return true;
+            }
+        }
         if (in->pressed[OG_KEY_TAB] || in->pressed['P']) {
             in->pressed[OG_KEY_TAB]=in->pressed['P']=false;
             c->phone_tab=0;
@@ -1326,6 +1508,10 @@ bool city_input(App *a) {
     }
     if (a->screen==SCR_MAP && in->pressed['M']) {
         in->pressed['M']=false; app_screen(a,SCR_PLAY); return true;
+    }
+    if (a->screen==SCR_CIV && in->pressed['B'] && shortcut_available(a,'B') &&
+        a->civ.page!=P_BUSINESS && a->civ.page!=P_GUILD) {
+        in->pressed['B']=false; app_screen(a,SCR_PLAY); return true;
     }
     if (a->screen==SCR_PHONE && (in->pressed[OG_KEY_TAB] || in->pressed['P'])) {
         in->pressed[OG_KEY_TAB]=in->pressed['P']=false;
