@@ -467,6 +467,7 @@ void authority_reclaim(OgSession *s, const uint8_t key[32]) {
 typedef struct {
     int players;
     int first; /* the one with the highest role */
+    bool changing; /* somebody joined it so recently that this does not count yet */
 } Side;
 
 static bool outranks(const OgWorld *w, int a, int b) {
@@ -490,16 +491,20 @@ static Side side_of(OgSession *s, const Candidate *host, double patience) {
     const OgWorld *w = s->world;
     int rival = og_world_member(w, host->key);
     double now = og_time(), host_lost = s->players[rival].lost;
-    Side side = {0, 0};
+    Side side = {0, 0, false};
     add_player(w, &side, rival);
     for (int i = 0; i < w->member_count; i++) {
         const PlayerRuntime *p = &s->players[i];
         if (i == local_index(s) || i == rival || !eligible(w, i) || (s->coordinator && p->online)) continue;
         const Candidate *c = candidate(s, w->members[i].key, false);
         bool there;
-        if (c && now - c->seen < LISTEN_TIME)
-            there = !c->coordinator && c->epoch == host->epoch && now - c->since >= patience;
-        else there = p->lost > 0 && host_lost > 0 && fabs(p->lost - host_lost) < 2 * PEER_TIMEOUT;
+        if (c && now - c->seen < LISTEN_TIME) {
+            there = !c->coordinator && c->epoch == host->epoch;
+            if (there && now - c->since < patience) {
+                side.changing = true;
+                there = false;
+            }
+        } else there = p->lost > 0 && host_lost > 0 && fabs(p->lost - host_lost) < 2 * PEER_TIMEOUT;
         if (there) add_player(w, &side, i);
     }
     return side;
@@ -536,7 +541,7 @@ static void settle_claims(OgSession *s) {
     bool away = s->alone && now < s->alone_until;
     Candidate mine, host;
     self_candidate(s, &mine);
-    Side here = {0, 0}, there = {0, 0};
+    Side here = {0, 0, false}, there = {0, 0, false};
 
     for (unsigned i = 0; i < s->candidate_count; i++) {
         const Candidate *c = &s->candidates[i];
@@ -547,6 +552,9 @@ static void settle_claims(OgSession *s) {
         if ((s->players[m].online && !s->alone) || doubted(s, m, 1)) continue;
         if (!away && now - c->since < LISTEN_TIME) continue;
         Side side = side_of(s, c, away ? 0 : PEER_TIMEOUT);
+        /* Hear again those who have just changed over. Nobody can delay this forever
+         * by changing over again and again. */
+        if (side.changing && now - c->since < 2 * LISTEN_TIME) continue;
         if (rival >= 0 && !stronger(w, &side, &there)) continue;
         there = side;
         host = *c;
@@ -662,6 +670,8 @@ void authority_receive(OgSession *s, Conn *c, uint8_t type, OgReader *r) {
             x.epoch = epoch;
             x.coordinator = true;
             follow(s, &x);
+            /* The last host said this, and the new one may not know it yet. */
+            s->players[successor].claims = 0;
         }
         session_event(s, "Coordinator handed over to %s", s->world->members[successor].name);
         return;
@@ -827,7 +837,7 @@ void authority_update(OgSession *s) {
      * the hosts whose version goes on. Do not wait forever for one that never lets
      * this player in. */
     const Candidate *host = NULL;
-    Side strongest = {0, 0};
+    Side strongest = {0, 0, false};
     for (unsigned i = 0; i < s->candidate_count; i++) {
         const Candidate *c = &s->candidates[i];
         int m = og_world_member(s->world, c->key);

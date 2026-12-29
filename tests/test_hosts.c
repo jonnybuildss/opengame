@@ -336,6 +336,14 @@ static OgSession *lonely_owner(Town *t, int guests) {
     return s;
 }
 
+static void stand_still(Town *t, int i) {
+    OgSession *s = t->s[i];
+    const OgMember *m = &s->world->members[local_index(s)];
+    t->walks[i] = false;
+    s->alone_position = (OgVec3){m->x, m->y, m->z};
+    s->alone_played = false;
+}
+
 static void decide(Town *t) {
     t->s[OWNER]->probing = true;
     t->s[OWNER]->probe_until = 0;
@@ -607,6 +615,67 @@ static void player_between_two_versions(Town *t) {
     say(t, OWNER, BEN, false, s->alone_epoch, s->alone_sequence);
     decide(t);
     CHECK(s->coordinator);
+}
+
+/* The same player stays there. The host must wait until this counts, or it goes on
+ * alone although the others play together. */
+static void player_changed_over(Town *t) {
+    OgSession *s = lonely_owner(t, 2);
+    for (double end = og_time() + 8; og_time() < end; pump(t, 0.2))
+        say(t, OWNER, ANN, true, s->alone_epoch, s->alone_sequence + 3);
+    say(t, OWNER, BEN, false, s->alone_epoch, s->alone_sequence);
+    decide(t);
+    CHECK(s->coordinator);
+    for (double end = og_time() + 5; og_time() < end; pump(t, 0.2)) {
+        say(t, OWNER, ANN, true, s->alone_epoch, s->alone_sequence + 3);
+        say(t, OWNER, BEN, false, s->alone_epoch, s->alone_sequence);
+    }
+    decide(t);
+    CHECK(!s->coordinator);
+}
+
+/* Somebody who changes over again and again must not delay the decision forever. */
+static void player_keeps_changing_over(Town *t) {
+    OgSession *s = lonely_owner(t, 2);
+    int turn = 0;
+    for (double end = og_time() + 15; og_time() < end; pump(t, 0.2)) {
+        say(t, OWNER, ANN, true, s->alone_epoch, s->alone_sequence + 3);
+        say(t, OWNER, BEN, false, s->alone_epoch + (turn++ / 5) % 2, s->alone_sequence);
+    }
+    say(t, OWNER, BEN, false, s->alone_epoch + 1, s->alone_sequence);
+    say(t, OWNER, BEN, false, s->alone_epoch, s->alone_sequence);
+    decide(t);
+    CHECK(s->coordinator && s->players[og_world_member(s->world, t->id[ANN].public_key)].claims == 1);
+}
+
+/* The owner says goodbye and names the next host, but only the other guest hears it and
+ * calls the next host in vain. Both go on alone until they meet. Nobody claimed anything
+ * wrong, so none of them must ignore the other one. */
+static void unheard_goodbye(Town *t) {
+    open_town(t, 2, false);
+    int next = memcmp(t->id[ANN].public_key, t->id[BEN].public_key, 32) < 0 ? ANN : BEN;
+    int guest = ANN + BEN - next;
+    OgSession *s = t->s[guest];
+    const OgMember *m = &s->world->members[og_world_member(s->world, t->id[next].public_key)];
+    t->side[next] = 1;
+    crash(t, OWNER);
+    OgWriter w;
+    og_writer_init(&w, 128);
+    og_put(&w, m->key, 32);
+    og_put_u32(&w, m->ip);
+    og_put_u16(&w, m->port);
+    og_put_u64(&w, s->world->epoch + 1);
+    og_put_u64(&w, s->world->sequence);
+    og_put(&w, s->world->head, 32);
+    OgReader r = og_reader(w.data, w.len);
+    authority_receive(s, server_connection(s), M_HANDOFF, &r);
+    og_writer_free(&w);
+    CHECK(server_connection(s) && same_key(server_connection(s)->key, t->id[next].public_key));
+    for (double end = og_time() + 20; og_time() < end &&
+         !(s->coordinator && t->s[next]->coordinator);) pump(t, 0.05);
+    CHECK(s->coordinator && t->s[next]->coordinator);
+    t->side[next] = 0;
+    CHECK(settle(t, 20) >= 0);
 }
 
 /* A guest lost the host for a moment and hears of another version with a higher
@@ -974,7 +1043,7 @@ static void empty_claims_and_another_version(Town *t) {
         minutes_pass(t, OWNER);
         for (double end = og_time() + 8; og_time() < end; pump(t, 0.2))
             say(t, OWNER, ANN, true, s->world->epoch + 5, 0);
-        s->alone_played = false;
+        stand_still(t, OWNER);
         decide(t);
         Conn *c = server_connection(s);
         CHECK(!s->coordinator && c);
@@ -1195,6 +1264,9 @@ static Scene scenes[] = {
     SCENE(two_groups_were_split),
     SCENE(group_with_a_new_number),
     SCENE(player_between_two_versions),
+    SCENE(player_changed_over),
+    SCENE(player_keeps_changing_over),
+    SCENE(unheard_goodbye),
     SCENE(guest_between_two_hosts),
     SCENE(guests_were_split_over_a_relay),
     SCENE(majority_went_on),

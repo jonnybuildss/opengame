@@ -65,14 +65,16 @@ has a newer version, this one decides which of them goes on:
    minute. This does not apply to headless hosts, on which nobody plays.
 
 Rules 2 to 4 wait until the other coordinator has claimed the same version for
-seven seconds. If this coordinator keeps its version, it raises its epoch above the
+seven seconds, and for another round if somebody has just joined it, because a player
+counts only after staying there for four seconds. If this coordinator keeps its version, it raises its epoch above the
 other one, which then follows. If the other one insists as well, the two count
 differently because they cannot reach the same players, and only the role decides.
 
 Some details protect a running world:
 
 - A player whose claim led to nothing is ignored for a minute, and for twice as long
-  each time, until a join between the two succeeds. In an election, a coordinator
+  each time, until a join between the two succeeds. This does not apply to a
+  successor named by the last coordinator, who may not know about it yet. In an election, a coordinator
   that does not let others in gets a second chance first.
 - A coordinator that followed another one and is refused goes back to its version.
 - A coordinator without other players announces the epoch and sequence that the
