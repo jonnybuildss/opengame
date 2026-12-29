@@ -229,12 +229,16 @@ static bool drop_aside(const OgPersistence *p, const Aside *a) {
     return a->count && path_of(p, path, old ? a->oldest_name : a->newest_name) && og_file_remove(path);
 }
 
-static bool fits(OgPersistence *p, uint64_t additional) {
-    refresh(p);
+static bool fits_cached(OgPersistence *p, uint64_t additional) {
     if (p->stats.disk_bytes <= p->stats.disk_limit &&
         additional <= p->stats.disk_limit - p->stats.disk_bytes) return true;
     set_status(p, "World storage limit reached");
     return false;
+}
+
+static bool fits(OgPersistence *p, uint64_t additional) {
+    refresh(p);
+    return fits_cached(p, additional);
 }
 
 /* The world itself is more important than the copies. */
@@ -612,14 +616,14 @@ static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
                 reduced.generation++;
                 reduced.has_backup = false;
                 memset(&reduced.backup, 0, sizeof(reduced.backup));
-                if (fits(p, 160) && write_manifest(p, &reduced)) {
+                if (fits_cached(p, 160) && write_manifest(p, &reduced)) {
                     cleanup(p, false);
                     next.generation = p->m.generation + 1;
                     next.has_backup = false;
                     memset(&next.backup, 0, sizeof(next.backup));
                 }
             }
-            if (!fits(p, needed)) goto done;
+            if (!fits_cached(p, needed)) goto done;
         }
     }
 
@@ -669,7 +673,7 @@ static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
 done:
     og_writer_free(&packed);
     og_writer_free(&journal);
-    refresh(p);
+    if (!ok) refresh(p);
     p->stats.last_save_ms = (og_time() - start) * 1000.0;
     return ok;
 }

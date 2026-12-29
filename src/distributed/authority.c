@@ -69,8 +69,11 @@ void authority_save_replica(OgSession *s, bool force) {
     if (!s->persistence) {
         /* Open an existing replica only after the player has consented. */
         char manifest0[1024], manifest1[1024];
-        og_path(manifest0, sizeof(manifest0), s->directory, "og-manifest-0");
-        og_path(manifest1, sizeof(manifest1), s->directory, "og-manifest-1");
+        if (!og_path(manifest0, sizeof(manifest0), s->directory, "og-manifest-0") ||
+            !og_path(manifest1, sizeof(manifest1), s->directory, "og-manifest-1")) {
+            session_status(s, "Replica directory path is too long");
+            return;
+        }
         OgWorldBinding binding;
         int bound = og_binding_read(s->directory, &binding);
         if (bound < 0 || (bound > 0 && !og_equal(binding.network, s->network.id, 32))) {
@@ -539,7 +542,7 @@ static void settle_claims(OgSession *s) {
     int me = local_index(s), rival = -1;
     double now = og_time();
     bool away = s->alone && now < s->alone_until;
-    Candidate mine, host;
+    Candidate mine, host = {0};
     self_candidate(s, &mine);
     Side here = {0, 0, false}, there = {0, 0, false};
 

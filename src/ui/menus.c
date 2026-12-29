@@ -514,7 +514,6 @@ static void updates_menu(App *a) {
     ui_field(a, "Alternative update mirror", a->settings.update_mirror, sizeof(a->settings.update_mirror), false);
     if (ui_button(a, "Save update sources")) app_apply_settings(a, true);
     if (ui_button(a, "Reload live assets and configuration")) {
-        extern void app_reload(App *, bool);
         app_reload(a, true);
     }
     if (ui_button(a, "Export current assets to live directory")) {
@@ -566,7 +565,6 @@ static void saves_menu(App *a) {
                 size_t needed = encoded.len;
                 og_writer_free(&encoded);
                 if (ok) {
-                    extern uint64_t app_disk_remaining(App *a);
                     if (needed > app_disk_remaining(a)) {
                         app_notice(a, "Backup would exceed the disk budget.");
                         ok = false;

@@ -451,7 +451,7 @@ static void cast_sun(ClGL *g) {
     for (int i = 0; i < count; i++) {
         float radius = radii[count - 1][i], texel = 2 * radius / (float)g->shadows.size;
         OgF3 center = f3(g->forward[0] * radius * .6f, 0, g->forward[2] * radius * .6f);
-        center = f3_mul(center, cp > .2f ? 1 : 0);
+        center = f3_mul(center, cp > .2f ? 1.0f : 0.0f);
         double wx = right.x * c.x + right.y * c.y + right.z * c.z, wy = up.x * c.x + up.y * c.y + up.z * c.z;
         float x = (float)(floor((wx + f3_dot(right, center)) / texel) * texel - wx);
         float y = (float)(floor((wy + f3_dot(up, center)) / texel) * texel - wy);
@@ -506,7 +506,7 @@ static void look_from_above(ClGL *g) {
         key += og_mix64(d->mesh->id);
         count++;
     }
-    f->texel[3] = count > 0;
+    f->texel[3] = count > 0 ? 1.0f : 0.0f;
     if (!count || key == g->above_key) return;
     g->above_key = key;
     begin_shadow(g, g->above.frames[0], g->above.size, &f->above);

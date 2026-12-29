@@ -85,7 +85,7 @@ static void spawn_pedestrian(App *a, CityPedestrian *p, bool initial) {
         p->bx=bx; p->bz=bz;
         p->along=rndf(c)*223.2;
         p->direction=(rnd(c)&1)?1:-1;
-        p->speed=1.1+rndf(c)*.55;
+        p->speed=(float)(1.1+rndf(c)*.55);
         p->variant=(uint8_t)(1+rnd(c)%7);
         p->animation=(float)(rndf(c)*6);
         p->talk_until=0;

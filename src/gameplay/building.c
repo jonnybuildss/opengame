@@ -148,9 +148,7 @@ bool og_build_block_connects(int kind) {
 
 bool og_build_meta_open(uint16_t meta) { return (meta & OG_BLK_META_OPEN) != 0; }
 uint16_t og_build_meta_set_open(uint16_t meta, bool open) {
-    if (open) meta |= OG_BLK_META_OPEN;
-    else meta &= (uint16_t)~OG_BLK_META_OPEN;
-    return meta & OG_BLK_META_MAX;
+    return (uint16_t)((open ? meta | OG_BLK_META_OPEN : meta & ~OG_BLK_META_OPEN) & OG_BLK_META_MAX);
 }
 
 void og_build_reset_member(OgBuild *b, int index) {

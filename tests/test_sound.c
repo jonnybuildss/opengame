@@ -344,10 +344,10 @@ static void test_street(void) {
         street_init(s);
         memset(&scene, 0, sizeof(scene));
         scene.music.station = CL_RADIO_OFF;
-        scene.city = i & 1 ? 1 : 0;
-        scene.nature = i & 1 ? 0 : 1;
-        scene.night = i & 2 ? 1 : 0;
-        scene.rain = scene.wind = i & 4 ? 1 : 0;
+        scene.city = i & 1 ? 1.0f : 0.0f;
+        scene.nature = 1.0f - scene.city;
+        scene.night = i & 2 ? 1.0f : 0.0f;
+        scene.rain = scene.wind = i & 4 ? 1.0f : 0.0f;
         for (int k = 0; k < CALL_KINDS; k++) s->wait[k] = .1f * (float)k;
         Heard all = hear(s, &scene, 3);
         CHECK(all.left > .0001 && all.peak < 1 && all.left < .3);

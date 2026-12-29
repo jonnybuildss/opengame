@@ -115,7 +115,7 @@ static void add_engine(Street *s, const ClScene *scene, DspBus *out, float volum
 static void add_horn(Horn *h, bool on, float hz, float left, float right, float reverb, DspBus *out) {
     if (!on && h->level < .001f) return;
     float before = h->level;
-    glide(&h->level, on ? 1 : 0, on ? .012f : .035f);
+    glide(&h->level, on ? 1.0f : 0.0f, on ? .012f : .035f);
     DspTuning t = dsp_tune(OG_MIN(hz * 7, 4000.0f), .9f);
     float step[2] = {hz / DSP_RATE, hz * 1.26f / DSP_RATE};
     for (int i = 0; i < DSP_BLOCK; i++) {

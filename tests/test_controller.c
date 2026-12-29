@@ -143,8 +143,8 @@ static void test_buttons(void) {
             reset();
             step(expected[u].use, 0);
             pad.buttons = OG_PAD_BIT(build[i].button);
-            pad.left_trigger = build[i].button == OG_PAD_LEFT_TRIGGER;
-            pad.right_trigger = build[i].button == OG_PAD_RIGHT_TRIGGER;
+            pad.left_trigger = build[i].button == OG_PAD_LEFT_TRIGGER ? 1.0f : 0.0f;
+            pad.right_trigger = build[i].button == OG_PAD_RIGHT_TRIGGER ? 1.0f : 0.0f;
             step(expected[u].use, 0);
             int down = 0;
             for (int k = 0; k < OG_KEY_COUNT; k++) down += in.down[k];
