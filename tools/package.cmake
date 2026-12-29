@@ -34,6 +34,8 @@ elseif(PLATFORM STREQUAL "macos")
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>OpenGame finds worlds in your home and asks your router to let friends on the internet join.</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>

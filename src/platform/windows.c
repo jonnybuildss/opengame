@@ -1,5 +1,6 @@
 #include "windows_internal.h"
 #include <bcrypt.h>
+#include <iphlpapi.h>
 #include <mswsock.h>
 #include <psapi.h>
 #include <process.h>
@@ -725,6 +726,62 @@ uint32_t og_local_ip(void) {
     }
     closesocket(fd);
     return result;
+}
+
+uint32_t og_gateway_ip(void) {
+    MIB_IPFORWARDROW route;
+    if (GetBestRoute(htonl(0xc0000201u), 0, &route) != NO_ERROR) return 0; /* 192.0.2.1, see above */
+    uint32_t ip = ntohl(route.dwForwardNextHop);
+    return ip == og_local_ip() ? 0 : ip;
+}
+
+/* TCP */
+struct OgTcp { SOCKET fd; };
+
+OgTcp *og_tcp_open(OgAddr to) {
+    if (!winsock_ready()) return NULL;
+    OgTcp *t = og_calloc(1, sizeof(*t));
+    if (!t) return NULL;
+    t->fd = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0,
+                       WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    u_long nonblock = 1;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(to.port);
+    addr.sin_addr.s_addr = htonl(to.ip);
+    if (t->fd == INVALID_SOCKET || ioctlsocket(t->fd, FIONBIO, &nonblock) != 0 ||
+        (connect(t->fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
+        og_tcp_close(t);
+        return NULL;
+    }
+    return t;
+}
+
+void og_tcp_close(OgTcp *t) {
+    if (!t) return;
+    if (t->fd != INVALID_SOCKET) closesocket(t->fd);
+    og_free(t);
+}
+
+/* What a failed call means: 0 for later, -1 for the end. */
+static int tcp_result(OgTcp *t) {
+    int error = WSAGetLastError(), len = sizeof(error);
+    if (error == WSAEWOULDBLOCK || error == WSAEINTR) return 0;
+    if (error != WSAENOTCONN) return -1;
+    return getsockopt(t->fd, SOL_SOCKET, SO_ERROR, (char *)&error, &len) == 0 && !error ? 0 : -1;
+}
+
+int og_tcp_send(OgTcp *t, const void *data, size_t len) {
+    if (!t || !data || !len) return -1;
+    int n = send(t->fd, (const char *)data, (int)OG_MIN(len, (size_t)INT_MAX), 0);
+    return n >= 0 ? n : tcp_result(t);
+}
+
+int og_tcp_recv(OgTcp *t, void *data, size_t cap) {
+    if (!t || !data || !cap) return -1;
+    int n = recv(t->fd, (char *)data, (int)OG_MIN(cap, (size_t)INT_MAX), 0);
+    return n > 0 ? n : n < 0 ? tcp_result(t) : -1;
 }
 
 /* Processes */

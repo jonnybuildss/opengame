@@ -166,6 +166,10 @@ static void session_config(App *a, OgSessionConfig *c, const char *relative) {
     c->use_relay = false;
     const char *relay = a->opt.relay[0] ? a->opt.relay : a->settings.relay_address;
     if (relay[0] && og_addr_parse(relay, OG_DEFAULT_PORT, &c->relay)) c->use_relay = true;
+    c->internet = a->settings.internet != 0;
+    const char *outside = a->opt.internet_address[0] ? a->opt.internet_address : a->settings.internet_address;
+    if (outside[0] && !c->loopback_only)
+        og_addr_parse(outside, c->port ? c->port : OG_DEFAULT_PORT, &c->outside);
     if (a->compat.network.name[0]) {
         a->compat.policy = a->policy_raw;
         a->compat.policy_len = a->policy_len;
@@ -286,6 +290,8 @@ static void reset_player(App *a) {
     cl_entities_clear(&a->entities);
     memset(a->chat, 0, sizeof(a->chat));
     og_wipe(a->generated_invite, sizeof(a->generated_invite));
+    a->invite_limit = 0;
+    a->internet_reported = OG_ROUTER_OFF;
 }
 
 static void attach_session(App *a, OgSession *s, OgPersistence *p, const char *relative, bool joined) {
@@ -486,8 +492,12 @@ static bool join_common(App *a, const char *address, bool public_world) {
     if (!world_path(a, relative, path)) return false;
     OgSessionConfig c;
     session_config(a, &c, relative);
-    /* Joining clients use an ephemeral local port unless explicitly requested. */
-    if (!a->opt.has_port) c.port = 0;
+    /* Joining clients use an ephemeral local port unless explicitly requested. The
+     * address on the internet belongs to the port of a host. */
+    if (!a->opt.has_port) {
+        c.port = 0;
+        c.outside = (OgAddr){0, 0};
+    }
     double start = og_time();
     OgSession *s = public_world ? og_session_join_public(address, &a->identity, path, &c) :
                                   og_session_join(address, &a->identity, path, &c);
@@ -539,6 +549,8 @@ bool app_resume_session(App *a) {
 bool app_join(App *a, const char *invitation) { return join_common(a, invitation, false); }
 bool app_join_public(App *a, const char *address) { return join_common(a, address, true); }
 
+static int host_port(const App *a) { return a->opt.has_port ? a->opt.port : a->settings.port; }
+
 bool app_host(App *a) {
     if (!a->session) return false;
     if (a->hosting) return true;
@@ -546,14 +558,45 @@ bool app_host(App *a) {
         app_notice(a, "Multiplayer is unavailable: %.140s", a->local.error);
         return false;
     }
-    uint16_t port = (uint16_t)(a->opt.has_port ? a->opt.port : a->settings.port);
-    if (!og_session_host(a->session, port)) {
+    if (!og_session_host(a->session, (uint16_t)host_port(a))) {
         app_notice(a, "Could not host world: %.140s", og_session_status(a->session));
         return false;
     }
     a->hosting = true;
     app_notice(a, "World is now hosting multiplayer.");
     return true;
+}
+
+const char *app_internet_text(const App *a, int *forward) {
+    OgRouterState state = og_session_internet(a->session, NULL);
+    *forward = 0;
+    if (state == OG_ROUTER_OFF) return "";
+    if (state == OG_ROUTER_ASKING) return "Asking your router to let friends on the internet in...";
+    if (state == OG_ROUTER_OPEN) return "Friends can join over the internet.";
+    if (a->settings.relay_address[0] || a->opt.relay[0]) return "Friends on the internet can join through the relay.";
+    if (state == OG_ROUTER_SHARED)
+        return "Your router has no internet address of its own, so friends on the internet need a relay.";
+    if (state == OG_ROUTER_BLOCKED)
+        return "This computer does not let the game talk to your router. On a Mac, allow OpenGame in the "
+               "system settings under Privacy & Security, Local Network.";
+    *forward = host_port(a);
+    return "Your router does not let friends on the internet in. Turn on UPnP in the router, or forward "
+           "this port to this computer and enter your internet address in the network settings:";
+}
+
+bool app_internet_pending(const App *a) {
+    OgRouterState state = og_session_internet(a->session, NULL);
+    return state == OG_ROUTER_ASKING || state == OG_ROUTER_BLOCKED;
+}
+
+void app_report_internet(App *a) {
+    OgRouterState state = og_session_internet(a->session, NULL);
+    if (state == OG_ROUTER_ASKING || state == a->internet_reported) return;
+    a->internet_reported = state;
+    int forward;
+    const char *text = app_internet_text(a, &forward);
+    if (forward) fprintf(stderr, "%s UDP %d\n", text, forward);
+    else if (text[0]) fprintf(stderr, "%s\n", text);
 }
 
 static void submit_position(App *a) {

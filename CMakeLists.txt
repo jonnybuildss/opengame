@@ -74,7 +74,7 @@ target_compile_definitions(og_engine PUBLIC
 
 if(WIN32)
   target_compile_definitions(og_engine PUBLIC _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
-  target_link_libraries(og_engine PUBLIC ws2_32 bcrypt winmm user32 gdi32 winhttp shell32 advapi32 ole32)
+  target_link_libraries(og_engine PUBLIC ws2_32 iphlpapi bcrypt winmm user32 gdi32 winhttp shell32 advapi32 ole32)
 else()
   target_compile_definitions(og_engine PUBLIC _GNU_SOURCE _FILE_OFFSET_BITS=64)
   find_package(Threads REQUIRED)

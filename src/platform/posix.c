@@ -21,6 +21,7 @@
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
+#include <net/route.h>
 #include <sys/sysctl.h>
 #include <sys/random.h>
 #else
@@ -686,6 +687,106 @@ uint32_t og_local_ip(void) {
         freeifaddrs(list);
     }
     return result;
+}
+
+uint32_t og_gateway_ip(void) {
+    uint32_t result = 0;
+#ifdef __APPLE__
+    int query[6] = {CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_GATEWAY};
+    size_t len = 0;
+    if (sysctl(query, 6, NULL, &len, NULL, 0) != 0 || !len) return 0;
+    uint8_t *data = og_alloc(len);
+    if (!data) return 0;
+    if (sysctl(query, 6, data, &len, NULL, 0) != 0) len = 0;
+    struct rt_msghdr h;
+    for (size_t at = 0; !result && len - at >= sizeof(h); at += h.rtm_msglen) {
+        memcpy(&h, data + at, sizeof(h));
+        if (h.rtm_msglen < sizeof(h) || h.rtm_msglen > len - at) break;
+        /* Routes of a single interface serve only programs that ask for them. */
+        if ((h.rtm_addrs & (RTA_DST | RTA_GATEWAY)) != (RTA_DST | RTA_GATEWAY) ||
+            !(h.rtm_flags & RTF_UP) || (h.rtm_flags & RTF_IFSCOPE)) continue;
+        uint32_t ip[2] = {0, 0}; /* destination and router */
+        size_t p = at + sizeof(h), end = at + h.rtm_msglen;
+        bool valid = true;
+        for (int i = 0; i < 2 && valid; i++) {
+            size_t n = p < end ? data[p] : 0;
+            valid = p < end && n <= end - p && (n < 2 || data[p + 1] == AF_INET);
+            for (size_t b = 0; valid && b < 4; b++) ip[i] = ip[i] << 8 | (4 + b < n ? data[p + 4 + b] : 0u);
+            p += n ? (n + 3) & ~(size_t)3 : 4;
+        }
+        if (valid && !ip[0]) result = ip[1];
+    }
+    og_free(data);
+#else
+    FILE *f = fopen("/proc/net/route", "re");
+    if (!f) return 0;
+    char line[256];
+    unsigned best = UINT_MAX;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned to, by, flags, metric, mask;
+        if (sscanf(line, "%*s %x %x %x %*u %*u %u %x", &to, &by, &flags, &metric, &mask) != 5) continue;
+        if (to || mask || (flags & 3) != 3 || metric >= best) continue; /* not up or not a router */
+        best = metric;
+        result = ntohl(by);
+    }
+    fclose(f);
+#endif
+    return result;
+}
+
+/* TCP */
+struct OgTcp { int fd; };
+
+OgTcp *og_tcp_open(OgAddr to) {
+    OgTcp *t = og_calloc(1, sizeof(*t));
+    if (!t) return NULL;
+    t->fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int flags = t->fd < 0 ? -1 : fcntl(t->fd, F_GETFL);
+    bool ok = flags >= 0 && fcntl(t->fd, F_SETFD, FD_CLOEXEC) == 0 &&
+              fcntl(t->fd, F_SETFL, flags | O_NONBLOCK) == 0;
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    ok = ok && setsockopt(t->fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) == 0;
+#endif
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(to.port);
+    addr.sin_addr.s_addr = htonl(to.ip);
+    ok = ok && (connect(t->fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 || errno == EINPROGRESS);
+    if (!ok) { og_tcp_close(t); return NULL; }
+    return t;
+}
+
+void og_tcp_close(OgTcp *t) {
+    if (!t) return;
+    if (t->fd >= 0) close(t->fd);
+    og_free(t);
+}
+
+/* What a failed call means: 0 for later, -1 for the end. */
+static int tcp_result(OgTcp *t) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
+    if (errno != ENOTCONN) return -1;
+    int error = 0;
+    socklen_t len = sizeof(error);
+    return getsockopt(t->fd, SOL_SOCKET, SO_ERROR, &error, &len) == 0 && !error ? 0 : -1;
+}
+
+int og_tcp_send(OgTcp *t, const void *data, size_t len) {
+    if (!t || !data || !len) return -1;
+#ifdef MSG_NOSIGNAL
+    ssize_t n = send(t->fd, data, OG_MIN(len, (size_t)INT_MAX), MSG_NOSIGNAL);
+#else
+    ssize_t n = send(t->fd, data, OG_MIN(len, (size_t)INT_MAX), 0);
+#endif
+    return n >= 0 ? (int)n : tcp_result(t);
+}
+
+int og_tcp_recv(OgTcp *t, void *data, size_t cap) {
+    if (!t || !data || !cap) return -1;
+    ssize_t n = recv(t->fd, data, OG_MIN(cap, (size_t)INT_MAX), 0);
+    return n > 0 ? (int)n : n < 0 ? tcp_result(t) : -1;
 }
 
 /* Processes */

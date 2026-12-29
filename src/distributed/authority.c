@@ -329,13 +329,18 @@ static void promote(OgSession *s, uint64_t epoch) {
     s->writable = true;
     s->probing = false;
     s->server_conn = 0;
+    session_open_router(s, w->members[me].port);
+    /* From now on, this player lists the others. */
+    uint32_t home = session_host_ip(s);
+    for (int i = 0; home && i < w->member_count; i++)
+        if (w->members[i].port && !og_ip_public(w->members[i].ip)) w->members[i].ip = home;
+    authority_probe(s); /* a router lets in only those who have been sent something */
 
     uint64_t base = OG_MAX(w->epoch, s->highest_epoch);
     w->epoch = epoch > base ? epoch : base + 1;
     s->highest_epoch = w->epoch;
     memcpy(w->coordinator, s->identity.public_key, 32);
-    w->members[me].ip = s->config.loopback_only ? 0x7f000001u : og_local_ip();
-    w->members[me].port = og_udp_port(s->socket);
+    session_list_self(s);
 
     s->alone = false;
     for (int i = 0; i < w->member_count; i++) {
@@ -619,7 +624,8 @@ bool og_session_reconnect(OgSession *s) {
 }
 
 static void send_vote_request(OgSession *s) {
-    uint64_t proposed = OG_MAX(s->world->epoch, s->highest_epoch) + 1;
+    /* Nobody votes twice for one epoch, so another round needs another one. */
+    uint64_t proposed = OG_MAX(OG_MAX(s->world->epoch, s->highest_epoch), s->voted_epoch) + 1;
     s->proposed_epoch = proposed;
     s->vote_requested = true;
     s->vote_count = 1;

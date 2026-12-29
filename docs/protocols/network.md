@@ -121,7 +121,100 @@ Only public worlds send discovery announcements or answer discovery queries.
 Announcements contain the world name, world identifier, port, and player count.
 Discovery entries expire after eight seconds.
 
-## Relays and NAT limitations
+Queries from internet addresses outside the host's own /16 network get no answer.
+The answer is longer than the query, so a stranger who forges the sender could
+otherwise direct the difference at somebody else.
+
+## Reaching a host over the internet
+
+Most players sit behind a router that drops packets nobody asked for. With
+`OgSessionConfig.internet`, `og_session_host` asks this router to pass the game's
+UDP port on. `src/networking/router.c` tries two protocols:
+
+1. **NAT-PMP** (RFC 6886) needs one packet for the router's address on the
+   internet and one for the port. Each question is repeated up to three times, a
+   quarter of a second apart.
+2. **UPnP** follows if NAT-PMP brings no result: a search, the router's
+   description, and the calls `GetExternalIPAddress` and `AddPortMapping`. If
+   another computer already uses the port, the game asks for up to three others.
+
+Nothing waits for the router. `og_session_internet` returns the state and, once
+the port is open, the address on the internet. The entry lasts one hour and is
+renewed every ten minutes, because a router that restarts forgets it. Ending the
+session deletes it. Some routers know only permanent entries; after a crash, theirs
+stays until the game hosts again. Every ten seconds the game checks whether the
+computer has moved to another network, and then asks the router there.
+
+After a failure, the game asks again every 15 seconds, because the player may just be
+changing the router's settings. macOS sends nothing to devices in the home network
+until the player allows it. The game notices that nothing gets out, says so in the
+multiplayer menu, and tries again every second.
+
+`OgSessionConfig.outside` replaces the router for players who know the address,
+for example because they forward the port themselves.
+
+Invitations and direct addresses then contain both addresses. A joining player
+sends the Hello to them in turn, every 0.3 seconds, so the attempt succeeds at home
+and elsewhere without a setting. An answer with another identity than the pinned
+one, such as that of a neighbor's game at the same home address, moves the attempt
+on. After an interruption, the address where the host was last reached comes
+first. It may have changed since the invitation, as authenticated packets update
+the path.
+
+### Invitations
+
+An invitation is `og1i:` and a direct address `og1a:`, followed by these fields in
+hexadecimal digits:
+
+| Field | Bytes |
+| --- | --- |
+| Flags: invitation (1), relay (2), address on the internet (4) | 1 |
+| Address and port in the home network | 6 |
+| Host identity | 32 |
+| World identifier | 16 |
+| Relay address and port, with flag 2 | 6 |
+| Internet address and port, with flag 4 | 6 |
+| Token, expiry time, and role, with flag 1 | 41 |
+| Signature of the host | 64 |
+
+Versions up to 0.2.1 reject flag 4. The host therefore sets it only if a router has
+opened the port or the player has entered an address.
+
+### When another player takes over
+
+Players in other homes must then find the new host, whose router expects nobody. Four
+things let them play on without a server in between:
+
+- **Sending opens a router.** It lets in answers from an address that something was
+  sent to. During an election everybody contacts everybody, and a new host contacts
+  all others at once, visitors included. Most routers keep a player's port, so the
+  address that the last host saw is also right for the others.
+- **The new host asks its own router** for the port at which the others already look
+  for it, if this player's setting allows it. This also admits players whose router
+  uses another port for each address it sends to.
+- **The list of members has one author.** The last host listed players in its own home
+  with their addresses there. Others therefore combine the port with the address at
+  which they reached that host, and a new host corrects its list this way.
+- **Players with the same internet address share a home,** but few routers lead back
+  into it. The Hello also goes to everybody in the home network, and only the player
+  with the pinned identity can answer it.
+
+A host that leaves repeats its last message twice, because afterwards nobody could.
+
+An invitation stays valid. If its author has returned as a guest, that player's game
+sends members and holders of an open invitation on to the new host. Others learn
+nothing.
+
+### Limits
+
+- After a change of hosts, two players find each other only through a relay if one
+  router uses another port for each address and the other one opens no port on
+  request. Each of them then goes on alone.
+- A router without an internet address of its own cannot help. This includes
+  carrier-grade NAT and a router behind another router. These hosts need a relay.
+- There is no STUN, ICE, or TURN, because no server belongs to the game.
+
+## Relays
 
 `include/og/relay.h` provides an optional relay.
 
@@ -147,11 +240,10 @@ a relay.
 The relay can observe addresses, identities, and traffic sizes. It cannot read
 or modify authenticated session contents without detection.
 
-Direct connections require the host's UDP port to be reachable. The implementation
-does not include UPnP, STUN, ICE, or TURN. Symmetric NATs, carrier-grade NAT, and
-restrictive firewalls may require a relay. Players should not need to disable
-their firewalls, although an operating system may ask whether to allow the game
-to receive connections.
+Direct connections require the host's UDP port to be reachable. If the router does
+not open it, a relay is the way around. Players should not need to disable their
+firewalls, although an operating system may ask whether to allow the game to
+receive connections.
 
 ## Peer update exchange
 

@@ -38,6 +38,16 @@ static bool kicked(OgSession *s, const uint8_t key[32]) {
     return false;
 }
 
+static bool invite_open(const OgInvite *v) {
+    return !v->revoked && v->expires > og_unix_time() && v->uses < v->max_uses;
+}
+
+bool game_expects_guests(const OgSession *s) {
+    for (int i = 0; s->ready && i < s->world->invite_count; i++)
+        if (invite_open(&s->world->invites[i])) return true;
+    return false;
+}
+
 bool game_access(OgSession *s, const uint8_t key[32], const uint8_t *token, uint8_t *role, int *invite) {
     OgWorld *w = s->world;
     *invite = -1;
@@ -48,11 +58,9 @@ bool game_access(OgSession *s, const uint8_t key[32], const uint8_t *token, uint
     if (token && !og_is_zero(token, 32)) {
         uint8_t h[32];
         og_hash(h, token, 32);
-        uint64_t now = og_unix_time();
         for (int i = 0; i < w->invite_count; i++) {
             OgInvite *v = &w->invites[i];
-            if (og_equal(v->token_hash, h, 32) && !v->revoked && v->expires > now &&
-                v->uses < v->max_uses &&
+            if (og_equal(v->token_hash, h, 32) && invite_open(v) &&
                 (og_is_zero(v->bound_key, 32) || same_key(v->bound_key, key))) {
                 valid_invite = i;
                 break;

@@ -23,7 +23,7 @@ typedef struct {
     char name[32];
     char identity_backup[CL_PATH], identity_restore[CL_PATH];
     char export_assets[CL_PATH];
-    char relay[64];
+    char relay[64], internet_address[64];
     char managed_child[CL_PATH];
     bool headless, dedicated, host, help, version;
     bool no_updates, no_audio, no_cache, no_relaunch, loopback;
@@ -202,6 +202,9 @@ typedef struct {
     int invite_role, create_access;
     int invite_uses;
     char invite_bound[65];
+    double invite_limit;   /* a wanted invitation waits for the router until then */
+    bool invite_everywhere; /* the invitation also works outside this home */
+    OgRouterState internet_reported;
     char public_address[64];
     char friend_key[65];
     bool rotation_pending;
@@ -310,6 +313,14 @@ void app_notice(App *a, const char *fmt, ...);
 void app_reload(App *a, bool force);
 uint64_t app_disk_remaining(App *a);
 void app_screen(App *a, AppScreen screen);
+
+/* What the router says about friends on the internet, or "". forward becomes the port
+ * that the player should forward by hand, or 0. */
+const char *app_internet_text(const App *a, int *forward);
+/* Whether that may change within seconds, so that an invitation should wait for it. */
+bool app_internet_pending(const App *a);
+/* For a host without a window: write it to the terminal when it changes. */
+void app_report_internet(App *a);
 bool app_create(App *a, const char *name, uint64_t seed);
 bool app_load(App *a, const char *which);
 bool app_join(App *a, const char *invitation);

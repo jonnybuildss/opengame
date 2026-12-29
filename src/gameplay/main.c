@@ -285,6 +285,12 @@ static int game_main(int argc, char **argv) {
     }
     if (a->opt.host && !app_host(a)) goto fail;
     if (a->opt.print_invite) {
+        /* The router may first have to let friends on the internet in. */
+        double limit = og_time() + OG_ROUTER_WAIT;
+        while (app_internet_pending(a) && og_time() < limit && !cl_interrupted) {
+            og_session_update(a->session, 0.01);
+            og_sleep_ms(10);
+        }
         if (!og_session_invite(a->session, OG_ROLE_MEMBER, 3600,
                                a->generated_invite, sizeof(a->generated_invite))) {
             report_error("Could not create invitation.\n");
@@ -327,6 +333,7 @@ static int game_main(int argc, char **argv) {
                 }
                 if (steps == 30) a->accumulator = 0;
                 og_session_update(a->session, dt);
+                if (a->opt.headless) app_report_internet(a);
                 app_sync_identity(a);
                 poll_messages(a);
                 if (a->session && !a->player_ready) app_tick(a, 0);

@@ -26,6 +26,7 @@ with traffic, or modify saved files.
 | Incorrect distributed results | Redundant computation and local recomputation |
 | Corrupted saves | Checksums, journal chains, and backup checkpoints |
 | Malicious updates | Hash verification; the updater must verify official signed manifests |
+| Devices at home that pose as the router | Only the router's address counts, requests go only back to it, and its text cannot add anything to a request |
 
 ## Trust assumptions
 
@@ -74,3 +75,13 @@ replicas fail or if a coordinator fails before replication completes.
 - Network denial of service remains possible.
 - The relay forwards traffic for any registered endpoint and therefore depends
   on its own rate and bandwidth limits.
+- A host whose router opened the port can be reached by anyone on the internet who
+  finds it. Only a public world admits strangers this way; the other access modes
+  still require an invitation, a friend entry, or an administrative role.
+- An invitation contains the host's internet address, which reveals the provider
+  and the approximate location. It should be sent only to people the host trusts.
+- Members of a world know each other's internet addresses, because everybody must be
+  able to find the others if the host disappears.
+- NAT-PMP and UPnP have no passwords. Any device at home can change the router's
+  entries, with or without the game. It can cut the connection this way, but not
+  take the host's place, because joining players check the pinned key.

@@ -6,7 +6,7 @@ typedef enum {
     O_SEED, O_HOST, O_JOIN, O_PORT, O_SCREENSHOT, O_FRAMES, O_SECONDS,
     O_WIDTH, O_HEIGHT, O_NAME, O_ID_BACKUP, O_ID_RESTORE, O_FORCE,
     O_NO_UPDATES, O_NO_AUDIO, O_NO_CACHE, O_NO_RELAUNCH, O_INSTALL,
-    O_LOOPBACK, O_LOW, O_DISTANCE, O_RELAY, O_EXPORT_ASSETS, O_INVITE,
+    O_LOOPBACK, O_LOW, O_DISTANCE, O_RELAY, O_INTERNET, O_EXPORT_ASSETS, O_INVITE,
     O_DIAG, O_YAW, O_PITCH, O_SCREEN,     O_JOIN_PUBLIC, O_RELAY_SERVER, O_RELAY_CLIENTS, O_RELAY_BANDWIDTH,
     O_PREVIEW, O_HOUR, O_WEATHER, O_MANAGED, O_RESUME, O_COUNT
 } Option;
@@ -41,6 +41,7 @@ static const struct { const char *name; bool value; const char *help; } options[
     {"--low-spec", false, "Enable low-spec rendering for this run"},
     {"--render-distance", true, "Set render distance in chunks (1-8)"},
     {"--relay", true, "Use a community relay at numeric IPv4:port"},
+    {"--internet-address", true, "Put this numeric IPv4:port into invitations, for a port you forward yourself"},
     {"--export-assets", true, "Export generated assets to PATH and exit"},
     {"--print-invite", false, "Print a hosting invitation to standard output"},
     {"--diagnostics", false, "Enable diagnostics and print a final summary"},
@@ -165,6 +166,12 @@ bool cli_parse(AppOptions *o, int argc, char **argv, char *error, size_t cap) {
             if (!cl_parse_int(v, 1, CL_MAX_CHUNK_RADIUS, &n)) return fail(error, cap, "Invalid render distance", v);
             o->render_distance = (int)n; break;
         case O_RELAY: COPY(relay); break;
+        case O_INTERNET: {
+            OgAddr addr;
+            if (!og_addr_parse(v, OG_DEFAULT_PORT, &addr) || !addr.ip || !addr.port)
+                return fail(error, cap, "Invalid internet address", v);
+            COPY(internet_address); break;
+        }
         case O_EXPORT_ASSETS: COPY(export_assets); break;
         case O_INVITE: o->print_invite = true; break;
         case O_DIAG: o->diagnostics = true; break;

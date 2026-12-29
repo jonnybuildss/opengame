@@ -101,6 +101,8 @@ bool spawn_managed(App *a, const char *exe, int argc, char **argv, bool restart)
         }
         if (a->opt.no_audio) args[n++] = "--no-audio";
         if (a->opt.loopback) args[n++] = "--loopback";
+        if (a->opt.relay[0]) { args[n++] = "--relay"; args[n++] = a->opt.relay; }
+        if (a->opt.internet_address[0]) { args[n++] = "--internet-address"; args[n++] = a->opt.internet_address; }
     }
     args[n++] = "--managed-child";
     args[n++] = a->install_dir;

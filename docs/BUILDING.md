@@ -176,6 +176,8 @@ Open a world and use the multiplayer menu to host it and create an invitation. S
 ./build/opengame --data-dir ./guest-data --join <invitation>
 ```
 
+The game asks the host's router to let friends on the internet in. Most home routers do this if UPnP or NAT-PMP is turned on. Otherwise, forward the UDP port to the host's computer and add the internet address to invitations with `--internet-address 203.0.113.5:27840`, or enter it in the network settings.
+
 Allow the game's UDP port through the operating system firewall if prompted. There is no need to disable the firewall. Networks that prevent direct connections can use an independently operated relay:
 
 ```sh

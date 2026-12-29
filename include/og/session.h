@@ -3,6 +3,7 @@
 #include "og/persistence.h"
 #include "og/platform.h"
 #include "og/compat.h"
+#include "og/router.h"
 
 #define OG_DEFAULT_PORT 27840
 #define OG_DISCOVERY_PORT 27841
@@ -79,6 +80,8 @@ typedef struct {
     unsigned tick_rate;
     OgAddr relay;           /* optional community relay */
     bool use_relay;
+    bool internet;          /* a host asks the router to let players in from the internet */
+    OgAddr outside;         /* the address of a host on the internet, if the player knows it */
     /* Optional network and release configuration, copied when the session is
      * created. NULL uses the build's default network. */
     const struct OgSessionCompat *compat;
@@ -145,6 +148,8 @@ OgSession *og_session_join(const char *invitation, const OgIdentity *identity,
 void og_session_destroy(OgSession *s); /* graceful departure and final save */
 
 bool og_session_host(OgSession *s, uint16_t port);
+/* Whether players on the internet can reach this host, and at which address. */
+OgRouterState og_session_internet(const OgSession *s, OgAddr *outside);
 void og_session_update(OgSession *s, double dt);
 OgWorld *og_session_world(OgSession *s);
 const OgIdentity *og_session_identity(OgSession *s);
