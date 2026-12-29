@@ -42,6 +42,10 @@ buildings, chests, protected areas, and what others own in the economy. It also 
 packets and handshakes, and joins a world over a connection that loses, damages,
 repeats, and reorders packets.
 
+`test_civ` lets honest worlds live for thousands of days. The attack tests carry out every
+operation of the economy, also where every number is as high as it may be, and check that
+the world stays valid and that everything it refers to exists.
+
 `test_hostile_play` runs the game without a window. It opens the menus, the map, and the
 view in well-formed worlds full of odd numbers, which a dishonest host can send, and
 presses any keys there.

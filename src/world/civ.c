@@ -1417,6 +1417,7 @@ bool og_civ_apply(OgWorld *w, int actor, const CivAction *a, const char **reason
         }
         if (m->life.energy < 5) NO("You are too tired");
         int g = s.kind == OG_SITE_FARM ? CIV_FOOD : (rnd(c, 3) ? CIV_ORE : CIV_FUEL);
+        if (s.kind == OG_SITE_MINE && p->goods[g] > 4990) g = g == CIV_ORE ? CIV_FUEL : CIV_ORE;
         if (p->goods[g] > 4990) NO("You cannot carry more");
         m->life.energy -= 5;
         p->goods[g] = (uint16_t)(p->goods[g] + 3 + p->skills[CIV_SKILL_INDUSTRY] / 20);

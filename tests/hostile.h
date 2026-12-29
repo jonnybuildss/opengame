@@ -134,7 +134,7 @@ static OgAction build_deed(const OgWorld *w) {
 }
 
 /* Any operation of the economy and society, mostly with numbers that make sense. */
-static OgAction civ_deed(void) {
+static OgAction civ_deed(const OgWorld *w) {
     OgAction a;
     memset(&a, 0, sizeof(a));
     a.type = OG_ACT_CIV;
@@ -142,24 +142,37 @@ static OgAction civ_deed(void) {
     int32_t *numbers[] = {&a.x, &a.y, &a.z};
     for (int i = 0; i < 3; i++)
         *numbers[i] = pick(12) ? (int32_t)pick(pick(3) ? 12 : CIV_COMPANIES + 2) : (int32_t)odd_number();
+    for (int i = 0; i < 300 && (a.x == 1 || a.y == 1); i++) { /* companies that belong to somebody */
+        int k = (int)pick(CIV_COMPANIES);
+        if (w->civ->companies[k].active && w->civ->companies[k].owner != CIV_NONE) *numbers[a.x != 1] = k;
+    }
     a.amount = pick(12) ? pick(pick(2) ? 12 : 4000) : (uint32_t)odd_number();
     memcpy(a.target, people[pick(P_COUNT + 1)].public_key, 32);
     if (pick(2)) og_copy(a.text, sizeof(a.text), "Acme");
     return a;
 }
 
-/* Where to do it: next to the other player, in the countryside, or where the player is. */
+/* Where to do it: next to the other player, at a building, in the countryside, at a lake
+ * or where the player is. */
 static OgVec3 civ_place(const OgWorld *w, int actor, const OgAction *a) {
     const OgMember *m = &w->members[actor];
+    const CivBuild *b = &w->civ->builds[0];
+    for (int i = 0; i < 100 && (!b->active || b->owner != actor); i++) b = &w->civ->builds[pick(CIV_BUILDS)];
     OgVec3 p = {m->x, m->y, m->z};
     int target = og_world_member(w, a->target);
     if (target >= 0 && !pick(3)) {
         const OgMember *t = &w->members[target];
         p = (OgVec3){t->x + 2, t->y, t->z};
-    } else if (!pick(3) || (a->material == CIV_OP_BUILD && pick(4))) {
-        p.x = (double)pick(1200) - 600;
-        p.z = (double)pick(1200) - 600;
-        p.y = og_world_height(w, p.x, p.z);
+    } else if (b->active && pick(2)) {
+        p = (OgVec3){b->x + 3, og_world_height(w, b->x + 3, b->z), b->z};
+    } else if (!pick(3) || (a->material == CIV_OP_BUILD && pick(4)) || a->material == CIV_OP_FISH) {
+        double range = a->material == CIV_OP_FISH ? 2000 : 600;
+        for (int i = 0; i < 400; i++) {
+            p.x = pick((uint32_t)range * 2) - range;
+            p.z = pick((uint32_t)range * 2) - range;
+            p.y = og_world_height(w, p.x, p.z);
+            if (a->material != CIV_OP_FISH || og_world_height(w, p.x + 6, p.z) < 0) break;
+        }
     }
     return p;
 }
@@ -187,12 +200,37 @@ static bool civ_do(OgWorld *w, OgWorld *trial, int actor, const OgAction *a) {
 /* ---------- A world that holds a bit of everything ---------- */
 
 
-/* Enough for everything that somebody could want to do. */
+/* Enough for everything that somebody could want to do, including their own country. */
 static void enrich(OgWorld *w, int actor) {
     CivPlayer *p = &w->civ->players[actor];
+    CivCountry *home = &w->civ->countries[p->citizenship];
+    if (!p->active) return;
+    for (int i = 0; i < CIV_SKILLS; i++) p->skills[i] = OG_MAX(p->skills[i], 60);
+    p->education = OG_MAX(p->education, pick(2) ? 100 : 60);
+    p->reputation = OG_MAX(p->reputation, 70);
+    p->wanted = (uint8_t)pick(4);
+    if (p->partner == CIV_NONE) p->partner = (uint8_t)pick(OG_COUNTRIES);
+    if (pick(2)) home->ruler = (uint8_t)actor;
+    for (int i = 0, owned = 0; i < CIV_COMPANIES && owned < 2; i++) {
+        CivCompany *k = &w->civ->companies[i];
+        if (!k->active || (k->owner != actor && (k->owner != CIV_NONE || pick(20)))) continue;
+        owned++;
+        k->owner = (uint8_t)actor;
+        k->listed = (uint8_t)pick(2);
+        k->level = OG_MAX(k->level, 2);
+    }
+    for (int i = 0; i < CIV_GUILDS && !pick(4); i++) {
+        if (!w->civ->guilds[i].active) continue;
+        p->guild = (uint8_t)i;
+        w->civ->guilds[i].leader = (uint8_t)actor;
+        break;
+    }
+    home->treasury = OG_MAX(home->treasury, 2000000u);
+    home->army = OG_MAX(home->army, 20000u);
     for (int i = 0; i < OG_COUNTRIES; i++) p->wallet[i] = OG_MAX(p->wallet[i], 100000u);
     for (int i = 0; i < CIV_GOODS; i++) p->goods[i] = OG_MAX(p->goods[i], 200);
-    w->members[actor].life.cash = w->members[actor].life.energy = 100;
+    w->members[actor].life.cash = 100;
+    w->members[actor].life.energy = (uint8_t)(60 + pick(41));
     p->cooldown = 0;
     p->jail = 0;
 }
@@ -261,7 +299,7 @@ static void settle(OgWorld *w) {
     for (int i = 0; i < 1500 || !complete(w->civ); i++) {
         if (i > 30000) exit(1);
         int actor = (int)pick(P_VISITOR);
-        OgAction a = civ_deed();
+        OgAction a = civ_deed(w);
         OgVec3 at = civ_place(w, actor, &a);
         w->members[actor].x = at.x; w->members[actor].y = at.y; w->members[actor].z = at.z;
         enrich(w, actor);
@@ -496,8 +534,9 @@ static void live(const OgWorld *from) {
     for (int i = 0; i < 6; i++) {
         int actor = (int)pick(w->member_count);
         OgMember *m = &w->members[actor];
-        OgAction a = i == 0 ? build_deed(w) : civ_deed();
+        OgAction a = i == 0 ? build_deed(w) : civ_deed(w);
         if (a.type == OG_ACT_CIV) {
+            if (pick(2)) enrich(w, actor);
             OgVec3 at = civ_place(w, actor, &a);
             m->x = at.x; m->y = at.y; m->z = at.z;
             (void)civ_do(w, trial, actor, &a);

@@ -400,7 +400,8 @@ static bool extra_apply(OgWorld *w, int actor, const CivAction *a, const char **
         if (og_city_contains(m->x, m->z)) NO("Go to the countryside to forage");
         if (m->life.energy < 4) NO("You are too tired");
         m->life.energy -= 4;
-        p->goods[CIV_FOOD] = (uint16_t)OG_MIN(5000, p->goods[CIV_FOOD] + 1 + (int)rnd(c, 2));
+        amt = 1 + rnd(c, 2);
+        p->goods[CIV_FOOD] = (uint16_t)OG_MIN(5000, p->goods[CIV_FOOD] + amt);
         return true;
     case CIV_OP_MERGE: {
         CivCompany *k = owned(c, actor, a->x), *o = owned(c, actor, a->y);

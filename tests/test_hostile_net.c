@@ -233,7 +233,7 @@ static OgAction sensible_action(OgSession *s, int member) {
     OgCar car;
     OgVec3 at;
     if (!pick(3)) {
-        a = civ_deed();
+        a = civ_deed(w);
         at = civ_place(w, member, &a);
         walk(s, member, at.x, at.y, at.z);
         return a;
@@ -865,9 +865,9 @@ static void to_host(void) {
         if (act.type == OG_ACT_CIV && before->civ->rng != s->world->civ->rng) {
             /* The player has tried it out beforehand, but it turns out differently. */
             int target = og_world_member(before, act.target);
-            CivAction c = {act.material, act.x, act.y, act.z, act.amount, act.text, target};
+            CivAction deed = {act.material, act.x, act.y, act.z, act.amount, act.text, target};
             const char *why;
-            CHECK(og_world_copy(life, before) && og_civ_apply(life, actor, &c, &why));
+            CHECK(og_world_copy(life, before) && og_civ_apply(life, actor, &deed, &why));
             CHECK(life->civ->rng != s->world->civ->rng);
         }
         check_rights(before, s->world, playing || joined ? actor : -1, role, joined, &act);
@@ -1028,7 +1028,7 @@ static void send_frame(OgSession *s, Conn *c, const OgWriter *plain) {
 
 /* Parts of one message that contradict each other. */
 static void send_odd_parts(OgSession *s, Conn *c) {
-    static const uint8_t zero[NET_FRAGMENT];
+    static const uint8_t zero[NET_FRAGMENT] = {0};
     bool reliable = pick(2) != 0;
     uint32_t id = (uint32_t)next_random() | 1, size = 1 + pick(3 * NET_FRAGMENT), offset = 0;
     for (uint32_t n = 2 + pick(5); n && c->state == C_ESTABLISHED; n--) {
@@ -1204,7 +1204,7 @@ static void to_handshake(void) {
         if (host->conns[i]) host->conns[i]->state = C_CLOSED;
     }
     bool refused = person == P_BANNED || person == P_OWNER;
-    CHECK(half_open <= 16 && (!flood || half_open == (refused ? 0 : 16)));
+    CHECK(half_open <= 16 && (!flood || half_open == (refused ? 0u : 16u)));
     net_reap(host);
 
     bool forged_host = pick(2) != 0, forged = pick(4) != 0;

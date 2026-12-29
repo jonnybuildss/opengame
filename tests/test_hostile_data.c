@@ -61,7 +61,7 @@ static void part_world(void) {
 }
 
 /* Claim that there are more chests or protected areas than fit into a world. */
-static void miscount(uint8_t *data, size_t len) {
+static void miscount(const OgWorld *w, uint8_t *data, size_t len) {
     uint8_t magic[4];
     for (int i = 0; i < 4; i++) magic[i] = (uint8_t)(OG_BUILD_MAGIC >> (8 * i));
     for (size_t at = 0; at + 14 <= len; at++) {
@@ -72,49 +72,131 @@ static void miscount(uint8_t *data, size_t len) {
         count[1] = (uint8_t)(n >> 8);
         return;
     }
-    CHECK(!"the buildings are part of the world");
+    CHECK(w->build->magic != OG_BUILD_MAGIC || !w->build->initialized);
 }
 
-/* The byte with this number, in one of each kind of thing that the world contains. */
-static uint8_t *byte_of(OgWorld *w, size_t n) {
+/* All things of one kind in the world. ONE of them exists. */
+typedef struct {
+    uint8_t *first;
+    size_t size, stride;
+    int count, one;
+} Kind;
+
+#define KINDS 19
+#define BYTES 6000 /* one of each kind has fewer */
+#define ALWAYS SIZE_MAX
+
+static Kind kind_of(void *first, size_t size, size_t stride, int count, size_t active) {
+    Kind k = {first, size, stride, count, 0};
+    while (active != ALWAYS && k.one < count - 1 && !k.first[stride * (size_t)k.one + active]) k.one++;
+    return k;
+}
+
+static void kinds_of(OgWorld *w, Kind kinds[KINDS]) {
     OgCiv *c = w->civ;
-    int company = 0, guild = 0, order = 0, build = 0, treaty = 0, route = 0, auction = 0;
-    while (company < CIV_COMPANIES - 1 && !c->companies[company].active) company++;
-    while (guild < CIV_GUILDS - 1 && !c->guilds[guild].active) guild++;
-    while (order < CIV_ORDERS - 1 && !c->orders[order].active) order++;
-    while (build < CIV_BUILDS - 1 && !c->builds[build].active) build++;
-    while (treaty < CIV_TREATIES - 1 && !c->treaties[treaty].active) treaty++;
-    while (route < CIV_ROUTES - 1 && !c->routes[route].active) route++;
-    while (auction < CIV_AUCTIONS - 1 && !c->auctions[auction].active) auction++;
-    const struct { void *data; size_t size; } things[] = {
-        {c, offsetof(OgCiv, countries)}, {&c->countries[1], sizeof(CivCountry)},
-        {&c->companies[company], sizeof(CivCompany)}, {&c->teams[1], sizeof(CivTeam)},
-        {&c->players[P_MEMBER], sizeof(CivPlayer)}, {&c->orders[order], sizeof(CivOrder)},
-        {&c->guilds[guild], sizeof(CivGuild)}, {&c->builds[build], sizeof(CivBuild)},
-        {&c->treaties[treaty], sizeof(CivTreaty)}, {&c->media[0], sizeof(CivMedia)},
-        {&c->routes[route], sizeof(CivRoute)}, {&c->auctions[auction], sizeof(CivAuction)},
-        {&c->holiday, 1}, {&w->build->members[P_MEMBER], sizeof(OgBuildMember)},
-        {&w->build->chests[0], sizeof(OgBuildChest)}, {&w->build->claims[0], sizeof(OgBuildClaim)},
-        {&w->build->blueprints[0], offsetof(OgBuildBlueprint, blocks) + sizeof(w->build->blueprints[0].blocks[0])}
+    OgBuild *b = w->build;
+    int driver = 0;
+    while (driver < P_COUNT - 1 && !w->members[driver].life.has_car) driver++;
+#define ALL(array, count, active) kind_of(array, sizeof((array)[0]), sizeof((array)[0]), count, active)
+    const Kind all[KINDS] = {
+        kind_of(c, offsetof(OgCiv, countries), 0, 1, ALWAYS),
+        ALL(c->countries, OG_COUNTRIES, ALWAYS),
+        ALL(c->companies, CIV_COMPANIES, offsetof(CivCompany, active)),
+        ALL(c->teams, CIV_TEAMS, ALWAYS),
+        ALL(c->players, P_COUNT, offsetof(CivPlayer, active)),
+        ALL(c->orders, CIV_ORDERS, offsetof(CivOrder, active)),
+        ALL(c->guilds, CIV_GUILDS, offsetof(CivGuild, active)),
+        ALL(c->builds, CIV_BUILDS, offsetof(CivBuild, active)),
+        ALL(c->treaties, CIV_TREATIES, offsetof(CivTreaty, active)),
+        ALL(c->media, CIV_MEDIA, ALWAYS),
+        ALL(c->routes, CIV_ROUTES, offsetof(CivRoute, active)),
+        kind_of(&c->climate, 1, 0, 1, ALWAYS),
+        ALL(c->auctions, CIV_AUCTIONS, offsetof(CivAuction, active)),
+        kind_of(c->collectible_value, sizeof(OgCiv) - offsetof(OgCiv, collectible_value), 0, 1, ALWAYS),
+        ALL(b->members, P_COUNT, ALWAYS),
+        ALL(b->chests, b->chest_count, ALWAYS),
+        ALL(b->claims, b->claim_count, ALWAYS),
+        ALL(b->blueprints, OG_BUILD_BLUEPRINTS, offsetof(OgBuildBlueprint, used)),
+        kind_of(&w->members[driver].life, sizeof(OgLife), 0, 1, ALWAYS)
     };
-    for (size_t i = 0; i < OG_ARRAY_LEN(things); n -= things[i++].size)
-        if (n < things[i].size) return (uint8_t *)things[i].data + n;
-    return NULL;
+#undef ALL
+    memcpy(kinds, all, sizeof(all));
+}
+
+static uint8_t *thing_of(const Kind *k, int i) { return k->first + k->stride * (size_t)i; }
+
+/* Would the game accept this world from somebody else? Then it now is as it would arrive. */
+static bool sent(OgWorld *world) {
+    OgWriter w;
+    og_writer_init(&w, 1 << 20);
+    bool ok = og_world_encode_format(world, &w, OG_SAVE_EXTENDED) && og_world_decode(world, w.data, w.len);
+    og_writer_free(&w);
+    return ok;
 }
 
 /* One byte after the other is too large for anything to exist with this number. */
 static void part_bytes(void) {
+    Kind kinds[KINDS];
     CHECK(og_world_copy(target, sample));
-    uint8_t *byte = byte_of(target, (size_t)(part_case % 4096));
-    if (!byte) return;
-    *byte = 200;
-    OgWriter w;
-    og_writer_init(&w, 1 << 20);
-    if (og_world_encode_format(target, &w, OG_SAVE_EXTENDED) && og_world_decode(target, w.data, w.len)) {
-        played++;
-        check_references(target);
+    kinds_of(target, kinds);
+    size_t n = (size_t)part_case, i = 0;
+    while (i < KINDS && n >= kinds[i].size) n -= kinds[i++].size;
+    if (part_case + 1 == BYTES) CHECK(i == KINDS); /* that was all */
+    if (i == KINDS) return;
+    thing_of(&kinds[i], kinds[i].one)[n] = 200;
+    if (!sent(target)) return;
+    played++;
+    check_references(target);
+}
+
+/* The highest number with which the world is still accepted. */
+static void raise(OgWorld *w, uint8_t *byte) {
+    int good = *byte, bad = 256;
+    for (int next = 255; bad - good > 1; next = (good + bad) / 2) {
+        *byte = (uint8_t)next;
+        if (og_world_validate(w)) good = next;
+        else bad = next;
     }
-    og_writer_free(&w);
+    *byte = (uint8_t)good;
+}
+
+/* Everybody has as much of everything as possible, or a little less. Then days pass and
+ * everybody goes on, and nothing may exceed its limit. */
+static void part_limits(void) {
+    static OgWorld *highest;
+    Kind from[KINDS], to[KINDS], normal[KINDS];
+    if (!highest) {
+        highest = og_world_new();
+        if (!highest || !og_world_copy(highest, sample)) exit(1);
+        kinds_of(highest, from);
+        for (int i = 0; i < KINDS; i++)
+            for (size_t n = from[i].size; n--;) raise(highest, thing_of(&from[i], from[i].one) + n);
+    }
+    CHECK(og_world_copy(target, sample));
+    kinds_of(highest, from);
+    kinds_of(target, to);
+    kinds_of(sample, normal);
+    for (int i = 0; i < KINDS; i++) {
+        /* With a little less, somebody may refer to something else that does not exist. */
+        for (int attempt = pick(4) ? 0 : 2; attempt < 3; attempt++) {
+            for (int k = 0; k < to[i].count; k++) {
+                uint8_t *thing = thing_of(&to[i], k);
+                bool full = attempt < 2 && (k == to[i].one || pick(2));
+                memcpy(thing, full ? thing_of(&from[i], from[i].one) : thing_of(&normal[i], k), to[i].size);
+                for (uint32_t less = full && !attempt ? pick(6) : 0; less; less--) {
+                    uint8_t *byte = &thing[pick(to[i].size)];
+                    *byte = (uint8_t)(*byte - OG_MIN(*byte, 1 + part_case % 3));
+                }
+            }
+            if (og_world_validate(target)) break;
+        }
+    }
+    CHECK(sent(target));
+    play(target);
+    for (int day = 0; day < 5; day++) {
+        og_civ_day(target);
+        CHECK(og_world_validate(target));
+    }
 }
 
 /* A well-formed world with any numbers in it, which a dishonest host can send. */
@@ -124,7 +206,7 @@ static void part_numbers(void) {
     OgWriter w;
     og_writer_init(&w, 1 << 20);
     if (og_world_encode_format(target, &w, OG_SAVE_EXTENDED)) {
-        if (!pick(16)) miscount(w.data, w.len);
+        if (!pick(16)) miscount(target, w.data, w.len);
         uint8_t *data = exact(w.data, w.len);
         if (og_world_decode(target, data, w.len)) play(target);
         free(data);
@@ -141,7 +223,7 @@ static void change_world(OgWorld *w) {
         const char *why;
         OgAction a;
         switch (pick(12)) {
-        case 9: a = civ_deed(); (void)civ_do(w, trial, (int)pick(P_VISITOR), &a); break;
+        case 9: a = civ_deed(w); (void)civ_do(w, trial, (int)pick(P_VISITOR), &a); break;
         case 10: og_civ_day(w); break;
         case 11:
             a = build_deed(w);
@@ -532,7 +614,7 @@ static void part_assets(void) {
         static const uint8_t tris[2][10] = {{0, 0, 1, 0, 2, 0, 3, 200, 1, 0}, {0, 0, 2, 0, 3, 0, 9, 90, 2, 1}};
         og_put(&raw, tris, sizeof(tris));
     } else if (kind == 1) {
-        static const uint8_t texels[CL_TEX_SIZE * CL_TEX_SIZE * 3];
+        static const uint8_t texels[CL_TEX_SIZE * CL_TEX_SIZE * 3] = {0};
         og_put_u8(&raw, OG_MAT_COUNT);
         og_put_u8(&raw, CL_TEX_SIZE);
         for (int i = 0; i < OG_MAT_COUNT; i++) {
@@ -685,8 +767,9 @@ static void part_compress(void) {
 
 int main(int argc, char **argv) {
     static const Part parts[] = {
-        {"world", 4000, part_world},       {"bytes", 4096, part_bytes},
-        {"numbers", 4000, part_numbers},   {"delta", 4000, part_delta},
+        {"world", 4000, part_world},       {"bytes", BYTES, part_bytes},
+        {"numbers", 4000, part_numbers},   {"limits", 1000, part_limits},
+        {"delta", 4000, part_delta},
         {"import", 1500, part_import},     {"save", 60, part_save},
         {"manifest", 1500, part_manifest}, {"policy", 1000, part_policy},
         {"github", 20000, part_github},    {"records", 800, part_records},

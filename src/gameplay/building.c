@@ -212,6 +212,7 @@ bool og_build_validate(const OgBuild *b, int member_count) {
     }
     for (int i = 0; i < OG_BUILD_BLUEPRINTS; i++) {
         const OgBuildBlueprint *bp = &b->blueprints[i];
+        if (bp->used > 1) return false;
         if (!bp->used) continue;
         if (!og_text_valid(bp->name, sizeof(bp->name), false)) return false;
         if (bp->count == 0 || bp->count > OG_BLUEPRINT_BLOCKS) return false;
