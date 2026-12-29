@@ -766,7 +766,8 @@ static bool begin_frame(ClRenderer *r, double time) {
     if (g->timing[slot]) {
         uint64_t ns = 0;
         gl->glGetQueryObjectui64v(g->timers[slot], GL_QUERY_RESULT, &ns);
-        float ms = (float)ns / 1e6f;
+        /* A driver without a graphics card may count the first frame from the start of the computer. */
+        float ms = OG_MIN((float)ns / 1e6f, 1000);
         r->gpu_ms = r->gpu_ms > 0 ? r->gpu_ms + (ms - r->gpu_ms) * .15f : ms;
     }
     gl->glBeginQuery(GL_TIME_ELAPSED, g->timers[slot]);

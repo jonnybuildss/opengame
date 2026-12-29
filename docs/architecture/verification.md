@@ -46,9 +46,13 @@ it, its shadow falls away from the sun, and every quality shows the same scene. 
 resizes the picture, changes between both renderers, and expects that OpenGL reports no
 errors. Opaque parts of the interface must stay exact to the pixel.
 
-Linux runners have no graphics card. There, the test uses Mesa, which runs the same
-programs on the processor. Set `OG_TEST_PICTURES` to a directory to keep every picture;
-the continuous integration stores those from Linux.
+The machines of the continuous integration have no graphics card. On Linux, the test uses
+Mesa, which runs the same programs on the processor. On Windows, it first checks that the
+game falls back to its own renderer. Then Mesa is registered as a driver and translates
+OpenGL into Direct3D 12, which is also how computers with ARM processors run it. Intel Macs
+without a graphics card need minutes for a single street, so only the menu is drawn there.
+Set `OG_TEST_PICTURES` to a directory to keep every picture; the continuous integration
+stores those from Linux and Windows.
 
 The same test searches the cities of all countries for surfaces that lie in the same
 place and would flicker.
