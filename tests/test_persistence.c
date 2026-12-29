@@ -212,6 +212,96 @@ static void write_legacy(const char *dir, const OgWorld *world) {
     og_writer_free(&journal); og_writer_free(&manifest);
 }
 
+/* Copies of other versions. Copy number i contains block i. */
+static int find_copies(const char *dir, bool found[32], int wanted, char *out) {
+    Files f = {0};
+    OgWorld w;
+    int count = 0;
+    memset(found, 0, 32 * sizeof(found[0]));
+    CHECK(og_world_alloc(&w));
+    og_list_dir(dir, list_cb, &f);
+    for (int i = 0; i < f.count; i++) {
+        char file[1024];
+        if (strncmp(f.names[i], "og-conflict", 11) || !og_path(file, sizeof(file), dir, f.names[i])) continue;
+        CHECK(og_world_import(&w, file));
+        count++;
+        for (int k = 0; k < 32; k++) {
+            if (!has(&w, k, OG_MAT_BRICK)) continue;
+            found[k] = true;
+            if (k == wanted) og_copy(out, 1024, file);
+        }
+    }
+    og_world_free(&w);
+    return count;
+}
+
+static void set_aside(OgPersistence *p, const OgWorld *world, int i) {
+    OgWorld copy;
+    CHECK(og_world_alloc(&copy));
+    CHECK(og_world_copy(&copy, world));
+    edit(&copy, i, OG_MAT_BRICK);
+    CHECK(og_persistence_set_aside(p, &copy));
+    og_world_free(&copy);
+}
+
+static void test_copies(void) {
+    char dir[1024], file[1024], old[1024];
+    path(dir, "copies");
+    OgIdentity id;
+    uint8_t seed[32] = {3};
+    CHECK(og_identity_from_seed(&id, seed, "Owner"));
+    OgWorld w;
+    CHECK(og_world_init(&w, "Copies", 99, &id));
+    OgPersistence *p = og_persistence_create(dir, &w, 0);
+    CHECK(p != NULL);
+    if (!p) return;
+
+    /* The first ones of a series stay, and so does the last one. */
+    bool found[32];
+    for (int i = 0; i < 12; i++) set_aside(p, &w, i);
+    CHECK(find_copies(dir, found, 3, file) == 8);
+    for (int i = 0; i < 7; i++) CHECK(found[i]);
+    CHECK(found[11]);
+
+    /* Old ones are replaced first. One is from 2001, and version 0.2 wrote the
+     * other one, which has no time. */
+    uint8_t *data = NULL;
+    size_t len = 0;
+    CHECK(og_file_read(file, &data, &len, 1024 * 1024));
+    CHECK(og_path(old, sizeof(old), dir, "og-conflict-1000000000.ogworld"));
+    CHECK(og_file_write_atomic(old, data, len, false) && og_file_remove(file));
+    CHECK(og_path(file, sizeof(file), dir, "og-conflict.export"));
+    CHECK(og_file_write_atomic(file, data, len, false));
+    og_free(data);
+    set_aside(p, &w, 12);
+    CHECK(!og_file_exists(file) && !og_file_exists(old));
+    CHECK(find_copies(dir, found, 0, file) == 8);
+    CHECK(found[0] && found[1] && found[2] && !found[3] && found[4] && found[5] && found[6]);
+    CHECK(found[11] && found[12]);
+
+    /* An update keeps a second copy of the save, but not of these. */
+    CHECK(og_persistence_backup_files(dir, "pre-update"));
+    CHECK(og_path(old, sizeof(old), dir, "backup-pre-update"));
+    CHECK(find_file(old, "og-manifest-", file) && !find_file(old, "og-conflict", file));
+
+    /* The world itself is more important than the copies. */
+    OgPersistenceStats st;
+    og_persistence_stats(p, &st);
+    og_persistence_set_limit(p, st.disk_bytes + 1);
+    edit(&w, 100, OG_MAT_STONE);
+    CHECK(og_persistence_record(p, &w));
+    int left = find_copies(dir, found, 0, file);
+    CHECK(left > 0 && left < 8 && found[0]);
+    og_persistence_set_limit(p, 100);
+    CHECK(!og_persistence_set_aside(p, &w));
+    og_persistence_close(p);
+
+    CHECK(og_persistence_delete(dir));
+    CHECK(!find_file(dir, "og-", file));
+    og_world_free(&w);
+    og_wipe(&id, sizeof(id));
+}
+
 int main(void) {
     uint8_t random[8];
     char hex[17];
@@ -403,6 +493,7 @@ int main(void) {
     og_file_remove(file);
     og_file_remove(exported);
     CHECK(og_persistence_delete(legacy));
+    test_copies();
 
     og_world_free(&w);
     og_world_free(&loaded);

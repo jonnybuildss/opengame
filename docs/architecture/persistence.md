@@ -67,9 +67,21 @@ its journal.
 
 A disk limit of zero selects the default limit of 256 MiB. The limit includes
 temporary space needed for atomic writes. If a write would exceed the limit,
-unreferenced files are removed first. As a last resort, the older backup may be
-removed while retaining the current valid state. If the write still does not fit,
+unreferenced files are removed first, followed by versions that were set aside. As
+a last resort, the older backup may be removed while retaining the current valid
+state. If the write still does not fit,
 the operation fails and the previous durable state remains.
+
+## Versions that were set aside
+
+When a player follows another player's version of a world, the session keeps its
+own version next to the save with `og_persistence_set_aside`. The file is called
+`og-conflict-<time>.ogworld`, and the import in the menu opens it as a new world.
+
+At most eight such files are kept, and they use at most a quarter of the disk
+limit. Files older than three days are replaced first. Otherwise the newest one is
+replaced, because the first of several conflicts in a row usually replaced the
+version that matters. Update backups do not include these files.
 
 ## Export, import, and migration
 

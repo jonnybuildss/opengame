@@ -159,6 +159,7 @@ static void session_config(App *a, OgSessionConfig *c, const char *relative) {
     c->port = (uint16_t)(a->opt.has_port ? a->opt.port : a->settings.port);
     c->loopback_only = a->settings.loopback_only || a->opt.loopback;
     c->discovery = a->settings.discovery != 0;
+    c->unattended = a->opt.headless;
     c->disk_limit = disk_allowance(a, relative);
     c->tick_rate = (unsigned)a->settings.tick_rate;
     c->use_relay = false;

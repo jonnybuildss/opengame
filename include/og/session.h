@@ -74,6 +74,7 @@ typedef struct {
     uint16_t port;          /* 0 = ephemeral */
     bool loopback_only;
     bool discovery;         /* LAN discovery */
+    bool unattended;        /* a server on which nobody plays */
     uint64_t disk_limit;
     unsigned tick_rate;
     OgAddr relay;           /* optional community relay */

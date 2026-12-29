@@ -158,6 +158,11 @@ typedef struct {
     bool kicked;
     double kicked_until;
     int region;
+    double lost;       /* when the connection broke; 0 after a goodbye */
+    double answered;   /* when this player last claimed to run the world */
+    unsigned claims;   /* how many such claims led to nothing */
+    bool insisted;     /* this host kept its version in spite of a claim */
+    bool distrusted;   /* tried to take the world from its owner */
 } PlayerRuntime;
 
 typedef struct {
@@ -171,6 +176,7 @@ typedef struct {
     bool storage;
     bool reachable;
     double seen;
+    double since; /* when this player began to say that they run this version */
     uint64_t vote_epoch;
 } Candidate;
 
@@ -360,8 +366,15 @@ struct OgSession {
     bool vote_requested;
     uint64_t proposed_epoch;
     double last_partition_probe;
-    bool resumed;
-    uint64_t resume_epoch;
+
+    /* A host without other players. It remembers the version that the others
+     * know, because they may have gone on from there. */
+    bool alone, alone_played;
+    double alone_since, alone_until;
+    uint64_t alone_epoch, alone_sequence;
+    OgVec3 alone_position;
+    uint64_t unix_time; /* at the last update */
+    uint8_t heir[32];   /* whom this player gave the world to */
     double initial_retry;
     unsigned initial_attempts;
 
@@ -480,6 +493,9 @@ void compat_disconnected(OgSession *s, Conn *c);
 void msg_init(OgWriter *w, uint8_t type);
 void session_connected(OgSession *s, Conn *c);
 void session_disconnected(OgSession *s, Conn *c);
+/* This player ran the world, follows another host, and has not received that host's
+ * version yet. If the other host refuses, the game goes on with the own version. */
+bool session_was_host(const OgSession *s);
 void session_receive(OgSession *s, Conn *c, const uint8_t *data, size_t len, bool reliable);
 
 /* Game simulation */
@@ -510,6 +526,10 @@ void authority_regions(OgSession *s);
 bool authority_can_write(OgSession *s);
 unsigned authority_quorum(OgSession *s);
 void authority_probe(OgSession *s);
+void authority_alone(OgSession *s, uint64_t epoch, uint64_t sequence);
+void authority_lost(OgSession *s, int member);
+void authority_reclaim(OgSession *s, const uint8_t key[32]);
+bool authority_plausible(const OgSession *s, uint64_t epoch);
 bool authority_receive_world(OgSession *s, Conn *c, OgWorld *w);
 void authority_save_replica(OgSession *s, bool force);
 
