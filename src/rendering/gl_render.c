@@ -982,6 +982,7 @@ static bool start(ClGL *g) {
     gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     gl->glGenVertexArrays(1, &g->empty);
     gl->glGenBuffers(1, &g->block);
+    send_frame(g, &g->frame); /* All shaders have this block, and it must exist before the first drawing. */
     gl->glGenQueries(GL_QUERIES, g->timers);
     gl->glGenQueries(GL_QUERIES, g->sights);
     gl->glGenTextures(1, &g->loaded);

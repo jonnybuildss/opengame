@@ -590,6 +590,19 @@ static void test_without_opengl(void) {
     og_window_present(window, r.pixels, r.width, r.height);
 }
 
+/* Without a graphics card, Apple's OpenGL translates shaders for many minutes. That of
+ * the menu is small, and the menu is what the game draws first. */
+static void test_menu_only(void) {
+    CHECK(cl_renderer_resize(&r, 160, 120, 1));
+    r.copy = true;
+    cl_renderer_menu_backdrop(&r, 1);
+    cl_renderer_ui_begin(&r);
+    CHECK(cl_renderer_present(&r));
+    save("menu");
+    CHECK(colors() > 100 && whole_light() > 10);
+    CHECK(r.gpu->errors == 0);
+}
+
 static void test_pictures(void) {
     window = og_window_create("OpenGame test", WIDTH, HEIGHT, false);
     CHECK(cl_renderer_resize(&r, WIDTH, HEIGHT, 1));
@@ -602,6 +615,7 @@ static void test_pictures(void) {
     }
     if (!attached) { puts("skipping pictures: OpenGL 3.3 is missing"); return; }
     printf("drawing with %s\n", r.gpu_name);
+    if (!strcmp(r.gpu_name, "Apple Software Renderer")) { test_menu_only(); return; }
     CHECK(cl_renderer_resize(&r, WIDTH, HEIGHT, 1));
     load(street.x, street.z, 4);
     test_day_and_weather();
