@@ -1,6 +1,7 @@
 #ifndef OG_CLIENT_APP_H
 #define OG_CLIENT_APP_H
 
+#include "og/controller.h"
 #include "og/client.h"
 #include "city_audio.h"
 #include "city_game.h"
@@ -66,6 +67,11 @@ typedef struct {
     int repeat_key;
     bool repeat;
     char *selected_field;
+    bool field_focused;    /* a text field was chosen in the last frame */
+    bool typing;           /* the keyboard on the screen is open */
+    bool type_chosen, type_capitals;
+    int type_row, type_column;
+    char typed;            /* chosen there, for the next frame */
     struct {
         char key[64];
         char value[128];
@@ -155,6 +161,8 @@ typedef struct {
     ClEntities entities;
     ClMesh character;
     AppUI ui;
+    ClPad pad;
+    double keep_awake;     /* time to tell the system again that someone is playing */
     AppScreen screen, return_screen;
 
     OgBody body;

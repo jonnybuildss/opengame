@@ -203,6 +203,9 @@ bool building_active(const App *a) {
     return a->building && a->building->active && !a->city.driving;
 }
 
+/* What the player presses: the key, or a button of the controller. */
+static const char *key_name(const App *a, const char *key) { return cl_pad_key(&a->pad, key); }
+
 static bool build_key(App *a, int key) {
     if (!a->ui.in.pressed[key] || !app_shortcut_available(a, key)) return false;
     a->ui.in.pressed[key] = false;
@@ -242,8 +245,10 @@ bool building_input(App *a) {
         b->bp_mesh_ready = false;
         b->preview_built = false;
         clear_preview(b);
-        app_notice(a, b->active ? "Build mode on: G place/use, X break, R rotate, Z undo, C menu."
-                                : "Build mode off.");
+        if (b->active)
+            app_notice(a, "Build mode on: %s place/use, %s break, %s rotate, %s undo, %s menu.",
+                       key_name(a, "G"), key_name(a, "X"), key_name(a, "R"), key_name(a, "Z"), key_name(a, "C"));
+        else app_notice(a, "Build mode off.");
         cl_audio_play(&a->audio, CL_SND_CLICK, .4f, 0);
         return true;
     }
@@ -559,16 +564,20 @@ void building_hud(App *a) {
              m->inventory[OG_MAT_BRICK], m->inventory[OG_MAT_SAND],
              m->inventory[OG_MAT_CRYSTAL], m->inventory[OG_MAT_CLOTH],
              m->inventory[OG_MAT_ROOF]);
-    ui_rect(u, 8, 8, OG_MIN(vw - 16, 340), 38, 0x10231f, 175);
-    ui_text(u, 14, 12, buf, 0xf2f4e6, 1.05f);
-    snprintf(buf, sizeof(buf),
+    char items[256];
+    snprintf(items, sizeof(items),
              "Ore %u  Plant %u  Iron %u  Glass %u  Lamp %u  Switch %u  Gear %u  Axe %u  Pick %u  Shovel %u",
              bm->items[OG_BITEM_ORE], bm->items[OG_BITEM_PLANT],
              bm->items[OG_BITEM_IRON], bm->items[OG_BITEM_GLASS],
              bm->items[OG_BITEM_LAMP], bm->items[OG_BITEM_SWITCH],
              bm->items[OG_BITEM_GEAR], bm->items[OG_BITEM_AXE],
              bm->items[OG_BITEM_PICK], bm->items[OG_BITEM_SHOVEL]);
-    ui_text(u, 14, 28, buf, 0xe2d7b8, 1.0f);
+    /* Messages appear at the top. */
+    int top = a->notice[0] && a->now < a->notice_until ? 38 : 8;
+    int wide = OG_MAX(ui_text_width(u, buf, 1.05f), ui_text_width(u, items, 1.0f));
+    ui_rect(u, 8, top, OG_MIN(vw - 16, wide + 12), 38, 0x10231f, 175);
+    ui_text(u, 14, top + 4, buf, 0xf2f4e6, 1.05f);
+    ui_text(u, 14, top + 20, items, 0xe2d7b8, 1.0f);
 
     /* Crosshair. */
     ui_rect(u, vw / 2 - 1, vh / 2 - 6, 2, 12, 0xfff4cf, 230);
@@ -595,9 +604,9 @@ void building_hud(App *a) {
     char cost[64];
     cost_text(kind, cost, sizeof(cost));
     const char *state = b->bp_mode >= 0 ? "BLUEPRINT" : "BUILD MODE";
-    snprintf(buf, sizeof(buf), "%s  |  %s  |  %s (%s)  |  R rotate %d  |  Undo %d",
+    snprintf(buf, sizeof(buf), "%s  |  %s  |  %s (%s)  |  %s rotate %d  |  Undo %d",
              state, mode,
-             og_build_block_name(kind), cost, b->rotation, b->undo_count);
+             og_build_block_name(kind), cost, key_name(a, "R"), b->rotation, b->undo_count);
     int bw = OG_MIN(vw - 16, ui_text_width(u, buf, 1.1f) + 16);
     ui_rect(u, (vw - bw) / 2, cy, bw, 20, 0x10231f, 195);
     ui_text(u, (vw - bw) / 2 + 8, cy + 4, buf, 0xffe6a8, 1.1f);
@@ -606,16 +615,18 @@ void building_hud(App *a) {
     char pbuf[160];
     if (b->bp_mode >= 0 && b->have_preview) {
         if (b->preview_valid)
-            snprintf(pbuf, sizeof(pbuf), "Blueprint %.24s: G place   R rotate   Esc cancel",
-                     w->build->blueprints[b->bp_mode].name);
+            snprintf(pbuf, sizeof(pbuf), "Blueprint %.24s: %s place   %s rotate   %s cancel",
+                     w->build->blueprints[b->bp_mode].name,
+                     key_name(a, "G"), key_name(a, "R"), key_name(a, "Esc"));
         else
             snprintf(pbuf, sizeof(pbuf), "Cannot place blueprint: %.90s",
                      b->why[0] ? b->why : "blocked");
         prompt = pbuf;
     } else if (b->have_preview) {
         if (b->preview_valid)
-            snprintf(pbuf, sizeof(pbuf), "G: Place %s   X: Break   Z: Undo   Esc: Leave build mode",
-                     og_build_block_name(b->selected_kind));
+            snprintf(pbuf, sizeof(pbuf), "%s: Place %s   %s: Break   %s: Undo   %s: Leave build mode",
+                     key_name(a, "G"), og_build_block_name(b->selected_kind),
+                     key_name(a, "X"), key_name(a, "Z"), key_name(a, "Esc"));
         else
             snprintf(pbuf, sizeof(pbuf), "Cannot place: %.100s", b->why[0] ? b->why : "blocked");
         prompt = pbuf;
@@ -623,16 +634,16 @@ void building_hud(App *a) {
         const OgEdit *e = og_world_edit(w, OG_EDIT_BUILD, a->target.x, a->target.y, a->target.z);
         if (e && e->value != OG_BLK_AIR) {
             if (use_kind(e->value))
-                snprintf(pbuf, sizeof(pbuf), "Target: %s   G: Use   X: Break",
-                         og_build_block_name(e->value));
+                snprintf(pbuf, sizeof(pbuf), "Target: %s   %s: Use   %s: Break",
+                         og_build_block_name(e->value), key_name(a, "G"), key_name(a, "X"));
             else
-                snprintf(pbuf, sizeof(pbuf), "Target: %s   X: Break",
-                         og_build_block_name(e->value));
+                snprintf(pbuf, sizeof(pbuf), "Target: %s   %s: Break",
+                         og_build_block_name(e->value), key_name(a, "X"));
             prompt = pbuf;
         }
     } else if (a->target.hit) {
-        snprintf(pbuf, sizeof(pbuf), "X: %s   G: Place selected material",
-                 a->target.kind == OG_EDIT_OBJECT ? "Collect" : "Dig");
+        snprintf(pbuf, sizeof(pbuf), "%s: %s   %s: Place selected material", key_name(a, "X"),
+                 a->target.kind == OG_EDIT_OBJECT ? "Collect" : "Dig", key_name(a, "G"));
         prompt = pbuf;
     }
     if (prompt) {
@@ -640,7 +651,11 @@ void building_hud(App *a) {
         ui_rect(u, (vw - pw) / 2, cy - 24, pw, 20, 0x172b28, 200);
         ui_text(u, (vw - pw) / 2 + 8, cy - 20, prompt, 0xf4f5e9, 1.15f);
     }
-    const char *help = "B build | G place/use | X break | R rotate | Z undo | Q pick | C menu | Creative: Space up, Shift down";
+    char help[224];
+    snprintf(help, sizeof(help), "%s build | %s place/use | %s break | %s%s rotate | %s undo | %s pick | %s menu | "
+             "Creative: %s up, %s down", key_name(a, "B"), key_name(a, "G"), key_name(a, "X"),
+             a->pad.active ? "D-pad block | " : "", key_name(a, "R"), key_name(a, "Z"), key_name(a, "Q"),
+             key_name(a, "C"), key_name(a, "Space"), key_name(a, "Shift"));
     int hw = OG_MIN(vw - 16, ui_text_width(u, help, 1.0f) + 12);
     ui_rect(u, (vw - hw) / 2, y0 - 94, hw, 18, 0x10231f, 160);
     ui_text(u, (vw - hw) / 2 + 6, y0 - 91, help, 0xdce6d9, 1.0f);
@@ -722,7 +737,9 @@ static const struct { int kind, id; const char *name; } stock_items[] = {
 static void menu_chest(App *a, OgWorld *w, int actor, OgBuildUI *b) {
     menu_header(a, "Storage chest");
     if (!b->have_chest) {
-        ui_label(a, "Look at a chest and press G to open it.");
+        char text[64];
+        snprintf(text, sizeof(text), "Look at a chest and press %s to open it.", key_name(a, "G"));
+        ui_label(a, text);
         return;
     }
     int ci = -1;
@@ -887,7 +904,8 @@ static void menu_blueprints(App *a, OgWorld *w, OgMember *m, OgBuildUI *b) {
             b->active = true;
             clear_preview(b);
             app_screen(a, SCR_PLAY);
-            app_notice(a, "Blueprint preview: look at a spot, G place, R rotate, Esc cancel.");
+            app_notice(a, "Blueprint preview: look at a spot, %s place, %s rotate, %s cancel.",
+                       key_name(a, "G"), key_name(a, "R"), key_name(a, "Esc"));
             return;
         }
         snprintf(buf, sizeof(buf), "Place %.24s in front of me", bp->name);
@@ -932,7 +950,7 @@ void building_menu(App *a) {
         return;
     }
     ui_panel(a, "Building & crafting");
-    if (ui_button(a, "Close (Esc)")) { app_screen(a, SCR_PLAY); return; }
+    if (ui_button(a, a->pad.active ? "Close" : "Close (Esc)")) { app_screen(a, SCR_PLAY); return; }
     static const char *const pages[] = {"Blocks", "Craft", "Mode", "Chest", "Claims", "Blueprints"};
     for (int i = 0; i < 6; i++) {
         char label[64];

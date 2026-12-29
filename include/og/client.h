@@ -233,6 +233,7 @@ typedef struct {
     int radio_station; /* 0 is off */
     int ui_scale, language, high_contrast;
     int diagnostics, detailed_diagnostics, head_bob;
+    int pad_sensitivity, vibration; /* of the controller */
     int ram_mb, disk_mb, autosave_seconds, tick_rate;
     int port, discovery, loopback_only;
     int contribute_compute, contribute_storage, relay;

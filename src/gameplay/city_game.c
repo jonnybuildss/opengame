@@ -1,4 +1,5 @@
 #include "app.h"
+#include "pad.h"
 #include "../rendering/city_render.h"
 #include "og/civ.h"
 
@@ -579,6 +580,8 @@ void city_tick(App *a,double dt) {
             steer=(a->ui.in.down[a->settings.keys[CL_ACT_RIGHT]]?1:0)-
                   (a->ui.in.down[a->settings.keys[CL_ACT_LEFT]]?1:0);
             brake=a->ui.in.down[a->settings.keys[CL_ACT_JUMP]];
+            if (throttle==0) throttle=a->pad.gas-a->pad.brake;
+            if (steer==0) steer=a->pad.steer;
         } else if (a->screen!=SCR_PLAY) {
             /* Stop the car while a menu is open. */
             brake=true;
@@ -610,6 +613,7 @@ void city_tick(App *a,double dt) {
         if (d.collided && c->time>c->collision_notice) {
             cl_audio_play(&a->audio,CL_SND_CRASH,(float)OG_CLAMP(impact/14,.12,1),0);
             c->collision_notice=c->time+.6;
+            app_bump(a,.8f,.25f);
         }
         if (fabs(c->car_speed)>2 && a->screen==SCR_PLAY) {
             float target=c->car_yaw;
@@ -1032,7 +1036,8 @@ void city_hud(App *a) {
         ui_text(u,x+14,y+12,buf,0xffffff,4);
         ui_text(u,x+105,y+27,"km/h",0xb9c8d6,1.25f);
         const char *gear=c->car_speed<-.2?"R":c->car_speed>.2?"D":"N";
-        snprintf(buf,sizeof(buf),"%s   Space: handbrake",gear);
+        snprintf(buf,sizeof(buf),"%s   %s: handbrake",gear,
+                 a->pad.active?cl_pad_button(a->pad.kind,OG_PAD_SOUTH):"Space");
         ui_text(u,x+14,y+61,buf,0xb9c8d6,1.1f);
         city_radio_hud(a,x+157,y-8);
     }
@@ -1060,14 +1065,17 @@ void city_hud(App *a) {
     }
 
     if (c->prompt[0]) {
-        int tw=ui_text_width(u,c->prompt,1.5f);
+        char shown[sizeof(c->prompt)+32];
+        const char *prompt=cl_pad_hint(&a->pad,c->prompt,shown,sizeof(shown));
+        int tw=ui_text_width(u,prompt,1.5f);
         int y=vh-65;
         ui_round(u,vw/2-tw/2-12,y,tw+24,30,6,0x111b26,220);
-        centered(u,vw/2,y+9,c->prompt,0xffffff,1.5f);
+        centered(u,vw/2,y+9,prompt,0xffffff,1.5f);
     }
 
-    char hint[160];
-    snprintf(hint,sizeof(hint),"%s   V Camera   M Map   Tab Phone%s%s%s",
+    char keys[160],pad_hint[224];
+    const char *hint=keys;
+    snprintf(keys,sizeof(keys),"%s   V Camera   M Map   Tab Phone%s%s%s",
              c->driving?"W Accelerate   S Brake / reverse   A D Steer   E Horn   Q R Radio   F Exit":
                         "WASD Move   E Interact   F Drive",
              app_shortcut_available(a,'O')?"   O World":"",
@@ -1075,6 +1083,7 @@ void city_hud(App *a) {
              !c->driving && app_shortcut_available(a,'C')?"   C Craft":"");
     float hs=1.2f;
     int available=vw-(map+40);
+    if (a->pad.active) hint=app_controller_hint(a,pad_hint,sizeof(pad_hint));
     int tw=ui_text_width(u,hint,hs);
     if (c->driving) available-=180;
     if (tw>available && available>0) hs*= (float)available/(float)tw;
@@ -1196,6 +1205,7 @@ static void full_map(App *a) {
     OgVec3 p=a->body.position;
     int px=OG_CLAMP(MAPX(p.x),x,x+size),py=OG_CLAMP(MAPY(p.z),y,y+size);
     marker(u,px,py,5,0x45c8ff);
+    app_pointer(a,px,py);
     ui_text(u,x+size-15,y+5,"N",0xffffff,1.5f);
 
     int side=x+size+24;
@@ -1330,7 +1340,9 @@ static void phone(App *a) {
                 snprintf(buf,sizeof(buf),"Deliver the package to %.60s. Reward: $%u. Distance: %.0f m.",
                          b.name,(unsigned)m->life.reward,dist2(og_city_point(&b,0,-1),a->body.position));
                 ui_label(a,buf);
-                ui_label(a,"Follow the yellow marker, then press E at the entrance or inside.");
+                snprintf(buf,sizeof(buf),"Follow the yellow marker, then press %s at the entrance or inside.",
+                         cl_pad_key(&a->pad,"E"));
+                ui_label(a,buf);
             }
             if (ui_button(a,"Cancel delivery")) { simple(a,OG_ACT_CANCEL_DELIVERY,0); c->waypoint=false; return; }
         } else {

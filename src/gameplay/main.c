@@ -1,6 +1,7 @@
 #include "runtime.h"
 #include "building_ui.h"
 #include <stdarg.h>
+#include "pad.h"
 
 static char last_error[768];
 static bool graphical_run = true;
@@ -307,6 +308,7 @@ static int game_main(int argc, char **argv) {
 
             if (a->window) {
                 og_window_poll(a->window, &a->ui.in);
+                app_controller(a, dt);
                 process_input(a);
             } else {
                 a->ui.in.focused = true;
@@ -442,6 +444,7 @@ cleanup:
     app_close_launch_window(a);
     city_sound_stop(a);
     if (a->window) og_window_destroy(a->window);
+    og_pad_close();
     cl_stream_free(&a->stream, NULL);
     cl_renderer_free(&a->renderer);
     cl_mesh_free(&a->character);

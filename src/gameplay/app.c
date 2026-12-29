@@ -2,6 +2,7 @@
 #include "building_ui.h"
 #include "og/client_updates.h"
 #include "og/session_ext.h"
+#include "pad.h"
 #include <stdarg.h>
 
 void app_notice(App *a, const char *fmt, ...) {
@@ -1110,11 +1111,16 @@ void app_tick(App *a, double dt) {
             city_tick(a, dt);
             submit_position(a);
         } else {
-            double forward = 0, side = 0;
+            double forward = 0, side = 0, pace = 1;
             bool jump = false;
             if (a->screen == SCR_PLAY && (a->ui.in.focused || !a->window)) {
                 forward = (held(a, CL_ACT_FORWARD) ? 1 : 0) - (held(a, CL_ACT_BACK) ? 1 : 0);
                 side = (held(a, CL_ACT_RIGHT) ? 1 : 0) - (held(a, CL_ACT_LEFT) ? 1 : 0);
+                if (forward == 0 && side == 0) { /* a stick can also walk slowly */
+                    forward = a->pad.move_y;
+                    side = a->pad.move_x;
+                    pace = hypot(forward, side);
+                }
                 jump = held(a, CL_ACT_JUMP) || a->jump_queued;
             }
             a->jump_queued = false;
@@ -1127,6 +1133,7 @@ void app_tick(App *a, double dt) {
             if (swimming && !flying) speed *= .65;
             double fx = sin(a->yaw), fz = cos(a->yaw);
             double rx = -cos(a->yaw), rz = sin(a->yaw);
+            speed *= pace;
             double mx = (fx*forward + rx*side) * speed;
             double mz = (fz*forward + rz*side) * speed;
             a->previous_position = a->body.position;
@@ -1163,8 +1170,10 @@ void app_tick(App *a, double dt) {
                 a->body.velocity.y = OG_MAX(a->body.velocity.y, 4.0);
             if (jump && was_grounded && !a->body.grounded && !flying)
                 cl_audio_play(&a->audio, CL_SND_JUMP, .55f, 0);
-            if (!was_grounded && a->body.grounded && fall < -5)
+            if (!was_grounded && a->body.grounded && fall < -5) {
                 cl_audio_play(&a->audio, CL_SND_LAND, .55f, 0);
+                app_bump(a, .4f, .15f);
+            }
             double dx = a->body.position.x - a->previous_position.x;
             double dz = a->body.position.z - a->previous_position.z;
             if (a->body.grounded) {
