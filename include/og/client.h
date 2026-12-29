@@ -96,6 +96,8 @@ typedef enum {
     CL_SND_CLICK,
     CL_SND_AMBIENT,
     CL_SND_ERROR,
+    CL_SND_CRASH,
+    CL_SND_DOOR,
     CL_SND_COUNT
 } ClSoundId;
 
@@ -166,6 +168,8 @@ void cl_assets_free(ClAssets *a);
 /* Returns true if any active asset changed. */
 bool cl_assets_reload(ClAssets *a, bool force);
 bool cl_assets_export(const ClAssets *a, const char *directory);
+/* Whether a player or an update has provided this sound. */
+bool cl_assets_replaced(const ClAssets *a, ClSoundId sound);
 const char *cl_material_name(unsigned material);
 
 /* Data-oriented entity storage. IDs are stable 64-bit values; zero is invalid. */
@@ -225,8 +229,11 @@ typedef enum {
 typedef struct {
     int render_distance, resolution, dynamic_resolution, low_spec, fps_limit;
     int fov, sensitivity, invert_y, textures, fullscreen;
-    int volume, ambient_volume, ui_scale, language, high_contrast;
+    int volume, effects_volume, music_volume, ambient_volume;
+    int radio_station; /* 0 is off */
+    int ui_scale, language, high_contrast;
     int diagnostics, detailed_diagnostics, head_bob;
+    int pad_sensitivity, vibration; /* of the controller */
     int ram_mb, disk_mb, autosave_seconds, tick_rate;
     int port, discovery, loopback_only;
     int contribute_compute, contribute_storage, relay;
@@ -269,17 +276,17 @@ typedef struct {
         double cursor;
         float left, right, pitch;
     } voices[16];
-    float master, ambient;
-    bool ambient_enabled;
+    float master, effects, music, ambient; /* volumes from 0 to 1 */
+    bool ambient_enabled; /* repeat the ambient sound */
     double ambient_cursor;
     uint32_t random;
     uint64_t mixed_frames;
+    struct ClMixer *mixer; /* radio, vehicles and surroundings; see og/sound.h */
 } ClAudio;
 
 void cl_audio_init(ClAudio *a, ClSound *sounds);
 void cl_audio_play(ClAudio *a, ClSoundId sound, float volume, float pan);
 void cl_audio_mix(ClAudio *a, int16_t *out, int frames);
-void cl_audio_pump(ClAudio *a);
 
 typedef struct {
     uint32_t *pixels;

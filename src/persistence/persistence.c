@@ -284,7 +284,7 @@ static bool pack_format(const OgWorld *world, const char magic[4], OgWriter *out
 }
 
 static bool pack(const OgWorld *world, const char magic[4], OgWriter *out) {
-    return pack_format(world, magic, out, OG_SAVE_VERSION);
+    return pack_format(world, magic, out, og_world_save_format(world));
 }
 
 static uint16_t read_version(const uint8_t *data, size_t len, const char magic[4]) {
@@ -356,8 +356,11 @@ static int read_manifest(OgPersistence *p, int slot, Manifest *m) {
     if (!og_file_read(path, &data, &len, 1024)) return -1;
     uint16_t v = read_version(data, len, "OGMF");
     int result = -1;
-    if (v > 2) result = -2;
-    else if ((v == 1 || v == 2) && unseal(data, len)) {
+    /* Every version ends with a checksum. Without a matching one, a high version
+     * number is damage and not the work of a newer game. */
+    bool sealed = unseal(data, len);
+    if (v > 2 && sealed) result = -2;
+    else if ((v == 1 || v == 2) && sealed) {
         OgReader r = og_reader(data, len - 32);
         r.pos = 6;
         memset(m, 0, sizeof(*m));
@@ -449,7 +452,8 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
         return true;
     }
     uint16_t version = read_version(data, len, "OGJL");
-    if (version > 2) {
+    bool sealed = len >= expected.len && unseal(data, expected.len);
+    if (version > 2 && sealed) {
         js->future = true;
         og_free(data); og_writer_free(&expected);
         return false;
@@ -457,20 +461,25 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
     if (len < expected.len || memcmp(data, expected.data, expected.len)) {
         /* Legacy journal headers differ only by version and checksum. */
         bool legacy_ok = false;
-        if (version == 1 && len >= expected.len && unseal(data, expected.len)) {
+        if (version == 1 && sealed) {
             OgReader h = og_reader(data, expected.len - 32);
             h.pos = 6;
             uint64_t id = og_get_u64(&h);
             uint8_t cp[32]; og_get(&h, cp, 32);
             legacy_ok = id == ref->journal && !memcmp(cp, ref->checkpoint, 32);
         }
-        if (!legacy_ok) {
+        if (legacy_ok) {
+            js->legacy = true;
+            og_hash(js->head, data, expected.len);
+        } else {
+            /* Only the header is damaged if the records still continue the chain
+             * that starts with the expected header. */
             js->damaged = true;
-            og_free(data); og_writer_free(&expected);
-            return true;
+            if (len < expected.len) {
+                og_free(data); og_writer_free(&expected);
+                return true;
+            }
         }
-        js->legacy = true;
-        og_hash(js->head, data, expected.len);
     }
     size_t pos = expected.len;
     og_writer_free(&expected);
@@ -488,7 +497,7 @@ static bool load_snapshot(OgPersistence *p, const SnapshotRef *ref, OgWorld *out
         uint8_t h[32];
         record_hash(h, js->head, data + pos, RECORD_HEADER + n);
         if (!og_equal(h, data + pos + RECORD_HEADER + n, 32)) { js->damaged = true; break; }
-        if (n && data[pos + RECORD_HEADER] > 2) {
+        if (n && data[pos + RECORD_HEADER] > 3) {
             js->future = true;
             og_free(data);
             return false;
@@ -544,7 +553,8 @@ static bool checkpoint_impl(OgPersistence *p, const OgWorld *world, int mode) {
     og_writer_init(&journal, 128);
     bool ok = false;
     uint16_t format = p->format;
-    if (mode != CP_CONVERT && world->extension_len) format = OG_SAVE_EXTENDED;
+    if (mode != CP_CONVERT && og_world_save_format(world) == OG_SAVE_EXTENDED)
+        format = OG_SAVE_EXTENDED;
     if (!pack_format(world, "OGCP", &packed, format)) goto done;
 
     uint8_t hash[32];
@@ -818,7 +828,7 @@ OgPersistence *og_persistence_open(const char *directory, OgWorld *out, uint64_t
         p->m.current = chosen;
     }
 
-    if (chosen_format == OG_SAVE_EXTENDED || loaded->extension_len || loaded->content_version)
+    if (chosen_format == OG_SAVE_EXTENDED || og_world_save_format(loaded) == OG_SAVE_EXTENDED)
         p->format = OG_SAVE_EXTENDED;
     og_world_copy(p->saved, loaded);
     memcpy(p->journal_head, js.head, 32);

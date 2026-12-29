@@ -6,7 +6,7 @@ Divide the world into 16 by 16 meter chunks. A region contains 8 by 8 chunks. Te
 
 Persistent positions use double-precision coordinates limited to 100,000,000 meters from the origin on the horizontal axes. Rendering subtracts the camera position before converting to floating point.
 
-World modifications are stored in a bounded array with a hash index. The initial limit is 8,192 modifications and 32 members per world.
+World modifications are stored in a bounded array with a hash index. The limit is 24,576 modifications and 32 members per world. Hand-built blocks use edit kind 4 with metadata in the height field; building inventories, chests, claims and blueprints live in an optional extension record (tag 3) of the extensible save format and a delta flag.
 
 ## Rationale
 

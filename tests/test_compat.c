@@ -408,7 +408,8 @@ static void test_saves(void) {
     og_copy(dir, sizeof(dir), path("worlds/one"));
     OgPersistence *p = og_persistence_create(dir, w, 0);
     CHECK(p != NULL);
-    CHECK(og_persistence_format(dir) == OG_SAVE_VERSION);
+    /* Civilization state is stored in the extended format. */
+    CHECK(og_persistence_format(dir) == OG_SAVE_EXTENDED);
     w->members[0].life.cash = 4321;
     w->sequence++;
     w->content_version = OG_CONTENT_VERSION;

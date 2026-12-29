@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "og/city.h"
+#include "og/civ.h"
 #include "og/session_ext.h"
 
 bool same_key(const uint8_t *a, const uint8_t *b) {
@@ -455,7 +456,8 @@ bool send_world(OgSession *s, Conn *c, uint8_t type) {
     OgWriter raw, w;
     og_writer_init(&raw, OG_WORLD_BYTES);
     msg_init(&w, type);
-    bool ok = og_world_encode(s->world, &raw);
+    bool ok = og_world_encode_format(s->world, &raw,
+                                     c->version >= OG_PROTOCOL_CIV ? OG_SAVE_EXTENDED : OG_SAVE_VERSION);
     uint8_t *compressed = NULL;
     size_t clen = 0;
     if (ok) ok = og_compress(raw.data, raw.len, &compressed, &clen);
@@ -1190,11 +1192,9 @@ static OgVec3 interpolated(const PlayerRuntime *p, double now, float *yaw, float
         p->from.y + (p->to.y - p->from.y) * t,
         p->from.z + (p->to.z - p->from.z) * t
     };
-    float dyaw = p->to_yaw - p->from_yaw;
-    const float pi = 3.14159265358979323846f;
-    while (dyaw > pi) dyaw -= 2 * pi;
-    while (dyaw < -pi) dyaw += 2 * pi;
-    if (yaw) *yaw = p->from_yaw + dyaw * (float)t;
+    /* The shorter way round, whatever size the numbers have. */
+    float from = wrap_angle(p->from_yaw), turn = wrap_angle(wrap_angle(p->to_yaw) - from);
+    if (yaw) *yaw = from + turn * (float)t;
     if (pitch) *pitch = p->from_pitch + (p->to_pitch - p->from_pitch) * (float)t;
     return v;
 }
@@ -1938,6 +1938,19 @@ void og_session_update(OgSession *s, double dt) {
             authority_regions(s);
         }
         discovery_announce(s);
+    }
+
+    if (s->coordinator && s->ready && !s->election && s->world->civ && s->world->civ->rng) {
+        if (s->last_civ_day == 0) s->last_civ_day = now;
+        /* One simulated day of the world economy passes every 30 seconds. */
+        if (now - s->last_civ_day >= 30.0 && authority_can_write(s)) {
+            s->last_civ_day = now;
+            game_shuffle(s->world);
+            og_civ_day(s->world);
+            if (og_civ_validate(s->world->civ, s->world->member_count))
+                commit_world(s, (const uint8_t *)"civ-day", 7);
+            else og_world_copy(s->world, s->replicated);
+        }
     }
 
     if (s->coordinator && s->movement_dirty && now - s->last_save >= 5.0) {

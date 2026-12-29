@@ -37,6 +37,32 @@ After publishing, the release workflow runs `tools/check-update.sh` on Windows,
 Linux, and macOS. It opens a copy built as version 0.0.1 and checks that the
 public release on GitHub replaces it and starts.
 
+## Damaged files and dishonest players
+
+`test_hostile_data` damages what the game reads from disk or downloads, such as
+saved worlds, settings, and updates. It expects that nothing crashes and that a
+world still opens when one of its files is damaged.
+
+`test_hostile_net` takes the role of a player, a host, or a helper with a modified
+game. It sends valid, impossible, and damaged messages to a real session. After each
+one it checks that the world is still valid, that nobody changed more than their role
+allows, and that people outside the world learned nothing about it. That includes
+buildings, chests, protected areas, and what others own in the economy. It also damages
+packets and handshakes, and joins a world over a connection that loses, damages,
+repeats, and reorders packets.
+
+`test_civ` lets honest worlds live for thousands of days. The attack tests carry out every
+operation of the economy, also where every number is as high as it may be, and check that
+the world stays valid and that everything it refers to exists.
+
+`test_hostile_play` runs the game without a window. It opens the menus, the map, and the
+view in well-formed worlds full of odd numbers, which a dishonest host can send, and
+presses any keys there.
+
+These tests repeat the same cases every time. To search longer or try other cases, run
+`test_hostile_net SECONDS SEED PART` in a build with `OG_SANITIZE=ON`; the arguments
+are optional.
+
 ## Benchmark
 
 Run with `og_client_bench --iterations 30` from a Release build.

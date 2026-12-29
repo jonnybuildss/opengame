@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include "building_ui.h"
 #include "og/client_updates.h"
 #include "og/relay.h"
 #include <signal.h>
@@ -236,10 +237,15 @@ void app_reload(App *a, bool force) {
         og_free(r);
     }
     unsigned errors = a->assets.errors;
-    if (cl_assets_reload(&a->assets, force || managed_changed)) {
-        cl_stream_invalidate(&a->stream);
+    cl_audio_lock(&a->audio);
+    bool reloaded = cl_assets_reload(&a->assets, force || managed_changed);
+    if (reloaded) {
         memset(a->audio.voices, 0, sizeof(a->audio.voices));
         a->audio.ambient_cursor = 0;
+    }
+    cl_audio_unlock(&a->audio);
+    if (reloaded) {
+        cl_stream_invalidate(&a->stream);
         if (!force || a->assets.reloads > 1) app_notice(a, "Live assets reloaded.");
     }
     if (a->assets.errors != errors) app_notice(a, "%s", a->assets.status);
@@ -296,6 +302,7 @@ void process_input(App *a) {
             a->captured = true;
             in->mouse_dx = in->mouse_dy = 0;
         }
+        if (building_input(a)) return;
         if (key_pressed(a, CL_ACT_PAUSE) || in->pressed[OG_KEY_ESCAPE]) {
             app_screen(a, SCR_PAUSE); return;
         }
@@ -310,8 +317,8 @@ void process_input(App *a) {
             return;
         }
         float sensitivity = (float)a->settings.sensitivity * .00005f;
-        a->yaw -= in->mouse_dx * sensitivity;
-        a->pitch -= in->mouse_dy * sensitivity * (a->settings.invert_y ? -1 : 1);
+        a->yaw -= in->mouse_dx * sensitivity + a->pad.turn_x;
+        a->pitch -= (in->mouse_dy * sensitivity - a->pad.turn_y) * (a->settings.invert_y ? -1 : 1);
         const float tau = 6.28318530718f;
         if (a->yaw > tau) a->yaw -= tau;
         if (a->yaw < -tau) a->yaw += tau;
@@ -331,6 +338,7 @@ void process_input(App *a) {
         return;
     }
 
+    if (building_input(a)) return;
     if (city_input(a)) return;
     if (in->pressed[OG_KEY_ESCAPE] || key_pressed(a, CL_ACT_PAUSE)) {
         in->pressed[OG_KEY_ESCAPE] = false;
@@ -339,7 +347,8 @@ void process_input(App *a) {
             a->confirm = CONFIRM_NONE;
             app_screen(a, a->return_screen);
         } else if (a->screen == SCR_PAUSE || a->screen == SCR_CHAT || a->screen == SCR_INVENTORY ||
-                 a->screen == SCR_MAP || a->screen == SCR_PHONE || a->screen == SCR_DIALOGUE)
+                 a->screen == SCR_MAP || a->screen == SCR_PHONE || a->screen == SCR_DIALOGUE ||
+                 a->screen == SCR_CIV)
             app_screen(a, a->session ? SCR_PLAY : SCR_MAIN);
         else if (a->screen != SCR_MAIN)
             app_screen(a, a->session ? SCR_PAUSE : SCR_MAIN);
