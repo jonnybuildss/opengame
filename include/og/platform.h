@@ -134,7 +134,8 @@ typedef struct {
 } OgInput;
 
 typedef struct OgWindow OgWindow;
-OgWindow *og_window_create(const char *title, int width, int height);
+/* Tests and screenshots use a window that is not shown. */
+OgWindow *og_window_create(const char *title, int width, int height, bool shown);
 void og_window_destroy(OgWindow *w);
 void og_window_poll(OgWindow *w, OgInput *input);
 /* Pixels are 0x00RRGGBB. The framebuffer is scaled to the window. */

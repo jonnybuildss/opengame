@@ -1265,10 +1265,12 @@ void civ_hud(App *a) {
     int here = og_country_at(a->body.position.x, a->body.position.z);
     CivCountry *n = &c->countries[here];
     int vh = (int)((float)a->renderer.height / ui->scale);
-    if (n->weather == 2 || n->weather == 3 || n->weather == 5) {
-        bool snow = n->weather == 5;
-        ui_rect(ui, 0, 0, vw, vh, snow ? 0xc8d4e0 : 0x1a2430, n->weather == 3 ? 60 : 30);
-        int drops = n->weather == 3 ? 140 : 80;
+    /* The graphics card draws the weather into the world itself. */
+    int weather = a->renderer.gpu ? CL_WEATHER_CLEAR : n->weather;
+    if (weather == CL_WEATHER_RAIN || weather == CL_WEATHER_STORM || weather == CL_WEATHER_SNOW) {
+        bool storm = weather == CL_WEATHER_STORM, snow = weather == CL_WEATHER_SNOW;
+        ui_rect(ui, 0, 0, vw, vh, snow ? 0xc8d4e0 : 0x1a2430, storm ? 60 : 30);
+        int drops = storm ? 140 : 80;
         for (int i = 0; i < drops; i++) {
             uint32_t h = (uint32_t)i * 2654435761u;
             double speed = snow ? 60 : 520;
@@ -1277,8 +1279,8 @@ void civ_hud(App *a) {
             if (snow) ui_rect(ui, dx + (int)(sin(a->now + i) * 6), dy, 3, 3, 0xffffff, 200);
             else ui_rect(ui, dx, dy, 1, 12, 0xb8c8d8, 120);
         }
-        if (n->weather == 3 && fmod(a->now, 7.0) < .08) ui_rect(ui, 0, 0, vw, vh, 0xffffff, 70);
-    } else if (n->weather == 4) ui_rect(ui, 0, 0, vw, vh, 0xffa040, 18);
+        if (storm && fmod(a->now, 7.0) < .08) ui_rect(ui, 0, 0, vw, vh, 0xffffff, 70);
+    } else if (weather == CL_WEATHER_HEATWAVE) ui_rect(ui, 0, 0, vw, vh, 0xffa040, 18);
     for (int k = 0; k < OG_SITE_COUNT; k++) {
         OgSite s;
         og_site(here, k, &s);

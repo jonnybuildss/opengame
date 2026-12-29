@@ -209,6 +209,8 @@ int32_t og_region_of_chunk(int32_t chunk);
 
 /* Pure deterministic generation; safe to call from worker threads. */
 int og_base_height(uint64_t seed, int32_t x, int32_t z);
+/* What the ground consists of there, before anybody has changed it. */
+uint8_t og_base_material(uint64_t seed, double x, double z, int height);
 void og_generate_terrain(OgTerrain *out, uint64_t seed, int32_t cx, int32_t cz);
 bool og_terrain_encode(const OgTerrain *t, OgWriter *w);
 bool og_terrain_decode(OgTerrain *t, OgReader *r);

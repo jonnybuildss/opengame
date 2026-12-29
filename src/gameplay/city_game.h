@@ -69,7 +69,8 @@ typedef struct {
     char waypoint_name[64];
 
     float hour_override;
-    bool has_hour_override;
+    int weather_override;
+    bool has_hour_override, has_weather_override;
 
     ClMesh cars[8];
     ClMesh characters[CITY_CHAR_VARIANTS][CITY_CHAR_FRAMES];

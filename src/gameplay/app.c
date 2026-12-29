@@ -1,4 +1,5 @@
 #include "app.h"
+#include "og/civ.h"
 #include "building_ui.h"
 #include "og/client_updates.h"
 #include "og/session_ext.h"
@@ -907,11 +908,12 @@ static void initialize_player(App *a) {
                 m->life.car_x = 0; m->life.car_z = 0; m->life.car_slot = 0;
                 q = (OgVec3){-1.85, 8, 30};
                 a->yaw = 0;
-                m->x = q.x; m->y = q.y; m->z = q.z; m->yaw = 0;
             }
         } else move = false;
         if (move) {
             q.y = og_world_height(w, q.x, q.z);
+            /* Otherwise the game would soon bring the player back from there. */
+            m->x = q.x; m->y = q.y; m->z = q.z; m->yaw = a->yaw;
             og_body_init(&a->body, q);
             a->previous_position = q;
             a->pitch = -.08f;
@@ -922,6 +924,8 @@ static void initialize_player(App *a) {
         if (!strcmp(view, "phone")) app_screen(a, SCR_PHONE);
         a->city.has_hour_override = a->opt.has_hour;
         a->city.hour_override = a->opt.hour;
+        a->city.has_weather_override = a->opt.has_weather;
+        a->city.weather_override = a->opt.weather;
     }
     a->player_ready = true;
     city_start(a);
@@ -1228,13 +1232,18 @@ void app_render(App *a, double alpha) {
         ClCamera cam;
         city_camera(a, feet, &cam);
         float hour = city_hour(a);
+        r->hour = hour;
+        r->seed = w->seed;
+        r->weather = CL_WEATHER_CLEAR;
+        if (a->city.has_weather_override) r->weather = a->city.weather_override;
+        else if (w->civ && w->civ->rng) r->weather = w->civ->countries[og_country_at(feet.x, feet.z)].weather;
         if (hour >= 7 && hour < 18) r->night = 0;
         else if (hour >= 18 && hour < 20) r->night = (hour-18)/2;
         else if (hour >= 5 && hour < 7) r->night = 1-(hour-5)/2;
         else r->night = 1;
         float distance = (float)(a->settings.render_distance * 16 + 8);
         cl_renderer_begin(r, &cam, distance, a->now);
-        if (cam.position.y < 0) {
+        if (!r->gpu && cam.position.y < 0) {
             r->fog_color = 0x286f80;
             for (size_t i = 0; i < (size_t)r->scene_width * (size_t)r->scene_height; i++)
                 r->scene[i] = r->fog_color;
@@ -1244,14 +1253,15 @@ void app_render(App *a, double alpha) {
                 for (int i = 0; i < CL_MAX_CHUNKS; i++) {
                     ClChunk *c = &a->stream.chunks[i];
                     if (!c->used || !c->ready) continue;
-                    OgVec3 offset = {(double)c->cx * 16, 0, (double)c->cz * 16};
-                    cl_renderer_mesh(r, &c->mesh, offset, 0, &a->assets.materials, pass == 1);
+                    cl_renderer_chunk(r, &c->mesh, c->cx, c->cz, &a->assets.materials, pass == 1);
                 }
             }
             if (pass == 0) city_render_entities(a, feet);
             if (pass == 1) building_render(a, true);
         }
         cl_renderer_end(r);
+    } else if (r->gpu) {
+        cl_renderer_menu_backdrop(r, a->now);
     } else {
         /* Menu backdrop: an original city skyline at dusk. */
         for (int y = 0; y < r->height; y++) {
@@ -1280,5 +1290,6 @@ void app_render(App *a, double alpha) {
             }
         }
     }
+    cl_renderer_ui_begin(r);
     ui_draw(a);
 }

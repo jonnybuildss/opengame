@@ -10,6 +10,7 @@ Implementations live in `src/platform/`:
 | `posix*.c` | Shared Linux and macOS system services and libcurl HTTP |
 | `linux*.c` | X11 windows and ALSA audio |
 | `macos_window.m`, `macos_audio.c` | Cocoa windows and Core Audio output through Audio Queue Services |
+| `gl_context.h` | OpenGL in a window, implemented by the files for windows |
 | `controller.c`, `*_controller.c` | Game controllers through XInput, evdev, and Apple's GameController framework |
 
 ## Decisions
@@ -25,6 +26,12 @@ Implementations live in `src/platform/`:
   from the system: the linker option `/DEPENDENTLOADFLAG` covers those it starts
   with, and `og_trust_system_only` those loaded later. The test
   `planted_libraries` starts the game among such files.
+- **OpenGL.** `og_window_gl_create` starts OpenGL 3.3 in an existing window, through
+  `wgl`, GLX, or `NSOpenGLContext`. Nothing is linked: Windows loads `opengl32.dll` from
+  the system folder, Linux `libGL.so.1`, and macOS has it in its window framework.
+  After `og_window_gl_destroy`, or if creating it fails, `og_window_present` shows
+  pictures of the processor in the same window. On Windows, a window can receive a
+  format for OpenGL only once, so a hidden one is used to ask for the best.
 - **Memory.** Platform allocations use the engine allocator. The caller owns
   buffers returned by `og_file_read` and frees them with `og_free`.
 - **Files.** Atomic writes create an exclusive temporary file in the destination

@@ -71,6 +71,24 @@ int og_base_height(uint64_t seed, int32_t x, int32_t z) {
     return h;
 }
 
+uint8_t og_base_material(uint64_t seed, double x, double z, int height) {
+    if (og_city_contains(x, z)) {
+        double rx = fabs(og_city_road_offset(x)), rz = fabs(og_city_road_offset(z));
+        if (rx < OG_ROAD_HALF || rz < OG_ROAD_HALF) return OG_MAT_ROAD;
+        if (rx < OG_SIDEWALK_OUTER || rz < OG_SIDEWALK_OUTER) return OG_MAT_STONE;
+        return og_city_park(seed, og_floor_div((int32_t)floor(x), OG_CITY_BLOCK),
+                            og_floor_div((int32_t)floor(z), OG_CITY_BLOCK)) ? OG_MAT_GRASS : OG_MAT_STONE;
+    }
+    if (og_city_country_road(x, z)) return OG_MAT_ROAD;
+    if (height > 70) return OG_MAT_SNOW;
+    if (height > 40) return OG_MAT_STONE;
+    switch (biome(x, z)) {
+    case 1: return OG_MAT_SNOW;
+    case 2: return OG_MAT_SAND;
+    default: return height < 2 ? OG_MAT_SAND : OG_MAT_GRASS;
+    }
+}
+
 static void add_object(OgTerrain *t, int32_t x, int32_t z, uint8_t type, uint8_t variant) {
     if (t->object_count >= OG_CHUNK_OBJECTS || !og_coord_valid(x, z)) return;
     OgObject *o = &t->objects[t->object_count++];
@@ -90,25 +108,8 @@ void og_generate_terrain(OgTerrain *t, uint64_t seed, int32_t cx, int32_t cz) {
 
     for (int z = 0; z < OG_CHUNK_SIZE; z++) {
         for (int x = 0; x < OG_CHUNK_SIZE; x++) {
-            int32_t wx = bx + x, wz = bz + z;
-            uint8_t m = OG_MAT_GRASS;
-            double px = wx + .5, pz = wz + .5;
-            if (og_city_contains(px, pz)) {
-                double rx = fabs(og_city_road_offset(px)), rz = fabs(og_city_road_offset(pz));
-                if (rx < OG_ROAD_HALF || rz < OG_ROAD_HALF) m = OG_MAT_ROAD;
-                else if (rx < OG_SIDEWALK_OUTER || rz < OG_SIDEWALK_OUTER) m = OG_MAT_STONE;
-                else if (!og_city_park(seed, og_floor_div(wx, 80), og_floor_div(wz, 80))) m = OG_MAT_STONE;
-            } else if (og_city_country_road(px, pz)) m = OG_MAT_ROAD;
-            else if (t->heights[z * (OG_CHUNK_SIZE + 1) + x] > 70) m = OG_MAT_SNOW;
-            else if (t->heights[z * (OG_CHUNK_SIZE + 1) + x] > 40) m = OG_MAT_STONE;
-            else {
-                int bio = biome(px, pz);
-                int hh = t->heights[z * (OG_CHUNK_SIZE + 1) + x];
-                if (bio == 1) m = OG_MAT_SNOW;
-                else if (bio == 2) m = OG_MAT_SAND;
-                else if (hh < 2) m = OG_MAT_SAND;
-            }
-            t->materials[z * OG_CHUNK_SIZE + x] = m;
+            t->materials[z * OG_CHUNK_SIZE + x] =
+                og_base_material(seed, bx + x + .5, bz + z + .5, t->heights[z * (OG_CHUNK_SIZE + 1) + x]);
         }
     }
 

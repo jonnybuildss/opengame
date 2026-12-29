@@ -1,6 +1,10 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include "internal.h"
+#include "gl_context.h"
+
+/* Apple has called OpenGL outdated since 2018 but still includes it in every Mac. */
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
 /* Support both manual reference counting and ARC. */
 #if __has_feature(objc_arc)
@@ -22,6 +26,7 @@ struct OgWindow {
     bool capture_requested, captured;
     float wheel_remainder;
     int key_map[256];
+    NSOpenGLContext *gl; /* set while OpenGL draws into this window */
 };
 
 static void apply_capture(OgWindow *w, bool active);
@@ -98,6 +103,7 @@ static int map_keycode(unsigned short code) {
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
+    if (owner && owner->gl) return;
     NSGraphicsContext *context = [NSGraphicsContext currentContext];
     if (!context) return;
     CGContextRef cg = [context CGContext];
@@ -285,6 +291,14 @@ static int map_keycode(unsigned short code) {
     ogp_input_focus(&owner->input, false);
     memset(owner->key_map, 0, sizeof(owner->key_map));
 }
+- (void)windowDidResize:(NSNotification *)n {
+    (void)n;
+    if (owner) [owner->gl update];
+}
+- (void)windowDidChangeBackingProperties:(NSNotification *)n {
+    (void)n;
+    if (owner) [owner->gl update];
+}
 @end
 
 static void apply_capture(OgWindow *w, bool active) {
@@ -305,7 +319,7 @@ static void apply_capture(OgWindow *w, bool active) {
     }
 }
 
-OgWindow *og_window_create(const char *title, int width, int height) {
+OgWindow *og_window_create(const char *title, int width, int height, bool shown) {
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return NULL;
     if (!title) title = "opengame";
     OgWindow *w = og_calloc(1, sizeof(*w));
@@ -315,11 +329,11 @@ OgWindow *og_window_create(const char *title, int width, int height) {
         if (!name) { og_free(w); return NULL; }
         static bool initialized = false;
         NSApplication *app = [NSApplication sharedApplication];
-        if (!initialized) {
-            [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-            [app finishLaunching];
-            initialized = true;
-        }
+        /* Without a visible window the program stays out of the Dock. */
+        if (shown) [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        else if (!initialized) [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        if (!initialized) [app finishLaunching];
+        initialized = true;
         NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                            NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
         NSRect rect = NSMakeRect(0, 0, width, height);
@@ -339,9 +353,11 @@ OgWindow *og_window_create(const char *title, int width, int height) {
         w->delegate->owner = w;
         [w->window setDelegate:w->delegate];
         [w->window center];
-        [w->window makeKeyAndOrderFront:nil];
         [w->window makeFirstResponder:w->view];
-        [app activateIgnoringOtherApps:YES];
+        if (shown) {
+            [w->window makeKeyAndOrderFront:nil];
+            [app activateIgnoringOtherApps:YES];
+        }
         w->input.focused = [w->window isKeyWindow] != NO;
     }
     return w;
@@ -349,6 +365,7 @@ OgWindow *og_window_create(const char *title, int width, int height) {
 
 void og_window_destroy(OgWindow *w) {
     if (!w) return;
+    og_window_gl_destroy(w);
     @autoreleasepool {
         apply_capture(w, false);
         w->view->owner = NULL;
@@ -454,4 +471,57 @@ bool og_clipboard_set(const char *text) {
         }
     }
     return ok;
+}
+
+/* The functions of OpenGL are looked up here, so that the game does not need the
+ * framework to start. */
+static OgLib *gl_library;
+
+bool og_window_gl_create(OgWindow *w) {
+    if (!w) return false;
+    if (w->gl) return true;
+    if (!gl_library) gl_library = og_lib_open("/System/Library/Frameworks/OpenGL.framework/OpenGL");
+    if (!gl_library) return false;
+    @autoreleasepool {
+        static const NSOpenGLPixelFormatAttribute wanted[] = {
+            NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion3_2Core,
+            NSOpenGLPFAColorSize, 24, NSOpenGLPFADoubleBuffer, 0
+        };
+        NSOpenGLPixelFormat *format = [[NSOpenGLPixelFormat alloc] initWithAttributes:wanted];
+        if (!format) return false;
+        w->gl = [[NSOpenGLContext alloc] initWithFormat:format shareContext:nil];
+        OG_RELEASE(format);
+        if (!w->gl) return false;
+        [w->view setWantsBestResolutionOpenGLSurface:YES];
+        [w->gl setView:w->view];
+        [w->gl makeCurrentContext];
+        GLint interval = 1;
+        [w->gl setValues:&interval forParameter:NSOpenGLContextParameterSwapInterval];
+    }
+    return true;
+}
+
+void og_window_gl_destroy(OgWindow *w) {
+    if (!w || !w->gl) return;
+    @autoreleasepool {
+        [NSOpenGLContext clearCurrentContext];
+        [w->gl clearDrawable];
+        OG_RELEASE(w->gl);
+        w->gl = nil;
+        [w->view setNeedsDisplay:YES];
+    }
+}
+
+bool og_window_gl_make_current(OgWindow *w) {
+    if (!w || !w->gl) return false;
+    [w->gl makeCurrentContext];
+    return true;
+}
+
+void og_window_gl_swap(OgWindow *w) {
+    if (w) [w->gl flushBuffer];
+}
+
+void *og_window_gl_proc(OgWindow *w, const char *name) {
+    return w && w->gl ? og_lib_sym(gl_library, name) : NULL;
 }

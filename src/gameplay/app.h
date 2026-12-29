@@ -40,7 +40,8 @@ typedef struct {
     int relay_clients, relay_bandwidth;
     char preview[24];
     float hour;
-    bool has_hour;
+    int weather;
+    bool has_hour, has_weather;
     bool resume;
 } AppOptions;
 
@@ -139,6 +140,7 @@ typedef struct {
     char managed_config[CL_PATH];
     char managed_version[32];
     bool restart_requested, use_managed, restart_host;
+    bool gpu_failed; /* until the player turns the setting off and on again */
     char restart_world[96];
     bool metadata_written;
 
@@ -179,7 +181,7 @@ typedef struct {
 
     double now, last_save, last_update_check, last_reload, last_diag;
     double frame_ms, sim_ms, render_ms, save_ms, load_ms;
-    double cpu_percent, dynamic_timer;
+    double cpu_percent, dynamic_timer, slow_time;
     OgHardware hardware;
     uint64_t last_allocations, allocations_per_second;
     uint64_t config_fingerprints[3];

@@ -175,6 +175,8 @@ void cl_mesh_append(ClMesh *dst, const ClMesh *src, float x, float y, float z,
 }
 
 void cl_mesh_bounds(ClMesh *m) {
+    static OgAtomic meshes;
+    m->id = (uint32_t)og_atomic_add(&meshes, 1);
     if (!m->vertex_count) {
         memset(m->min, 0, sizeof(m->min));
         memset(m->max, 0, sizeof(m->max));
@@ -213,6 +215,7 @@ bool cl_mesh_clone(ClMesh *dst, const ClMesh *src) {
     }
     t.vertex_count = src->vertex_count;
     t.tri_count = src->tri_count;
+    t.car = src->car;
     cl_mesh_shrink(&t);
     cl_mesh_free(dst);
     *dst = t;
@@ -282,7 +285,8 @@ static bool mesh_valid(const ClMesh *m) {
     for (uint32_t i = 0; i < m->tri_count; i++) {
         const ClTri *t = &m->tris[i];
         if (t->material == 0 || t->material >= CL_RENDER_MAT_COUNT ||
-            (t->flags & ~(CL_TRI_DOUBLE | CL_TRI_WATER | CL_TRI_DETAIL | CL_TRI_EMISSIVE | CL_TRI_NIGHT))) return false;
+            (t->flags & ~(CL_TRI_DOUBLE | CL_TRI_WATER | CL_TRI_DETAIL | CL_TRI_EMISSIVE | CL_TRI_NIGHT |
+                          CL_TRI_SHOP))) return false;
         for (int k = 0; k < 3; k++) if (t->v[k] >= m->vertex_count) return false;
     }
     return true;
