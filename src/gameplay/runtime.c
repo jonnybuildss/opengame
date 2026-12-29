@@ -449,7 +449,35 @@ int run_relay(App *a) {
     return 0;
 }
 
+/* The graphics card draws if the player wants that and it can. */
+static void choose_renderer(App *a) {
+    ClRenderer *r = &a->renderer;
+    r->quality = a->settings.low_spec ? CL_QUALITY_LOW : a->settings.graphics_quality;
+    if (!a->window || !a->settings.use_opengl) {
+        a->gpu_failed = false;
+        cl_renderer_detach_window(r);
+    } else if (!r->gpu && !a->gpu_failed) {
+        a->gpu_failed = !cl_renderer_attach_window(r, a->window, &a->assets.materials);
+        if (!a->gpu_failed) return;
+        fprintf(stderr, "OpenGL 3.3 is not available, so the processor draws the game.\n");
+        if (a->now > 0) app_notice(a, "This computer has no OpenGL 3.3, so the processor draws the game.");
+    }
+}
+
+/* The graphics card has been too slow for a while. */
+void lower_quality(App *a) {
+    a->slow_time = 0;
+    if (a->settings.low_spec || a->settings.graphics_quality <= CL_QUALITY_LOW) return;
+    a->settings.graphics_quality--;
+    a->renderer.gpu_ms = 0;
+    a->renderer.dynamic_scale = 1;
+    app_apply_settings(a, true);
+    app_notice(a, "Graphics quality was lowered so the game runs smoothly.");
+}
+
+/* Called between two frames. */
 bool resize_renderer(App *a) {
+    choose_renderer(a);
     int w = a->opt.width, h = a->opt.height;
     if (a->window) og_window_size(a->window, &w, &h);
     if (w <= 0 || h <= 0) return a->renderer.pixels != NULL;
@@ -462,7 +490,7 @@ bool resize_renderer(App *a) {
     if (a->settings.dynamic_resolution) {
         if (a->renderer.dynamic_scale <= 0) a->renderer.dynamic_scale = 1;
         scale *= a->renderer.dynamic_scale;
-    }
+    } else a->renderer.dynamic_scale = 1;
     return cl_renderer_resize(&a->renderer, w, h, scale);
 }
 

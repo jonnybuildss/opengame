@@ -4,7 +4,8 @@ file(REMOVE_RECURSE "${DIR}")
 file(MAKE_DIRECTORY "${DIR}/data")
 configure_file("${GAME}" "${DIR}/opengame.exe" COPYONLY)
 foreach(name winhttp winmm bcrypt ws2_32 iphlpapi winnsi dhcpcsvc dwmapi uxtheme version textshaping dbghelp
-        profapi cryptbase xinput1_4 hid cfgmgr32 devobj mmdevapi audioses avrt ole32)
+        profapi cryptbase xinput1_4 hid cfgmgr32 devobj mmdevapi audioses avrt ole32
+        opengl32 glu32 ddraw dciman32 dxgi d3d9 d3d11 d3d12 dcomp dxcore setupapi powrprof wtsapi32)
   configure_file("${PLANTED}" "${DIR}/${name}.dll" COPYONLY)
 endforeach()
 

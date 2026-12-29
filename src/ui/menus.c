@@ -76,6 +76,9 @@ static void setting(App *a, const char *name, const char *label, int step) {
     else if (!strcmp(name, "language")) {
         static const char *langs[] = {"English", "Espanol", "Francais"};
         og_copy(value, sizeof(value), langs[OG_CLAMP(*p, 0, 2)]);
+    } else if (!strcmp(name, "graphics_quality")) {
+        static const char *tiers[] = {"Low", "Medium", "High", "Ultra"};
+        og_copy(value, sizeof(value), tiers[OG_CLAMP(*p, 0, 3)]);
     } else snprintf(value, sizeof(value), "%d", *p);
     int change = ui_choice(a, label, value);
     if (!change) return;
@@ -85,10 +88,13 @@ static void setting(App *a, const char *name, const char *label, int step) {
     *p = OG_CLAMP(next, d->min, d->max);
     if (!strcmp(name, "low_spec") && *p) {
         a->settings.textures = 0;
+        a->settings.graphics_quality = CL_QUALITY_LOW;
         if (a->settings.render_distance > 3) a->settings.render_distance = 3;
         if (a->settings.resolution > 60) a->settings.resolution = 60;
     } else if (!strcmp(name, "low_spec") && !*p) {
         a->settings.textures = 1;
+        if (a->settings.graphics_quality == CL_QUALITY_LOW)
+            a->settings.graphics_quality = CL_QUALITY_HIGH;
     }
     if (!cl_settings_validate(&a->settings)) {
         a->settings = old;
@@ -187,13 +193,15 @@ static void settings_menu(App *a) {
     if (change) a->settings_tab = (a->settings_tab + change + 3) % 3;
     switch (a->settings_tab) {
     case 0:
+        setting(a, "use_opengl", "Use the graphics card (OpenGL)", 1);
+        if (a->renderer.gpu) setting(a, "graphics_quality", "Graphics quality", 1);
         setting(a, "render_distance", "Render distance (chunks)", 1);
-        setting(a, "resolution", "3D resolution (%)", 5);
+        if (!a->renderer.gpu) setting(a, "resolution", "3D resolution (%)", 5);
         setting(a, "dynamic_resolution", "Dynamic resolution", 1);
         setting(a, "low_spec", "Low-spec mode", 1);
         setting(a, "fps_limit", "Frame rate limit", 15);
         setting(a, "fov", "Field of view", 5);
-        setting(a, "textures", "Surface textures", 1);
+        if (!a->renderer.gpu) setting(a, "textures", "Surface textures", 1);
         setting(a, "fullscreen", "Fullscreen", 1);
         setting(a, "head_bob", "Head movement", 1);
         break;
@@ -733,8 +741,9 @@ static void diagnostics(App *a) {
     snprintf(lines[n++], 192, "Frame %.2f ms (%.0f FPS)  Render %.2f ms", a->frame_ms,
              a->frame_ms > 0 ? 1000/a->frame_ms : 0, a->render_ms);
     snprintf(lines[n++], 192, "Simulation %.3f ms  Tick %d Hz", a->sim_ms, a->settings.tick_rate);
-    snprintf(lines[n++], 192, "CPU %.1f%%  GPU timing: unavailable (software)", a->cpu_percent);
-    snprintf(lines[n++], 192, "RAM %.1f / %.1f MB  Process %.1f MB  VRAM: unavailable",
+    if (r->gpu) snprintf(lines[n++], 192, "CPU %.1f%%  Graphics card %.2f ms", a->cpu_percent, (double)r->gpu_ms);
+    else snprintf(lines[n++], 192, "CPU %.1f%%  Graphics card not used", a->cpu_percent);
+    snprintf(lines[n++], 192, "RAM %.1f / %.1f MB  Process %.1f MB",
              (double)mem.current/1048576, (double)mem.limit/1048576,
              (double)a->hardware.process_ram/1048576);
     snprintf(lines[n++], 192, "Allocations %llu total, %llu live, %llu failed",
@@ -760,6 +769,8 @@ static void diagnostics(App *a) {
         snprintf(lines[n++], 192, "3D %dx%d  triangles %llu  visible chunks %u  culled %u",
                  r->scene_width, r->scene_height, (unsigned long long)r->stats.drawn,
                  r->stats.chunks_visible, r->stats.chunks_culled);
+        if (r->gpu)
+            snprintf(lines[n++], 192, "%.64s  scale %.0f%%", r->gpu_name, (double)r->dynamic_scale * 100);
         snprintf(lines[n++], 192, "Mesh memory %.2f MB  allocations/s %llu",
                  (double)a->stream.mesh_bytes/1048576, (unsigned long long)a->allocations_per_second);
         snprintf(lines[n++], 192, "Terrain session %llu  fallback %llu  rejected tasks %llu",

@@ -37,6 +37,26 @@ After publishing, the release workflow runs `tools/check-update.sh` on Windows,
 Linux, and macOS. It opens a copy built as version 0.0.1 and checks that the
 public release on GitHub replaces it and starts.
 
+## Picture verification
+
+`test_graphics` draws a street, a lake, and the interface with OpenGL into a hidden
+window and looks at the pixels. Drivers differ a little, so it checks what must be true
+for all of them. A night is darker than the day, a red box appears where the game expects
+it, its shadow falls away from the sun, and every quality shows the same scene. It also
+resizes the picture, changes between both renderers, and expects that OpenGL reports no
+errors. Opaque parts of the interface must stay exact to the pixel.
+
+The machines of the continuous integration have no graphics card. On Linux, the test uses
+Mesa, which runs the same programs on the processor. On Windows, it first checks that the
+game falls back to its own renderer. Then Mesa is registered as a driver and translates
+OpenGL into Direct3D 12, which is also how computers with ARM processors run it. Intel Macs
+without a graphics card need minutes for a single street, so only the menu is drawn there.
+Set `OG_TEST_PICTURES` to a directory to keep every picture; the continuous integration
+stores those from Linux and Windows.
+
+The same test searches the cities of all countries for surfaces that lie in the same
+place and would flicker.
+
 ## Damaged files and dishonest players
 
 `test_hostile_data` damages what the game reads from disk or downloads, such as

@@ -26,6 +26,7 @@ if(WIN32)
   set_tests_properties(planted_libraries PROPERTIES TIMEOUT 120)
 endif()
 
+og_add_test(test_graphics test_graphics.c)
 og_add_test(test_city city_test.c)
 og_add_test(test_sound test_sound.c)
 og_add_test(test_city_sound test_city_sound.c)

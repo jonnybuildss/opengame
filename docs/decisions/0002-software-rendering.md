@@ -1,5 +1,7 @@
 # ADR 0002: Initial software rendering backend
 
+Since [ADR 0005](0005-opengl-rendering.md), this renderer is the one for computers without a usable graphics card.
+
 ## Decision
 
 Use one custom software rasterizer that presents frames through native window APIs.

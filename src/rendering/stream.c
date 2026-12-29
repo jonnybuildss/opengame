@@ -296,13 +296,6 @@ bool cl_build_chunk(ClMesh *out, const OgWorld *w, const OgTerrain *t,
         object_mesh(&m, &obj, bx, bz, assets, low_spec);
     }
 
-    for (int i = 0; i < (OG_CHUNK_SIZE + 1) * (OG_CHUNK_SIZE + 1); i++) {
-        if (t->heights[i] >= 0) continue;
-        float p0[3] = {0, 0, 0}, p1[3] = {0, 0, 16}, p2[3] = {16, 0, 16}, p3[3] = {16, 0, 0};
-        quad(&m, p0, p1, p2, p3, OG_MAT_WATER, 128, CL_TRI_WATER | CL_TRI_DOUBLE);
-        break;
-    }
-
     cl_city_ground(&m, w, t);
     cl_city_chunk(&m, w, t, assets, low_spec);
 
@@ -338,15 +331,21 @@ bool cl_build_chunk(ClMesh *out, const OgWorld *w, const OgTerrain *t,
         og_build_block_mesh(&m, e->value, (uint16_t)e->height, x, y, z, mask);
     }
 
+    /* Water only where the ground is deeper. Beside it, the ground may be just as high. */
     for (int z = 0; z < 16; z++) {
         for (int x = 0; x < 16; x++) {
-            int ids[4] = {z * 17 + x, z * 17 + x + 1, (z + 1) * 17 + x, (z + 1) * 17 + x + 1};
-            bool wet = false;
-            for (int k = 0; k < 4; k++) if (m.vertices[ids[k]].y < 0) wet = true;
-            if (!wet) continue;
-            float p0[3] = {(float)x, 0, (float)z}, p1[3] = {(float)x, 0, (float)z + 1};
-            float p2[3] = {(float)x + 1, 0, (float)z + 1}, p3[3] = {(float)x + 1, 0, (float)z};
-            quad(&m, p0, p1, p2, p3, OG_MAT_WATER, 128, CL_TRI_WATER | CL_TRI_DOUBLE);
+            /* The same two triangles as in terrain_mesh(). */
+            static const int corners[2][3][2] = {{{0, 0}, {1, 1}, {1, 0}}, {{0, 0}, {0, 1}, {1, 1}}};
+            for (int j = 0; j < 2; j++) {
+                float p[3][3];
+                bool wet = false;
+                for (int k = 0; k < 3; k++) {
+                    int px = x + corners[j][k][0], pz = z + corners[j][k][1];
+                    if (m.vertices[pz * 17 + px].y < 0) wet = true;
+                    p[k][0] = (float)px; p[k][1] = 0; p[k][2] = (float)pz;
+                }
+                if (wet) cl_mesh_triangle(&m, p[0], p[1], p[2], OG_MAT_WATER, 128, CL_TRI_WATER | CL_TRI_DOUBLE);
+            }
         }
     }
     if (m.failed) { cl_mesh_free(&m); return false; }
