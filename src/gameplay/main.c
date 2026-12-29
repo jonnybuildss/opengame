@@ -260,7 +260,7 @@ static int game_main(int argc, char **argv) {
     app_apply_settings(a, false);
     app_reload(a, false);
     if (!a->opt.headless && !a->opt.no_audio && !a->opt.screenshot[0])
-        a->audio_open = og_audio_open();
+        cl_audio_start(&a->audio);
 
     app_init_updater(a);
     a->now = og_time();
@@ -376,10 +376,7 @@ static int game_main(int argc, char **argv) {
                 if (a->window) og_window_present(a->window, a->renderer.pixels,
                                                  a->renderer.width, a->renderer.height);
             }
-            if (a->audio_open) {
-                a->audio.ambient_enabled = a->session && a->player_ready;
-                cl_audio_pump(&a->audio);
-            }
+            city_sound(a, dt);
 
             frames++;
             double end = og_time();
@@ -443,7 +440,7 @@ cleanup:
     cl_peer_bridge_detach();
     close_updater(a);
     app_close_launch_window(a);
-    if (a->audio_open) og_audio_close();
+    city_sound_stop(a);
     if (a->window) og_window_destroy(a->window);
     cl_stream_free(&a->stream, NULL);
     cl_renderer_free(&a->renderer);

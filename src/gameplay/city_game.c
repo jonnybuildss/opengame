@@ -132,6 +132,7 @@ static void spawn_traffic(App *a, CityTraffic *t, bool initial) {
         t->speed=t->cruise;
         t->color=(uint8_t)(rnd(c)%8);
         t->active=true;
+        t->waiting=0;
         return;
     }
 }
@@ -168,8 +169,9 @@ static void update_traffic(App *a, CityTraffic *t, double dt) {
     double px=a->body.position.x-t->position.x, pz=a->body.position.z-t->position.z;
     double ahead=px*DX[d]+pz*DZ[d];
     double lateral=fabs(-px*DZ[d]+pz*DX[d]);
-    if (ahead>0 && ahead<10 && lateral<(c->driving?2.4:1.5))
-        desired=OG_MIN(desired,OG_MAX(0,(ahead-(c->driving?5.0:3.0))*1.3));
+    bool behind=ahead>0 && ahead<10 && lateral<(c->driving?2.4:1.5);
+    if (behind) desired=OG_MIN(desired,OG_MAX(0,(ahead-(c->driving?5.0:3.0))*1.3));
+    t->waiting=behind && sig==2 && t->speed<.5?t->waiting+(float)dt:0;
 
     for (int i=0;i<CITY_PEDESTRIANS;i++) {
         CityPedestrian *p=&c->pedestrians[i];
@@ -262,6 +264,7 @@ static void sync_vehicle(App *a) {
         c->driving=driving;
         c->car_speed=0;
         c->pending_vehicle=false;
+        cl_audio_play(&a->audio,CL_SND_DOOR,.5f,0);
         if (driving) {
             c->car_yaw=m->yaw;
             a->yaw=m->yaw;
@@ -600,11 +603,12 @@ void city_tick(App *a,double dt) {
         a->body.position=d.position;
         a->body.velocity=(OgVec3){sin(d.yaw)*d.speed,0,cos(d.yaw)*d.speed};
         a->body.grounded=true;
+        double impact=fabs(c->car_speed-d.speed);
         c->car_speed=d.speed;
         c->car_yaw=d.yaw;
         c->body_yaw=d.yaw;
         if (d.collided && c->time>c->collision_notice) {
-            cl_audio_play(&a->audio,CL_SND_LAND,.35f,0);
+            cl_audio_play(&a->audio,CL_SND_CRASH,(float)OG_CLAMP(impact/14,.12,1),0);
             c->collision_notice=c->time+.6;
         }
         if (fabs(c->car_speed)>2 && a->screen==SCR_PLAY) {
@@ -1030,6 +1034,7 @@ void city_hud(App *a) {
         const char *gear=c->car_speed<-.2?"R":c->car_speed>.2?"D":"N";
         snprintf(buf,sizeof(buf),"%s   Space: handbrake",gear);
         ui_text(u,x+14,y+61,buf,0xb9c8d6,1.1f);
+        city_radio_hud(a,x+157,y-8);
     }
 
     OgVec3 dest; char name[80];
@@ -1063,7 +1068,8 @@ void city_hud(App *a) {
 
     char hint[160];
     snprintf(hint,sizeof(hint),"%s   V Camera   M Map   Tab Phone%s%s%s",
-             c->driving?"W Accelerate   S Brake / reverse   A D Steer   F Exit":"WASD Move   E Interact   F Drive",
+             c->driving?"W Accelerate   S Brake / reverse   A D Steer   E Horn   Q R Radio   F Exit":
+                        "WASD Move   E Interact   F Drive",
              app_shortcut_available(a,'O')?"   O World":"",
              !c->driving && app_shortcut_available(a,'B')?"   B Build":"",
              !c->driving && app_shortcut_available(a,'C')?"   C Craft":"");
@@ -1501,11 +1507,18 @@ bool city_input(App *a) {
             toggle_car(a);
             return true;
         }
+        for (int d=-1;d<=1 && c->driving;d+=2) {
+            int key=a->settings.keys[d<0?CL_ACT_PREVIOUS:CL_ACT_NEXT];
+            if (!in->pressed[key]) continue;
+            in->pressed[key]=false;
+            city_radio(a,d);
+            return true;
+        }
         if (in->pressed[a->settings.keys[CL_ACT_INVENTORY]]) {
             in->pressed[a->settings.keys[CL_ACT_INVENTORY]]=false;
+            if (c->driving) return true; /* the horn; see city_audio.c */
             find_target(a);
-            if (c->driving) app_notice(a,"Get out of the car to talk to people.");
-            else if (c->target_type==CITY_TARGET_CAR) toggle_car(a);
+            if (c->target_type==CITY_TARGET_CAR) toggle_car(a);
             else open_dialogue(a);
             return true;
         }

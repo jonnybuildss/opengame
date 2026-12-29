@@ -2,6 +2,7 @@
 #define OG_CLIENT_APP_H
 
 #include "og/client.h"
+#include "city_audio.h"
 #include "city_game.h"
 
 typedef enum {
@@ -143,13 +144,14 @@ typedef struct {
     OgUpdater *updater;
     bool hosting, joined, incompatible_reported;
     char current_world[96];
-    bool audio_open, captured, quit;
+    bool captured, quit;
     int exit_code;
 
     ClAssets assets;
     ClStream stream;
     ClRenderer renderer;
     ClAudio audio;
+    CityAudio sound;
     ClEntities entities;
     ClMesh character;
     AppUI ui;
@@ -265,6 +267,10 @@ bool app_shortcut_available(const App *a, int key);
 bool building_active(const App *a);
 float city_hour(App *a);
 OgMember *city_member(App *a);
+void city_sound(App *a, double dt);
+void city_sound_stop(App *a);
+void city_radio(App *a, int direction);
+void city_radio_hud(App *a, int right, int bottom);
 bool app_quick_play(App *a);
 void app_submit_position(App *a);
 

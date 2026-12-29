@@ -6,7 +6,7 @@ Implementations live in `src/platform/`:
 | Files | Purpose |
 | --- | --- |
 | `common.c` | Shared atomic operations, address parsing, input state, and URL validation |
-| `windows*.c` | Win32 files, threads, UDP, windows, waveOut audio, and WinHTTP |
+| `windows*.c` | Win32 files, threads, UDP, windows, WASAPI audio, and WinHTTP |
 | `posix*.c` | Shared Linux and macOS system services and libcurl HTTP |
 | `linux*.c` | X11 windows and ALSA audio |
 | `macos_window.m`, `macos_audio.c` | Cocoa windows and Core Audio output through Audio Queue Services |
@@ -38,7 +38,12 @@ Implementations live in `src/platform/`:
   which is stretched across the entire client area. Losing focus releases held
   keys and suspends mouse capture until focus returns.
 - **Audio.** Audio output uses a bounded queue of approximately 80 milliseconds.
-  The audio functions are intended to be called from one thread.
+  On Windows it uses WASAPI: with the older waveOut functions and Windows 11, a
+  queue of 60 milliseconds has gaps, while WASAPI has none even with 40. A device
+  that is lost, or that the player no longer uses, is closed. Opening it again then
+  gives the current one.
+  The audio functions are intended to be called from one thread. In the game, this
+  is the thread that mixes [sound](sound.md).
 - **HTTP.** Redirects are followed manually, up to ten times, and every destination
   is validated. Plain HTTP is accepted only for `127.0.0.1`, `localhost`, and
   `::1`; redirects from HTTPS to HTTP are rejected. The callback receives the

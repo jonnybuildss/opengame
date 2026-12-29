@@ -234,8 +234,8 @@ void app_apply_settings(App *a, bool persist) {
         return;
     }
     og_mem_limit((size_t)s->ram_mb * 1024 * 1024);
-    a->audio.master = (float)s->volume / 100;
-    a->audio.ambient = (float)s->ambient_volume / 100;
+    cl_audio_volumes(&a->audio, (float)s->volume / 100, (float)s->effects_volume / 100,
+                     (float)s->music_volume / 100, (float)s->ambient_volume / 100);
     a->renderer.textures = s->textures && !s->low_spec;
     a->renderer.low_spec = s->low_spec != 0;
     if (a->stream.low_spec != (s->low_spec != 0)) {
@@ -635,7 +635,6 @@ bool app_close_world(App *a) {
     a->upgrade_consented = false;
     og_wipe(a->join_address, sizeof(a->join_address));
     reset_player(a);
-    a->audio.ambient_enabled = false;
     app_screen(a, SCR_MAIN);
     app_refresh_worlds(a);
     return true;
