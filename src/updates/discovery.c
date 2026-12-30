@@ -173,10 +173,18 @@ static bool exact_string(Json *j, char *out, size_t cap) {
     return string(j, out, cap, &overflow) && !overflow;
 }
 
-static bool asset(Json *j, const char *wanted, UpGithub *out, bool *found) {
+const char *up_download_name(const char *platform) {
+    if (!strcmp(platform, "windows-x86_64")) return "opengame.exe";
+    if (!strcmp(platform, "macos-aarch64") || !strcmp(platform, "macos-x86_64")) return "OpenGame-macos.zip";
+    if (!strcmp(platform, "linux-x86_64")) return "OpenGame-linux.zip";
+    return NULL;
+}
+
+static bool asset(Json *j, const char *wanted, const char *download, UpGithub *out) {
     if (!take(j, '{')) return false;
     char name[256] = {0}, url[UP_URL] = {0};
-    bool have_name = false, have_url = false;
+    bool have_name = false, have_url = false, have_size = false;
+    uint32_t size = 0;
     if (!take(j, '}')) {
         do {
             char key[128];
@@ -188,15 +196,29 @@ static bool asset(Json *j, const char *wanted, UpGithub *out, bool *found) {
             } else if (!overflow && !strcmp(key, "browser_download_url")) {
                 if (have_url || !exact_string(j, url, sizeof(url))) return false;
                 have_url = true;
+            } else if (!overflow && !strcmp(key, "size")) {
+                ws(j);
+                if (have_size || !digit(j)) return false;
+                have_size = true;
+                bool zero = j->p[j->pos] == '0';
+                do {
+                    uint32_t d = (uint32_t)(j->p[j->pos++] - '0');
+                    if (size <= UP_BUNDLE_MAX) size = size * 10 + d;
+                } while (!zero && digit(j));
             } else if (!skip(j, 1)) return false;
             if (take(j, '}')) break;
             if (!take(j, ',')) return false;
         } while (true);
     }
     if (have_name && !strcmp(name, wanted)) {
-        if (*found || !have_url || !up_url_valid(url)) return false;
-        *found = true;
+        if (out->manifest[0] || !have_url || !up_url_valid(url)) return false;
         return og_copy(out->manifest, sizeof(out->manifest), url);
+    }
+    if (have_name && download && !strcmp(name, download)) {
+        if (out->download[0] || !have_url || !up_url_valid(url) || !size || size > UP_BUNDLE_MAX)
+            return false;
+        out->size = size;
+        return og_copy(out->download, sizeof(out->download), url);
     }
     return true;
 }
@@ -205,12 +227,12 @@ static bool assets(Json *j, const char *platform, UpGithub *out) {
     char wanted[80];
     if (!up_fmt(wanted, sizeof(wanted), "opengame-%s.manifest", platform)) return false;
     if (!take(j, '[')) return false;
-    bool found = false;
+    const char *download = up_download_name(platform);
     unsigned count = 0;
     if (take(j, ']')) return false;
     do {
-        if (++count > 2000 || !asset(j, wanted, out, &found)) return false;
-        if (take(j, ']')) return found;
+        if (++count > 2000 || !asset(j, wanted, download, out)) return false;
+        if (take(j, ']')) return out->download[0] || out->manifest[0];
         if (!take(j, ',')) return false;
     } while (true);
 }

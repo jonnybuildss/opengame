@@ -228,14 +228,18 @@ static void test_same_address(void) {
     sessions[1] = join(invitation);
     if (!sessions[1]) exit(1);
 
-    /* The friend turns away as soon as the neighbor has shown who it is. */
-    double hold = 0;
-    for (double end = og_time() + 30; !way.knocks && og_time() < end; pump(0.002)) {
+    /* The challenge temporarily selects the neighbor. Its reply on the
+     * next tick must release that address. A timed batch can process both
+     * packets before we see the intermediate state, so take one tick at a time. */
+    bool held_neighbor = false;
+    OgAddr neighbor = {HOME, og_udp_port(other->socket)};
+    for (double end = og_time() + 30; !way.knocks && og_time() < end;) {
+        pump(0);
         const Conn *c = server_connection(sessions[1]);
-        if (c && (hold <= 0 || c->addr_hold <= 0)) hold = OG_MAX(hold, c->addr_hold);
+        if (c && c->addr_hold > 0 && og_addr_equal(c->addr, neighbor)) held_neighbor = true;
     }
     const Conn *c = server_connection(sessions[1]);
-    CHECK(hold > 0 && c && c->addr_hold <= 0);
+    CHECK(held_neighbor && way.knocks && c && c->addr_hold <= 0);
     CHECK(wait_until_playing(sessions[1]));
     CHECK(connected_to(sessions[1], host->config.outside));
     CHECK(sessions[1] && !memcmp(sessions[1]->world_id, host->world_id, 16));

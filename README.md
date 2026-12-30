@@ -1,11 +1,9 @@
 # OpenGame
 
-Download OpenGame from the [latest release](https://github.com/jonnybuildss/opengame/releases/latest).
+[**Download for Windows**](https://github.com/jonnybuildss/opengame/releases/latest/download/opengame.exe) · [**Download for macOS**](https://github.com/jonnybuildss/opengame/releases/latest/download/OpenGame-macos.zip) · [**Download for Linux**](https://github.com/jonnybuildss/opengame/releases/latest/download/OpenGame-linux.zip)
 
-- **Windows:** Download **opengame.exe** and double-click it.
-- **Mac:** Download **OpenGame-macos.zip**, extract it, and double-click **OpenGame.app**.
-- **Linux:** Download **OpenGame-linux.tar.gz**, extract it, and open **opengame**.
+On Windows, double-click **opengame.exe**. On Mac or Linux, extract the ZIP and open **OpenGame.app** or **opengame**.
 
-OpenGame updates itself when you open it. If an update can't be downloaded, the version you have opens as usual. Open **Updates** in the game menu to go back to the previous version or turn automatic updates off.
+OpenGame checks for updates when you open it. From version 0.2.1 onward, you can go straight to the latest version, even if you missed several releases. For an earlier copy, download the game once using the links above.
 
-Versions before 0.2.1 can't update themselves. If you have one, download OpenGame once more.
+If a download fails, you can keep playing offline. Open **Updates** in the game menu to go back to the previous version or turn automatic updates off.

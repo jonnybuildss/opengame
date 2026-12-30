@@ -1,4 +1,4 @@
-#include "../src/updates/internal.h"
+#include "../src/updates/discovery.h"
 
 #define CHECK(x) do { if (!(x)) { \
     fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #x); \
@@ -801,6 +801,98 @@ static void test_cleanup(void) {
     puts("cleanup of old versions: ok");
 }
 
+/* Simulate a stored desktop package. The updater should read no ZIP
+ * headers, only the signed records and the exact byte ranges they cover. */
+static void test_bundle(void) {
+    const char *name = up_download_name(og_platform_name());
+    if (!name) return; /* No official binary for this architecture. */
+    clear_resources();
+    char install[UP_PATH], url[UP_URL], json[2048];
+    path_of(install, temp, "packed");
+    Package p = make_package("9.3.7", 1, NULL);
+    OgWriter body, index;
+    og_writer_init(&body, UP_BUNDLE_MAX);
+    og_writer_init(&index, UP_TAIL_MAX / 2);
+    og_put_u8(&index, 1);
+    og_put_u32(&index, (uint32_t)p.len);
+    og_put(&index, p.data, p.len);
+    for (uint32_t i = 0; i < p.m->file_count; i++) {
+        og_put(&body, "space", 5);
+        og_put_u32(&index, (uint32_t)body.len);
+        Resource *file = &resources[2 * i];
+        og_put(&body, file->data, file->len);
+    }
+    CHECK(index.ok && body.ok);
+    size_t where = body.len;
+    uint8_t length[2] = {(uint8_t)index.len, (uint8_t)(index.len >> 8)};
+    char *encoded = og_alloc(2 * index.len + 5);
+    CHECK(encoded);
+    og_hex_encode(index.data, index.len, encoded);
+    og_hex_encode(length, 2, encoded + 2 * index.len);
+    og_put(&body, encoded, 2 * index.len + 4);
+    og_put(&body, UP_TAIL_MAGIC, 8);
+    CHECK(body.ok);
+    og_free(encoded);
+    og_writer_free(&index);
+    clear_resources();
+    CHECK(up_fmt(url, sizeof(url), "https://primary.test/%s", name));
+    CHECK(up_fmt(json, sizeof(json),
+        "{\"tag_name\":\"v9.3.7\",\"assets\":[{\"name\":\"%s\",\"size\":%u,"
+        "\"browser_download_url\":\"%s\"}]}", name, (unsigned)body.len, url));
+    add_resource(OG_UPDATE_OFFICIAL_URL, json, strlen(json));
+    OgUpdateConfig c = config_for(install);
+    c.mirror_url[0] = 0;
+    OgUpdater *u = og_update_create(&c);
+    CHECK(u);
+    /* Invalid signatures, invalid file offsets and a short response. */
+    size_t corrupt[] = {where + 22, where + 2 * (5 + p.len) + 7};
+    for (size_t i = 0; i < OG_ARRAY_LEN(corrupt); i++) {
+        uint8_t saved = body.data[corrupt[i]];
+        body.data[corrupt[i]] = saved == 'f' ? 'e' : 'f';
+        add_resource(url, body.data, body.len);
+        CHECK(check(u, true).state == OG_UPDATE_ERROR);
+        body.data[corrupt[i]] = saved;
+    }
+    add_resource(url, body.data, body.len - 1);
+    CHECK(check(u, true).state == OG_UPDATE_ERROR);
+    body.data[5 + OG_UPDATE_CHUNK] ^= 42;
+    add_resource(url, body.data, body.len);
+    request_count = 0;
+    CHECK(check(u, true).state == OG_UPDATE_AVAILABLE);
+    CHECK(request_count == 2 && requests[1].offset == body.len - UP_TAIL_MAX);
+    CHECK(download(u).state == OG_UPDATE_ERROR);
+    CHECK(!og_update_install(u));
+    og_update_destroy(u);
+
+    /* Resume from disk after the first verified chunk. A server that
+     * ignores Range sends the whole archive, including unrelated files. */
+    body.data[5 + OG_UPDATE_CHUNK] ^= 42;
+    add_resource(url, body.data, body.len);
+    ignore_ranges = true;
+    u = og_update_create(&c);
+    request_count = 0;
+    CHECK(u && check(u, false).state == OG_UPDATE_AVAILABLE && !request_count);
+    CHECK(download(u).state == OG_UPDATE_STAGED);
+    CHECK(requests[0].offset == 5 + OG_UPDATE_CHUNK);
+    CHECK(!count_requests(".bin") && !count_requests(".manifest"));
+    CHECK(og_update_install(u));
+    expect_version(install, "9.3.7");
+    CHECK(check(u, true).state == OG_UPDATE_CURRENT);
+
+    /* Even if release discovery is down, the direct download works. */
+    clear_resources();
+    CHECK(up_fmt(url, sizeof(url),
+        "https://github.com/jonnybuildss/opengame/releases/latest/download/%s", name));
+    add_resource(url, body.data, body.len);
+    CHECK(check(u, true).state == OG_UPDATE_CURRENT);
+    ignore_ranges = false;
+    og_update_destroy(u);
+    free_package(&p);
+    og_writer_free(&body);
+    clear_resources();
+    puts("single-download release and restart: ok");
+}
+
 int main(void) {
     up_test_http = mock_http_get;
     uint8_t random[8];
@@ -816,6 +908,7 @@ int main(void) {
     test_lifecycle();
     test_hot_update_and_polling();
     test_cleanup();
+    test_bundle();
 
     clear_resources();
     og_wipe(&signing, sizeof(signing));

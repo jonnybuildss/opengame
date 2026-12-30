@@ -37,6 +37,7 @@ static void usage(void) {
          "  og-release verify --manifest <manifest> --key <public-key-file-or-hex> [--source <dir> | --dist <dir>]\n"
          "  og-release init --install <dir> --source <dir> --manifest <manifest> --key <public-key-file-or-hex>\n"
          "  og-release attach --executable <file> --manifest <manifest> --key <public-key-file-or-hex> --out <file>\n"
+         "  og-release bundle --source <stored-zip-or-exe> --manifest <file> [--second <file>] --key <public-key> --out <file>\n"
          "  og-release policy --key <private-key-file> --sequence <n> --out <file> [--network <name>]\n"
          "                    [--min-security <n>] [--min-protocol <n>] [--revoke <manifest>]\n"
          "\nCreate options:\n"
@@ -592,6 +593,108 @@ static int attach(const Options *o) {
     return 0;
 }
 
+/* The packaging job creates flat, stored ZIPs with zip -0 -X. Read only
+ * those local headers here, on the build machine. The game never unzips an
+ * archive. A Windows package contains just the executable before the index. */
+static bool locate_file(const uint8_t *data, size_t len, bool zip, const OgReleaseFile *f,
+                        uint32_t *offset) {
+    size_t pos = 0;
+    if (zip) {
+        for (;;) {
+            if (len - pos < 30 || memcmp(data + pos, "PK\003\004", 4)) return false;
+            OgReader r = og_reader(data + pos + 6, 24);
+            if (og_get_u16(&r) & 9u || og_get_u16(&r)) return false;
+            r.pos = 12;
+            uint32_t size = og_get_u32(&r);
+            if (size != og_get_u32(&r)) return false;
+            size_t name = og_get_u16(&r), extra = og_get_u16(&r);
+            pos += 30;
+            if (name + extra > len - pos || size > len - pos - name - extra) return false;
+            bool match = name == strlen(f->path) && !memcmp(data + pos, f->path, name);
+            pos += name + extra;
+            if (match) {
+                if (size != f->size) return false;
+                break;
+            }
+            pos += size;
+        }
+    } else if (len != f->size) return false;
+    uint8_t hash[32];
+    og_hash(hash, data + pos, (size_t)f->size);
+    if (!og_equal(hash, f->hash, 32)) return false;
+    *offset = (uint32_t)pos;
+    return true;
+}
+
+static int bundle(const Options *o) {
+    const char *source = opt(o, "--source", NULL), *out = opt(o, "--out", NULL);
+    const char *paths[] = {opt(o, "--manifest", NULL), opt(o, "--second", NULL)};
+    uint8_t key[32];
+    if (!source || !out || !paths[0] || !load_public(opt(o, "--key", NULL), key))
+        return fail("bundle requires --source, --manifest, --key and --out");
+    unsigned count = paths[1] ? 2u : 1u;
+    bool zip = strlen(source) >= 4 && !strcmp(source + strlen(source) - 4, ".zip");
+    int result = 1;
+    OgWriter index;
+    og_writer_init(&index, (UP_TAIL_MAX - 12) / 2);
+    og_put_u8(&index, (uint8_t)count);
+    uint8_t *input = NULL, *manifest = NULL;
+    size_t len = 0, n = 0;
+    UpRelease *r = og_calloc(1, sizeof(*r));
+    char platforms[2][64];
+    if (!r || !up_read(source, &input, &len, UP_BUNDLE_MAX) || !len) goto done;
+    if (zip && (len < 22 || memcmp(input + len - 22, "PK\005\006", 4) ||
+                input[len - 2] || input[len - 1])) goto done;
+    for (unsigned i = 0; i < count; i++) {
+        if (!up_read(paths[i], &manifest, &n, OG_UPDATE_MANIFEST_MAX) ||
+            !up_release_decode(r, manifest, n, key) ||
+            !og_copy(platforms[i], sizeof(platforms[i]), r->m.platform)) goto done;
+        og_put_u32(&index, (uint32_t)n);
+        og_put(&index, manifest, n);
+        for (uint32_t j = 0; j < r->m.file_count; j++) {
+            uint32_t offset;
+            if (!locate_file(input, len, zip, &r->m.files[j], &offset)) goto done;
+            og_put_u32(&index, offset);
+        }
+        up_free(manifest);
+        manifest = NULL;
+        up_release_free(r);
+    }
+    size_t tail = index.len * 2 + 12;
+    if (!index.ok || len + tail > UP_BUNDLE_MAX) goto done;
+    uint8_t *dest = og_realloc(input, len + tail);
+    if (!dest) goto done;
+    input = dest;
+    if (zip) {
+        input[len - 2] = (uint8_t)tail;
+        input[len - 1] = (uint8_t)(tail >> 8);
+    }
+    uint8_t size[2] = {(uint8_t)index.len, (uint8_t)(index.len >> 8)};
+    og_hex_encode(index.data, index.len, (char *)input + len);
+    og_hex_encode(size, 2, (char *)input + len + tail - 12);
+    memcpy(input + len + tail - 8, UP_TAIL_MAGIC, 8);
+    for (unsigned i = 0; i < count; i++) {
+        if (!up_bundle_decode(r, input + len, tail, (uint32_t)(len + tail), platforms[i], key)) goto done;
+        for (uint32_t j = 0; j < r->m.file_count; j++) {
+            uint8_t hash[32];
+            og_hash(hash, input + r->bundle.offset[j], (size_t)r->m.files[j].size);
+            if (!og_equal(hash, r->m.files[j].hash, 32)) goto done;
+        }
+        up_release_free(r);
+    }
+    if (!og_file_write_atomic(out, input, len + tail, false)) goto done;
+    printf("Verified %s (%u signed manifests)\n", out, count);
+    result = 0;
+done:
+    if (result) fail("cannot build download from the supplied file and signed manifests");
+    if (r) up_release_free(r);
+    up_free(r);
+    up_free(input);
+    up_free(manifest);
+    og_writer_free(&index);
+    return result;
+}
+
 static int policy(const Options *o) {
     const char *out = opt(o, "--out", NULL);
     OgSecurityPolicy p;
@@ -648,7 +751,7 @@ static int run(int argc, char **argv) {
         "--protocol", "--upgrade-protocol", "--content", "--save", "--migration",
         "--expires", "--security", "--manifest", "--dist", "--install",
         "--network", "--security-level", "--content-min", "--save-write-min",
-        "--sequence", "--min-security", "--min-protocol", "--revoke"
+        "--sequence", "--min-security", "--min-protocol", "--revoke", "--second"
     };
     Options o;
     memset(&o, 0, sizeof(o));
@@ -672,6 +775,7 @@ static int run(int argc, char **argv) {
     if (!strcmp(argv[1], "verify")) return verify_or_init(&o, false);
     if (!strcmp(argv[1], "init")) return verify_or_init(&o, true);
     if (!strcmp(argv[1], "attach")) return attach(&o);
+    if (!strcmp(argv[1], "bundle")) return bundle(&o);
     if (!strcmp(argv[1], "policy")) return policy(&o);
     return fail("unknown command; use --help");
 }

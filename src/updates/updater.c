@@ -364,6 +364,7 @@ static bool clone_candidate(OgUpdater *u, UpRelease *out, char *base) {
     lock(u);
     if (u->candidate.raw) {
         ok = up_release_decode(out, u->candidate.raw, u->candidate.len, u->key);
+        if (ok) out->bundle = u->candidate.bundle;
         if (base) og_copy(base, UP_URL, u->candidate_base);
     } else memset(out, 0, sizeof(*out));
     unlock(u);
@@ -403,13 +404,21 @@ static bool cache_read(OgUpdater *u, const OgUpdateConfig *cfg, Cache *cache) {
     cache->retry_after = og_get_u64(&r);
     cache->failures = og_get_u32(&r);
     og_get_str(&r, cache->base, sizeof(cache->base));
+    bool packed = !memcmp(magic, "OGCACH02", 8);
+    UpBundle bundle = {0};
+    if (packed) {
+        bundle.size = og_get_u32(&r);
+        for (size_t i = 0; i < OG_UPDATE_MAX_FILES; i++) bundle.offset[i] = og_get_u32(&r);
+    }
     uint32_t n = og_get_u32(&r);
-    if (!r.ok || memcmp(magic, "OGCACH01", 8) ||
+    if (!r.ok || (!packed && memcmp(magic, "OGCACH01", 8)) ||
         strcmp(source, source_of(cfg)) || strcmp(mirror, cfg->mirror_url) ||
         n != r.len - r.pos || cache->failures > 32) goto done;
     if (n) {
         if (!up_url_valid(cache->base) ||
             !up_release_decode(&cache->release, r.data + r.pos, n, u->key)) goto done;
+        cache->release.bundle = bundle;
+        if (packed && !up_bundle_valid(&cache->release)) goto done;
     }
     ok = true;
 done:
@@ -426,13 +435,18 @@ static void cache_write(OgUpdater *u, const OgUpdateConfig *cfg, const Cache *ca
     if (!cache_path(u, path)) return;
     OgWriter w;
     og_writer_init(&w, CACHE_MAX);
-    og_put(&w, "OGCACH01", 8);
+    const UpBundle *bundle = &cache->release.bundle;
+    og_put(&w, bundle->size ? "OGCACH02" : "OGCACH01", 8);
     og_put_str(&w, source_of(cfg));
     og_put_str(&w, cfg->mirror_url);
     og_put_u64(&w, cache->time);
     og_put_u64(&w, cache->retry_after);
     og_put_u32(&w, cache->failures);
     og_put_str(&w, cache->base);
+    if (bundle->size) {
+        og_put_u32(&w, bundle->size);
+        for (size_t i = 0; i < OG_UPDATE_MAX_FILES; i++) og_put_u32(&w, bundle->offset[i]);
+    }
     og_put_u32(&w, (uint32_t)cache->release.len);
     og_put(&w, cache->release.raw, cache->release.len);
     uint8_t hash[32];
@@ -444,10 +458,63 @@ static void cache_write(OgUpdater *u, const OgUpdateConfig *cfg, const Cache *ca
     og_writer_free(&w);
 }
 
+/* Keep only the last 64 KiB even when a proxy ignores Range or the API
+ * is unavailable and the size is unknown. */
+typedef struct {
+    OgUpdater *u;
+    int status;
+    uint32_t start, received;
+    uint8_t bytes[UP_TAIL_MAX];
+} Tail;
+
+static bool tail_cb(void *user, int status, const uint8_t *data, size_t len) {
+    Tail *t = user;
+    if (cancelled(t->u) || (len && !data) || (status != 200 && status != 206) ||
+        (t->status && t->status != status)) return false;
+    if (!t->status) {
+        t->status = status;
+        if (status == 206) t->received = t->start;
+    }
+    if (len > UP_BUNDLE_MAX - t->received) return false;
+    while (len) {
+        size_t pos = t->received % UP_TAIL_MAX;
+        size_t take = OG_MIN(len, UP_TAIL_MAX - pos);
+        if (!throttle_download(t->u, take)) return false;
+        memcpy(t->bytes + pos, data, take);
+        data += take;
+        len -= take;
+        t->received += (uint32_t)take;
+    }
+    return true;
+}
+
+static bool fetch_bundle(OgUpdater *u, const char *url, uint32_t size, UpRelease *out) {
+    Tail *t = og_calloc(1, sizeof(*t));
+    if (!t) return false;
+    t->u = u;
+    t->start = size > UP_TAIL_MAX ? size - UP_TAIL_MAX : 0;
+    bool ok = up_url_valid(url) && !cancelled(u) && http_get(url, t->start, tail_cb, t) &&
+              t->received && (!size || t->received == size);
+    if (ok) {
+        size_t n = OG_MIN(t->received, UP_TAIL_MAX);
+        size_t first = (t->received - n) % UP_TAIL_MAX;
+        uint8_t *buf = og_alloc(n);
+        if (buf) {
+            memcpy(buf, t->bytes + first, n - first);
+            if (first) memcpy(buf + n - first, t->bytes, first);
+        }
+        ok = buf && up_bundle_decode(out, buf, n, t->received, og_platform_name(), u->key);
+        og_free(buf);
+    }
+    og_free(t);
+    return ok;
+}
+
 static bool fetch_source(OgUpdater *u, const char *url, bool mirror, UpRelease *out,
                          char *base, const Context *ctx, Eligibility *eligibility,
                          const char **reason) {
-    char manifest_url[UP_URL];
+    char manifest_url[UP_URL] = {0};
+    bool packed = false;
     char expected_version[32] = {0};
     const char *platform = og_platform_name();
     OgWriter data;
@@ -465,14 +532,21 @@ static bool fetch_source(OgUpdater *u, const char *url, bool mirror, UpRelease *
         if (ok) {
             const char *tag = gh->tag;
             if (*tag == 'v') tag++;
-            ok = up_version_valid(tag) && og_copy(expected_version, sizeof(expected_version), tag) &&
-                 og_copy(manifest_url, sizeof(manifest_url), gh->manifest);
+            ok = up_version_valid(tag) && og_copy(expected_version, sizeof(expected_version), tag);
+            if (ok && gh->download[0] && og_copy(base, UP_URL, gh->download))
+                packed = fetch_bundle(u, base, gh->size, out);
+            if (ok && !packed)
+                ok = gh->manifest[0] && og_copy(manifest_url, sizeof(manifest_url), gh->manifest);
         }
         up_free(gh);
         if (!ok) {
             *reason = "GitHub release does not contain a valid platform manifest";
             return false;
         }
+    } else if (!strcmp(url, OFFICIAL_DIRECT) && up_download_name(platform) &&
+               url_join(base, UP_URL, url, up_download_name(platform)) &&
+               fetch_bundle(u, base, 0, out)) {
+        packed = true;
     } else if (suffix(url, ".manifest")) {
         if (!og_copy(manifest_url, sizeof(manifest_url), url)) return false;
     } else {
@@ -481,17 +555,19 @@ static bool fetch_source(OgUpdater *u, const char *url, bool mirror, UpRelease *
             !url_join(manifest_url, sizeof(manifest_url), url, name)) return false;
     }
 
-    if (!url_parent(base, UP_URL, manifest_url)) return false;
-    if (!fetch_memory(u, manifest_url, OG_UPDATE_MANIFEST_MAX, &data)) {
+    if (!packed) {
+        if (!url_parent(base, UP_URL, manifest_url)) return false;
+        if (!fetch_memory(u, manifest_url, OG_UPDATE_MANIFEST_MAX, &data)) {
+            og_writer_free(&data);
+            *reason = "Unable to download release manifest";
+            return false;
+        }
+        bool ok = up_release_decode(out, data.data, data.len, u->key);
         og_writer_free(&data);
-        *reason = "Unable to download release manifest";
-        return false;
-    }
-    bool ok = up_release_decode(out, data.data, data.len, u->key);
-    og_writer_free(&data);
-    if (!ok) {
-        *reason = "Release manifest signature or contents are invalid";
-        return false;
+        if (!ok) {
+            *reason = "Release manifest signature or contents are invalid";
+            return false;
+        }
     }
     if (expected_version[0] && strcmp(expected_version, out->m.version)) {
         up_release_free(out);
@@ -568,6 +644,7 @@ static void check_job(OgUpdater *u) {
         e = eligible(ctx, &cache->release, &reason);
         if (e != CANDIDATE_REJECTED &&
             up_release_decode(r, cache->release.raw, cache->release.len, u->key)) {
+            r->bundle = cache->release.bundle;
             og_copy(base, sizeof(base), cache->base);
             success = true;
         }
@@ -615,6 +692,7 @@ static void check_job(OgUpdater *u) {
     if (!use_cache) {
         up_release_free(&cache->release);
         if (up_release_decode(&cache->release, r->raw, r->len, u->key)) {
+            cache->release.bundle = r->bundle;
             cache->time = og_unix_time();
             cache->failures = 0;
             cache->retry_after = 0;
@@ -756,7 +834,8 @@ typedef struct {
     uint8_t *have;
     uint32_t first, end, chunk;
     uint64_t skip;
-    uint64_t received;
+    uint32_t file_offset;
+    bool packed;
     int status;
     uint8_t *buf;
     size_t used;
@@ -771,7 +850,7 @@ static bool transfer_cb(void *user, int status, const uint8_t *data, size_t len)
         t->failed = true;
         return false;
     }
-    uint64_t start = (uint64_t)t->first * OG_UPDATE_CHUNK;
+    uint64_t start = t->file_offset + (uint64_t)t->first * OG_UPDATE_CHUNK;
     if (!t->status) {
         t->status = status;
         if (status == 206) t->skip = 0;
@@ -827,7 +906,7 @@ static bool transfer_cb(void *user, int status, const uint8_t *data, size_t len)
             if (t->chunk == t->end) {
                 t->complete = true;
                 uint64_t end = (uint64_t)t->end * OG_UPDATE_CHUNK;
-                if (end < t->f->size) {
+                if (t->packed || end < t->f->size) {
                     /* The platform requests open-ended ranges. Stop before
                      * downloading chunks that are already available locally. */
                     t->stopped = true;
@@ -995,8 +1074,11 @@ static bool download_file(Download *d, uint32_t fi) {
             while (end < f->chunk_count && !have[end]) end++;
 
             char name[80], url[UP_URL];
-            if (!up_asset_name(name, sizeof(name), f->hash) ||
-                !url_join(url, sizeof(url), d->bases[source], name)) {
+            bool packed = source == 0 && d->release->bundle.size;
+            if (packed) {
+                if (!og_copy(url, sizeof(url), d->bases[source])) goto done;
+            } else if (!up_asset_name(name, sizeof(name), f->hash) ||
+                       !url_join(url, sizeof(url), d->bases[source], name)) {
                 source_ok = false;
                 break;
             }
@@ -1009,7 +1091,10 @@ static bool download_file(Download *d, uint32_t fi) {
             t.first = t.chunk = k;
             t.end = end;
             t.buf = d->buf;
-            bool fetched = http_get(url, (uint64_t)k * OG_UPDATE_CHUNK, transfer_cb, &t);
+            t.packed = packed;
+            t.file_offset = packed ? d->release->bundle.offset[fi] : 0;
+            uint64_t offset = t.file_offset + (uint64_t)k * OG_UPDATE_CHUNK;
+            bool fetched = http_get(url, offset, transfer_cb, &t);
             if (cancelled(u)) goto done;
             if (!t.complete || t.failed || (!fetched && !t.stopped)) source_ok = false;
             k = end;
@@ -1621,8 +1706,10 @@ OgUpdater *og_update_create(const OgUpdateConfig *c) {
                 Cache *cache = og_calloc(1, sizeof(*cache));
                 char base_url[UP_URL] = {0};
                 if (cache && cache_read(u, c, cache) && cache->release.raw &&
-                    og_equal(cache->release.hash, r->hash, 32))
+                    og_equal(cache->release.hash, r->hash, 32)) {
+                    r->bundle = cache->release.bundle;
                     og_copy(base_url, sizeof(base_url), cache->base);
+                }
                 if (cache) {
                     up_release_free(&cache->release);
                     og_free(cache);

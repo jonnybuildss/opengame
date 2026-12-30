@@ -76,12 +76,13 @@ static void claim(id controller) {
 
 bool og_pad_read(OgPad *out) {
     static bool tried;
+    static OgLib *framework;
     static id controllers, claimed;
     if (!tried) {
         tried = true;
         /* Never closed: the framework keeps threads of its own. */
-        if (og_lib_open("/System/Library/Frameworks/GameController.framework/GameController"))
-            controllers = (id)objc_getClass("GCController");
+        framework = og_lib_open("/System/Library/Frameworks/GameController.framework/GameController");
+        if (framework) controllers = (id)objc_getClass("GCController");
     }
     memset(out, 0, sizeof(*out));
     if (!controllers) return false;

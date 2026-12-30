@@ -17,7 +17,15 @@ typedef struct {
     char highest[32];
 } UpState;
 
+/* Untrusted byte ranges in a desktop download. Only the signed manifest
+ * supplies paths, sizes and hashes. Installed releases need no transport data. */
 typedef struct {
+    uint32_t size;
+    uint32_t offset[OG_UPDATE_MAX_FILES];
+} UpBundle;
+
+typedef struct {
+    UpBundle bundle;
     OgReleaseManifest m;
     uint8_t *raw;
     size_t len;
