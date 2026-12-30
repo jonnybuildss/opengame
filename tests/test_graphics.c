@@ -3,6 +3,7 @@
  * server without a display, it checks only what the processor computes. If OG_TEST_PICTURES
  * names a directory, every picture is also saved there. */
 #include "../src/gameplay/app.h"
+#include "../src/platform/internal.h"
 #include "../src/rendering/building_render.h"
 #include "../src/rendering/gl_internal.h"
 #include "og/city.h"
@@ -527,6 +528,13 @@ static void test_water(void) {
     CHECK(r.gpu->sea.count > 0 && r.gpu->land.count > 0);
 }
 
+/* Keep the pointer still as the menu framebuffer changes under it. */
+static void check_pointer(void) {
+    OgInput in;
+    og_window_poll(window, &in);
+    CHECK(in.mouse_x == r.width / 2 && in.mouse_y == r.height / 2);
+}
+
 /* Any size of the window, also while the quality changes. */
 static void test_sizes(void) {
     static const int sizes[][2] = {{640, 360}, {321, 241}, {160, 120}, {163, 700}, {WIDTH, HEIGHT}};
@@ -537,6 +545,7 @@ static void test_sizes(void) {
         begin(&v);
         finish(NULL);
         CHECK(r.width == sizes[i][0] && r.height == sizes[i][1]);
+        check_pointer();
         CHECK(colors() > 50 && whole_light() > 40);
     }
 }
@@ -573,12 +582,14 @@ static void test_switching(void) {
     finish("processor");
     CHECK(colors() > 50 && difference(NULL) < 60);
     og_window_present(window, r.pixels, r.width, r.height);
+    check_pointer();
 
     CHECK(cl_renderer_attach_window(&r, window, &assets.materials));
     CHECK(cl_renderer_resize(&r, WIDTH, HEIGHT, 1));
     now = 1000;
     take(NULL, &street);
     CHECK(difference(NULL) < 1);
+    check_pointer();
 }
 
 static void test_without_opengl(void) {
@@ -588,6 +599,7 @@ static void test_without_opengl(void) {
     finish("processor");
     CHECK(colors() > 50);
     og_window_present(window, r.pixels, r.width, r.height);
+    check_pointer();
 }
 
 /* Without a graphics card, Apple's OpenGL translates shaders for many minutes. That of
@@ -598,6 +610,7 @@ static void test_menu_only(void) {
     cl_renderer_menu_backdrop(&r, 1);
     cl_renderer_ui_begin(&r);
     CHECK(cl_renderer_present(&r));
+    check_pointer();
     save("menu");
     CHECK(colors() > 100 && whole_light() > 10);
     CHECK(r.gpu->errors == 0);
@@ -607,6 +620,9 @@ static void test_pictures(void) {
     window = og_window_create("OpenGame test", WIDTH, HEIGHT, false);
     CHECK(cl_renderer_resize(&r, WIDTH, HEIGHT, 1));
     if (!window) { puts("skipping pictures: there is no display"); return; }
+    int width, height;
+    og_window_size(window, &width, &height);
+    ogp_window_pointer(window, width / 2, height / 2);
     bool attached = cl_renderer_attach_window(&r, window, &assets.materials);
     if (!attached) {
         test_without_opengl();

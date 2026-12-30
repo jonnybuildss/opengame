@@ -30,7 +30,9 @@ void ogp_input_button(OgInput *in, int button, bool down);
 void ogp_input_focus(OgInput *in, bool focused);
 void ogp_input_codepoint(OgInput *in, uint32_t cp);
 void ogp_input_text(OgInput *in, const char *utf8);
-void ogp_input_mouse(OgInput *in, int x, int y, int win_w, int win_h, int fb_w, int fb_h);
+/* Record a native position relative to the top left of the drawable. */
+void ogp_window_pointer(OgWindow *w, int x, int y);
+void ogp_input_copy(OgInput *out, const OgInput *raw, int win_w, int win_h, int ui_w, int ui_h);
 size_t ogp_utf8_encode(uint32_t cp, char out[4]);
 /* Decode one code point. Returns bytes consumed, or 0 for invalid input. */
 size_t ogp_utf8_decode(const char *s, size_t len, uint32_t *cp);

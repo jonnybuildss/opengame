@@ -75,5 +75,7 @@ bool og_clipboard_set(const char *text) { (void)text; return false; }
 bool og_window_gl_create(OgWindow *w) { (void)w; return false; }
 void og_window_gl_destroy(OgWindow *w) { (void)w; }
 bool og_window_gl_make_current(OgWindow *w) { (void)w; return false; }
-void og_window_gl_swap(OgWindow *w) { (void)w; }
+void og_window_gl_swap(OgWindow *w, int ui_width, int ui_height) {
+    (void)w; (void)ui_width; (void)ui_height;
+}
 void *og_window_gl_proc(OgWindow *w, const char *name) { (void)w; (void)name; return NULL; }

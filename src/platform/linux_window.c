@@ -295,7 +295,8 @@ struct OgWindow {
     XIC ic;
     OgInput input;
     int width, height;
-    int fb_width, fb_height;
+    int fb_width, fb_height; /* cached software frame */
+    int ui_width, ui_height; /* last presented frame, including OpenGL */
     uint32_t *frame;
     uint8_t *scaled;
     size_t scaled_size;
@@ -308,6 +309,12 @@ struct OgWindow {
     GLXContext gl; /* set while OpenGL draws into this window */
     struct OgWindow *next;
 };
+
+void ogp_window_pointer(OgWindow *w, int x, int y) {
+    if (w->captured) return;
+    w->input.mouse_x = x;
+    w->input.mouse_y = y;
+}
 
 static struct {
     Display *dpy;
@@ -623,9 +630,7 @@ static void handle_event(XEvent *e, bool have_next_repeat) {
     case X_ButtonRelease: {
         bool down = e->type == X_ButtonPress;
         unsigned b = e->button.button;
-        if (!w->captured)
-            ogp_input_mouse(&w->input, e->button.x, e->button.y, w->width, w->height,
-                            w->fb_width, w->fb_height);
+        ogp_window_pointer(w, e->button.x, e->button.y);
         if (b == 1) ogp_input_button(&w->input, 0, down);
         else if (b == 3) ogp_input_button(&w->input, 1, down);
         else if (b == 2) ogp_input_button(&w->input, 2, down);
@@ -653,7 +658,7 @@ static void handle_event(XEvent *e, bool have_next_repeat) {
             w->last_x = x;
             w->last_y = y;
             w->have_mouse = true;
-            ogp_input_mouse(&w->input, x, y, w->width, w->height, w->fb_width, w->fb_height);
+            ogp_window_pointer(w, x, y);
         }
         break;
     }
@@ -791,7 +796,7 @@ void og_window_poll(OgWindow *w, OgInput *input) {
     if (w->win && w->capture_requested && !w->captured && w->input.focused)
         apply_capture(w, true);
     X.XFlush(display.dpy);
-    if (input) *input = w->input;
+    ogp_input_copy(input, &w->input, w->width, w->height, w->ui_width, w->ui_height);
 }
 
 void og_window_present(OgWindow *w, const uint32_t *pixels, int width, int height) {
@@ -804,8 +809,8 @@ void og_window_present(OgWindow *w, const uint32_t *pixels, int width, int heigh
         w->frame = p;
     }
     memcpy(w->frame, pixels, bytes);
-    w->fb_width = width;
-    w->fb_height = height;
+    w->ui_width = w->fb_width = width;
+    w->ui_height = w->fb_height = height;
     redraw(w);
 }
 
@@ -1076,8 +1081,11 @@ bool og_window_gl_make_current(OgWindow *w) {
     return w && w->gl && GLX.glXMakeCurrent(display.dpy, w->win, w->gl);
 }
 
-void og_window_gl_swap(OgWindow *w) {
-    if (w && w->gl) GLX.glXSwapBuffers(display.dpy, w->win);
+void og_window_gl_swap(OgWindow *w, int ui_width, int ui_height) {
+    if (!w || !w->gl) return;
+    w->ui_width = ui_width;
+    w->ui_height = ui_height;
+    GLX.glXSwapBuffers(display.dpy, w->win);
 }
 
 void *og_window_gl_proc(OgWindow *w, const char *name) {
