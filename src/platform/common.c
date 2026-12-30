@@ -326,13 +326,17 @@ void ogp_input_text(OgInput *in, const char *utf8) {
     }
 }
 
-void ogp_input_mouse(OgInput *in, int x, int y, int win_w, int win_h, int fb_w, int fb_h) {
+/* Project the last window position on every poll, even when the UI changed size
+ * under a stationary pointer. Relative motion stays in native units. */
+void ogp_input_copy(OgInput *out, const OgInput *raw, int win_w, int win_h, int ui_w, int ui_h) {
+    if (!out) return;
+    *out = *raw;
     if (win_w <= 0 || win_h <= 0) return;
-    if (fb_w <= 0 || fb_h <= 0) { fb_w = win_w; fb_h = win_h; }
-    int64_t mx = (int64_t)x * fb_w / win_w;
-    int64_t my = (int64_t)y * fb_h / win_h;
-    in->mouse_x = (int)OG_CLAMP(mx, 0, (int64_t)fb_w - 1);
-    in->mouse_y = (int)OG_CLAMP(my, 0, (int64_t)fb_h - 1);
+    if (ui_w <= 0 || ui_h <= 0) { ui_w = win_w; ui_h = win_h; }
+    int64_t mx = (int64_t)raw->mouse_x * ui_w / win_w;
+    int64_t my = (int64_t)raw->mouse_y * ui_h / win_h;
+    out->mouse_x = (int)OG_CLAMP(mx, 0, (int64_t)ui_w - 1);
+    out->mouse_y = (int)OG_CLAMP(my, 0, (int64_t)ui_h - 1);
 }
 
 /* URLs */

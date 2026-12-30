@@ -6,7 +6,8 @@ struct OgWindow {
     HWND hwnd;
     OgInput input;
     int width, height;
-    int fb_width, fb_height;
+    int fb_width, fb_height; /* cached software frame */
+    int ui_width, ui_height; /* last presented frame, including OpenGL */
     uint32_t *frame;
     bool capture_requested, captured, raw;
     bool fullscreen;
@@ -23,6 +24,12 @@ struct OgWindow {
     HGLRC gl;
     struct OgWindow *next;
 };
+
+void ogp_window_pointer(OgWindow *w, int x, int y) {
+    if (w->captured) return;
+    w->input.mouse_x = x;
+    w->input.mouse_y = y;
+}
 
 static OgWindow *windows;
 static const wchar_t class_name[] = L"OpenGamePlatformWindow";
@@ -126,7 +133,7 @@ static void mouse_position(OgWindow *w, int x, int y) {
             w->input.mouse_dx += (float)(x - w->last_x);
             w->input.mouse_dy += (float)(y - w->last_y);
         }
-        ogp_input_mouse(&w->input, x, y, w->width, w->height, w->fb_width, w->fb_height);
+        ogp_window_pointer(w, x, y);
     } else if (!w->raw) {
         int cx = w->width / 2, cy = w->height / 2;
         w->input.mouse_dx += (float)(x - cx);
@@ -164,9 +171,7 @@ static void raw_input(OgWindow *w, LPARAM lp) {
 }
 
 static void mouse_button(OgWindow *w, int button, bool down, LPARAM lp) {
-    if (!w->captured)
-        ogp_input_mouse(&w->input, GET_X_LPARAM(lp), GET_Y_LPARAM(lp),
-                        w->width, w->height, w->fb_width, w->fb_height);
+    ogp_window_pointer(w, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
     ogp_input_button(&w->input, button, down);
     if (!w->captured) {
         bool any = w->input.mouse_down[0] || w->input.mouse_down[1] || w->input.mouse_down[2];
@@ -400,7 +405,7 @@ void og_window_poll(OgWindow *w, OgInput *input) {
     }
     if (w->hwnd && w->capture_requested && !w->captured && GetFocus() == w->hwnd)
         apply_capture(w, true);
-    if (input) *input = w->input;
+    ogp_input_copy(input, &w->input, w->width, w->height, w->ui_width, w->ui_height);
 }
 
 void og_window_present(OgWindow *w, const uint32_t *pixels, int width, int height) {
@@ -416,8 +421,8 @@ void og_window_present(OgWindow *w, const uint32_t *pixels, int width, int heigh
             w->frame = NULL;
         }
     }
-    w->fb_width = width;
-    w->fb_height = height;
+    w->ui_width = w->fb_width = width;
+    w->ui_height = w->fb_height = height;
     if (w->frame) memcpy(w->frame, pixels, bytes);
     update_size(w);
     HDC dc = GetDC(w->hwnd);
@@ -684,8 +689,11 @@ bool og_window_gl_make_current(OgWindow *w) {
     return w && w->gl && WGL.wglMakeCurrent(w->gl_dc, w->gl);
 }
 
-void og_window_gl_swap(OgWindow *w) {
-    if (w && w->gl) SwapBuffers(w->gl_dc);
+void og_window_gl_swap(OgWindow *w, int ui_width, int ui_height) {
+    if (!w || !w->gl) return;
+    w->ui_width = ui_width;
+    w->ui_height = ui_height;
+    SwapBuffers(w->gl_dc);
 }
 
 void *og_window_gl_proc(OgWindow *w, const char *name) {

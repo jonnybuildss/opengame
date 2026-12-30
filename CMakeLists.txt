@@ -18,7 +18,7 @@ set(OG_UPDATE_PUBLIC_KEY "" CACHE STRING "Hex-encoded Ed25519 public key for off
 set(OG_DESKTOP_UPDATE_PUBLIC_KEY "" CACHE STRING "Hex-encoded Ed25519 public key for updates only; keeps the network identity unchanged")
 set(OG_NETWORK_NAME "opengame" CACHE STRING "Multiplayer network name; forks must choose their own")
 set(OG_UPDATE_URL "" CACHE STRING "Update source URL for this network")
-set(OG_VERSION "0.3.0" CACHE STRING "Release version of this build")
+set(OG_VERSION "0.3.1" CACHE STRING "Release version of this build")
 foreach(og_key OG_UPDATE_PUBLIC_KEY OG_DESKTOP_UPDATE_PUBLIC_KEY)
   if(NOT "${${og_key}}" STREQUAL "")
     string(LENGTH "${${og_key}}" og_key_length)

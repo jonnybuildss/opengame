@@ -948,7 +948,7 @@ bool cl_renderer_present(ClRenderer *r) {
         g->failed = true;
         return false;
     }
-    og_window_gl_swap(g->window);
+    og_window_gl_swap(g->window, r->width, r->height);
     return true;
 }
 

@@ -1,5 +1,6 @@
 #include "../src/gameplay/app.h"
 #include "../src/gameplay/building_ui.h"
+#include "../src/platform/internal.h"
 #include "../include/og/building.h"
 
 static int failures, checks;
@@ -300,6 +301,51 @@ static void test_render(void) {
     og_free(mats);
 }
 
+static void test_menu_pointer(void) {
+    App *a = (App *)og_calloc(1, sizeof(*a));
+    CHECK(a != NULL);
+    if (!a) return;
+    cl_settings_defaults(&a->settings);
+    app_screen(a, SCR_MAIN);
+    CHECK(cl_renderer_resize(&a->renderer, 1920, 1080, .6f));
+    if (!a->renderer.pixels) goto done;
+
+    /* Right side of Settings on a 2560 x 1440 display. */
+    OgInput raw = {.mouse_x = 696, .mouse_y = 734, .mouse_dx = 9, .mouse_dy = -4};
+    OgInput *in = &a->ui.in;
+    ogp_input_copy(in, &raw, 2560, 1440, 1920, 1080);
+    CHECK(in->mouse_x == 522 && in->mouse_y == 550);
+    CHECK(in->mouse_dx == 9 && in->mouse_dy == -4);
+    ui_draw(a);
+    CHECK(a->screen == SCR_MAIN);
+    CHECK(a->renderer.pixels[550 * 1920 + 522] == 0x35658a);
+    raw.mouse_pressed[0] = true;
+    ogp_input_copy(in, &raw, 2560, 1440, 1920, 1080);
+    ui_draw(a);
+    CHECK(a->screen == SCR_SETTINGS);
+
+    /* At 125% the top of Settings rounds to row 531. The gap above must be inert. */
+    app_screen(a, SCR_MAIN);
+    a->settings.ui_scale = 125;
+    raw.mouse_x = 1235;
+    raw.mouse_y = 1061;
+    ogp_input_copy(in, &raw, 3840, 2160, 1920, 1080);
+    ui_draw(a);
+    CHECK(a->screen == SCR_MAIN && !a->ui.consumed_click);
+    raw.mouse_y += 2;
+    ogp_input_copy(in, &raw, 3840, 2160, 1920, 1080);
+    ui_draw(a);
+    CHECK(a->screen == SCR_SETTINGS);
+
+    raw.mouse_x = -1;
+    raw.mouse_y = 1800;
+    ogp_input_copy(in, &raw, 2794, 1798, 1678, 1080);
+    CHECK(in->mouse_x == 0 && in->mouse_y == 1079);
+done:
+    cl_renderer_free(&a->renderer);
+    og_free(a);
+}
+
 static void test_game(void) {
     App *a = (App *)og_calloc(1, sizeof(*a));
     CHECK(a != NULL);
@@ -469,6 +515,7 @@ int main(void) {
     test_entities();
     test_audio();
     test_render();
+    test_menu_pointer();
     test_game();
 
     printf("client tests: %d checks, %d failures\n", checks, failures);

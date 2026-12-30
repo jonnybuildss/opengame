@@ -21,13 +21,20 @@ struct OgWindow {
     OGView *view;
     OGWindowDelegate *delegate;
     OgInput input;
-    int fb_width, fb_height;
+    int fb_width, fb_height; /* cached software frame */
+    int ui_width, ui_height; /* last presented frame, including OpenGL */
     uint32_t *frame;
     bool capture_requested, captured;
     float wheel_remainder;
     int key_map[256];
     NSOpenGLContext *gl; /* set while OpenGL draws into this window */
 };
+
+void ogp_window_pointer(OgWindow *w, int x, int y) {
+    if (w->captured) return;
+    w->input.mouse_x = x;
+    w->input.mouse_y = y;
+}
 
 static void apply_capture(OgWindow *w, bool active);
 
@@ -151,7 +158,7 @@ static int map_keycode(unsigned short code) {
     if (b.size.width <= 0 || b.size.height <= 0) return;
     int x = (int)floor((p.x - b.origin.x) * width / b.size.width);
     int y = (int)floor((b.origin.y + b.size.height - p.y) * height / b.size.height);
-    ogp_input_mouse(&owner->input, x, y, width, height, owner->fb_width, owner->fb_height);
+    ogp_window_pointer(owner, x, y);
 }
 
 - (void)recordMotion:(NSEvent *)event {
@@ -393,8 +400,10 @@ void og_window_poll(OgWindow *w, OgInput *input) {
             [NSApp sendEvent:event];
         }
         [NSApp updateWindows];
+        int width, height;
+        og_window_size(w, &width, &height);
+        ogp_input_copy(input, &w->input, width, height, w->ui_width, w->ui_height);
     }
-    if (input) *input = w->input;
 }
 
 void og_window_present(OgWindow *w, const uint32_t *pixels, int width, int height) {
@@ -407,8 +416,8 @@ void og_window_present(OgWindow *w, const uint32_t *pixels, int width, int heigh
         w->frame = p;
     }
     memcpy(w->frame, pixels, bytes);
-    w->fb_width = width;
-    w->fb_height = height;
+    w->ui_width = w->fb_width = width;
+    w->ui_height = w->fb_height = height;
     @autoreleasepool {
         [w->view setNeedsDisplay:YES];
         [w->view displayIfNeeded];
@@ -518,8 +527,11 @@ bool og_window_gl_make_current(OgWindow *w) {
     return true;
 }
 
-void og_window_gl_swap(OgWindow *w) {
-    if (w) [w->gl flushBuffer];
+void og_window_gl_swap(OgWindow *w, int ui_width, int ui_height) {
+    if (!w || !w->gl) return;
+    w->ui_width = ui_width;
+    w->ui_height = ui_height;
+    [w->gl flushBuffer];
 }
 
 void *og_window_gl_proc(OgWindow *w, const char *name) {

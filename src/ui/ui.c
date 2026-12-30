@@ -463,10 +463,11 @@ static Widget widget(App *a, int height, bool enabled) {
     int content_bottom = u->y + u->scroll - u->clip_top;
     u->content_height = OG_MAX(u->content_height, content_bottom);
 
-    float mx = (float)u->in.mouse_x / u->scale, my = (float)u->in.mouse_y / u->scale;
-    w.hover = enabled && mx >= (float)w.x && mx < (float)(w.x+w.w) &&
-              my >= (float)w.y && my < (float)(w.y+w.h) &&
-              my >= (float)u->clip_top && my < (float)u->clip_bottom;
+    /* Match the rounded pixel edges used for drawing, including fractional UI scales. */
+    int mx = u->in.mouse_x, my = u->in.mouse_y;
+    w.hover = enabled && mx >= sx(u, w.x) && mx < sx(u, w.x + w.w) &&
+              my >= sx(u, OG_MAX(w.y, u->clip_top)) &&
+              my < sx(u, OG_MIN(w.y + w.h, u->clip_bottom));
     if (w.hover && u->in.mouse_pressed[0] && !u->consumed_click) {
         u->focus = w.id;
         u->consumed_click = true;
